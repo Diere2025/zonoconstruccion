@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { fetchSpreadsheetCsv, setOrderStatusInSellerSheetByCode, createLogisticsCancellationReasonLookup, normalizePaymentMethodForSheet } from '@/lib/googleSheets';
-import { splitOrderCodes, hasCompleteOrderCodes } from '@/lib/orderSync';
+import { isHistoricalImportDate, splitOrderCodes, hasCompleteOrderCodes } from '@/lib/orderSync';
 import { findImportOrders } from '@/lib/importOrderLookup';
 import { changedImportFields, describeImportChanges } from '@/lib/importChanges';
 import { centralDeliveryOutcome } from '@/lib/deliveryAttemptSync';
@@ -90,7 +90,7 @@ const parseDate = (dateStr: string): Date => {
   if (parts.length === 3) {
     const day = parseInt(parts[0], 10);
     const month = parseInt(parts[1], 10) - 1;
-    const year = parseInt(parts[2], 10);
+    const year = parseInt(parts[2].length === 2 ? '20' + parts[2] : parts[2], 10);
     return new Date(year, month, day);
   }
   const parsed = new Date(dateStr);
@@ -146,9 +146,9 @@ export async function POST(request: Request) {
     if (!Array.isArray(incomingRows) || incomingRows.some(row => !Array.isArray(row))) {
       return NextResponse.json({ error: 'El lote debe contener filas de pedidos.' }, { status: 400 });
     }
-    const rows = incomingRows.filter(row => {
+    let rows = incomingRows.filter(row => {
       const code = String(row[1] || '').trim().toUpperCase();
-      return code && !(skipENC && code.startsWith('ENC')) && !(skipCAMB && code.startsWith('CAMB'));
+      return code && !isHistoricalImportDate(row[3]) && !(skipENC && code.startsWith('ENC')) && !(skipCAMB && code.startsWith('CAMB'));
     });
 
     const logs: string[] = [];
@@ -238,8 +238,13 @@ export async function POST(request: Request) {
     let dbOrders: any[] = [];
     if (targetCodes.length > 0) {
       dbOrders = await findImportOrders(supabaseAdmin, targetCodes,
-        'id, legacy_code, status, delivery_detail, whaticket_link, order_medium_id, client_id, channel, advertising_source_id, payment_method_id, total_amount, order_discount_type, order_discount_value, order_discount_amount, totals, employee_withdrawal');
+        'id, legacy_code, order_date, status, delivery_detail, whaticket_link, order_medium_id, client_id, channel, advertising_source_id, payment_method_id, total_amount, order_discount_type, order_discount_value, order_discount_amount, totals, employee_withdrawal');
     }
+
+    // An old code must not become a new order when a stale sheet row has a recent date.
+    const historicalCodes = new Set(dbOrders.filter(order => isHistoricalImportDate(order.order_date)).flatMap(order => splitOrderCodes(order.legacy_code)));
+    rows = rows.filter(row => !splitOrderCodes(row[1]).some(code => historicalCodes.has(code)));
+    dbOrders = dbOrders.filter(order => !isHistoricalImportDate(order.order_date));
 
     // 2.5 Batch-preload Clients and Addresses for all phones in this chunk (saves ~30+ subrequests)
     const protectedWithdrawalCodes = new Set(dbOrders.filter(order => order.employee_withdrawal).flatMap(order => splitOrderCodes(order.legacy_code)));

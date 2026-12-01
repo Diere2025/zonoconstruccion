@@ -58,11 +58,11 @@ function routeFixture({ cursor = 0, failItems = false, cancel = false } = {}) {
   const db = { from(table) {
     let ids;
     const query = {
-      select() { return this; }, not() { return this; }, order() { return this; },
+      select() { return this; }, not() { return this; }, gte() { return this; }, order() { return this; },
       in(column, values) { ids = [...values]; return this; },
       update() { writes++; return this; }, eq() { return this; },
       delete() { writes++; return this; }, insert() { writes++; return this; },
-      range() { return this; },
+      range() { return this; }, maybeSingle() { return this; },
       then(resolve, reject) {
         if (table === 'order_items') {
           reads.push(ids);
@@ -81,6 +81,8 @@ function routeFixture({ cursor = 0, failItems = false, cancel = false } = {}) {
     if (name === '@supabase/supabase-js') return { createClient: () => db };
     if (name === '@/lib/googleSheets') return { fetchSpreadsheetCsv: async () => csv, fetchSpreadsheetValues: async () => cancel ? [['Reason', '', 'JS1']] : [] };
     if (name === '@/lib/cancelledOrderSheet') return { logisticsCancellationReasons: () => new Map(), logisticsCancellationReason: () => 'Cancelado' };
+    if (name === '@/lib/runReadCache') return load('src/lib/runReadCache.ts');
+    if (name === '@/lib/logisticsReview') return load('src/lib/logisticsReview.ts');
     if (name === '@/lib/orderSync') return sync;
     if (name === '@/lib/logisticsBatchItems') return { loadLogisticsBatchItems };
     throw new Error(`Unexpected import ${name}`);

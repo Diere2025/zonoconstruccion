@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { fetchSpreadsheetCsv, fetchSpreadsheetValues } from '@/lib/googleSheets';
 import { logisticsCancellationReasons, logisticsCancellationReason } from '@/lib/cancelledOrderSheet';
-import { isLogisticsOrderCode, mapWithConcurrency, splitOrderCodes } from '@/lib/orderSync';
+import { IMPORT_ORDER_START, isLogisticsOrderCode, mapWithConcurrency, splitOrderCodes } from '@/lib/orderSync';
 import { loadLogisticsBatchItems } from '@/lib/logisticsBatchItems';
 import { createRunReadCache } from '@/lib/runReadCache';
 import { LOGISTICS_REVIEW_SETTING, logisticsReviewPolicy, shouldReviewLogisticsOrder, type LogisticsReview } from '@/lib/logisticsReview';
@@ -170,6 +170,7 @@ export async function GET(request: Request) {
       const { data, error } = await supabaseAdmin
         .from('orders')
         .select('id, legacy_code, status, total_amount, payment_method_id, payment_methods(name), customer_name')
+        .gte('order_date', IMPORT_ORDER_START)
         .not('legacy_code', 'is', null)
         .is('totals->importacion_historica', null)
         .order('id', { ascending: true })
@@ -604,7 +605,9 @@ export async function POST(request: Request) {
         const { data, error } = await supabaseAdmin
           .from('orders')
           .select('id, legacy_code, status, total_amount, payment_method_id, customer_name, employee_withdrawal, deliveries(real_delivery_date)')
+          .gte('order_date', IMPORT_ORDER_START)
           .not('legacy_code', 'is', null)
+          .order('id', { ascending: true })
           .range(page * pageSize, (page + 1) * pageSize - 1);
         if (error) throw error;
         result.push(...(data || []));
@@ -760,6 +763,8 @@ export async function POST(request: Request) {
 
       const realDeliveryDate = isDelivered ? sheetDeliveryDate(row[1] || '') : null;
 
+      const dbOrder = dbOrdersMap.get(code);
+      if (!dbOrder) continue;
       checkedLogiRows++;
 
       const rowTotal = parseSpanishNumber(row[27]) + parseSpanishNumber(row[24]);
@@ -789,8 +794,7 @@ export async function POST(request: Request) {
         }
       }
 
-      const dbOrder = dbOrdersMap.get(code);
-      const key = dbOrder ? dbOrder.legacy_code.trim().toUpperCase() : code;
+      const key = dbOrder.legacy_code.trim().toUpperCase();
 
       if (aggregatedSheetOrders.has(key)) {
         const existing = aggregatedSheetOrders.get(key)!;

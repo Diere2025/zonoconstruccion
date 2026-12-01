@@ -1,5 +1,6 @@
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
+import { IMPORT_ORDER_START } from '@/lib/orderSync';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
@@ -57,17 +58,19 @@ export async function GET(request: Request) {
     }
 
     // Helper function to fetch ALL orders (ALL statuses) with pagination to prevent duplicates
-    async function fetchOrdersAll(columns = 'id, legacy_code, status, delivery_detail, whaticket_link, order_medium_id') {
+    async function fetchOrdersAll(columns = 'id, legacy_code, status, delivery_detail, whaticket_link, order_medium_id', activeImportOnly = false) {
       const allOrders: any[] = [];
       let page = 0;
       const pageSize = 1000;
       let hasMore = true;
       while (hasMore) {
         const data = await withRetry(async () => {
-          const { data, error } = await supabaseAdmin
+          const query = supabaseAdmin
             .from('orders')
             .select(columns)
-            .is('totals->importacion_historica', null)
+            .is('totals->importacion_historica', null);
+          if (activeImportOnly) query.gte('order_date', IMPORT_ORDER_START).in('status', ['Pendiente', 'Confirmado', 'Entregando']);
+          const { data, error } = await query
             .order('id', { ascending: true })
             .range(page * pageSize, (page + 1) * pageSize - 1);
           if (error) throw error;
@@ -91,7 +94,7 @@ export async function GET(request: Request) {
     // La sincronización sólo necesita el índice de pedidos para filtrar filas.
     // Mantener la respuesta completa para otros consumidores del endpoint.
     if (new URL(request.url).searchParams.get('scope') === 'orders') {
-      const orders = await fetchOrdersAll('legacy_code, status');
+      const orders = await fetchOrdersAll('legacy_code, status', true);
       return NextResponse.json({ orders });
     }
 

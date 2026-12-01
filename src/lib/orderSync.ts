@@ -1,3 +1,13 @@
+export const IMPORT_ORDER_START = '2026-01-01';
+
+export function isHistoricalImportDate(value: unknown): boolean {
+  const date = String(value || '').trim();
+  const iso = /^(\d{4})-\d{2}-\d{2}(?:$|T)/.exec(date);
+  const local = /^\d{1,2}\/\d{1,2}\/(\d{4}|\d{2})$/.exec(date);
+  const year = iso?.[1] || local?.[1];
+  return !!year && (year.length === 2 ? '20' + year : year) < IMPORT_ORDER_START.slice(0, 4);
+}
+
 /** Codes are identities, never substring matches (DB1 must not match DB10). */
 export function isLogisticsOrderCode(value: string): boolean {
   return /^(?:[A-Z]+\d+|AQ-(?:[A-Z]+)?\d+)$/.test(value.trim().toUpperCase());

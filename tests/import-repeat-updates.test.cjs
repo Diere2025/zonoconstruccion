@@ -11,6 +11,22 @@ function fixture(){
  const run=()=>route.POST({json:async()=>({sheetName:'Central',rows:[row],syncPaymentMethods:true,skipCAMB:true,defaultChannel:'mayorista'})});
  return {order,row,writes,alerts,run,denyAccess(){denied=true;},failWrites(){fail=true;}};
 }
+test('la fecha de solicitud y la del ERP protegen pedidos anteriores a 2026', async () => {
+  for (const [sheetDate, storedDate, expectedUpdates] of [
+    ['31/12/2025', '2026-01-01', 0],
+    ['01/01/2026', '2025-12-31', 0],
+    ['01/01/2026', '2026-01-01', 1]
+  ]) {
+    const f = fixture();
+    f.row[3] = sheetDate;
+    f.order.order_date = storedDate;
+    f.order.total_amount = '80.00';
+    const response = await f.run();
+    assert.equal(response.status, 200);
+    assert.equal(response.body.totalUpdated, expectedUpdates);
+    if (!expectedUpdates) assert.equal(f.writes.length, 0);
+  }
+});
 test('repeated import with surcharge and wholesale discount writes nothing when values match',async()=>{const f=fixture();for(let i=0;i<2;i++){const r=await f.run();assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.totalUpdated,0);assert.equal(r.body.updatedOrders.length,0);}assert.equal(f.writes.length,0);});
 test('real payment, discount and contact changes count one order, then next import writes nothing',async()=>{const f=fixture();f.order.total_amount='80.00';f.order.order_discount_amount='20.00';f.order.order_medium_id='OLD';const first=await f.run();assert.equal(first.status,200,JSON.stringify(first.body));assert.equal(first.body.totalUpdated,1);assert.equal(first.body.updatedOrders[0].code,'AQU123');assert.match(first.body.updatedOrders[0].changes.join(';'),/importe total: \$80 → \$85/);assert.match(first.body.updatedOrders[0].changes.join(';'),/medio de contacto/);assert.equal(f.order.totals.existing_metadata,'preserved');const writes=f.writes.length;assert.ok(writes>1);const second=await f.run();assert.equal(second.body.totalUpdated,0);assert.equal(f.writes.length,writes);});
 test('failed payment write is not counted as an updated order',async()=>{const f=fixture();f.order.total_amount='80.00';f.failWrites();const r=await f.run();assert.equal(r.body.totalUpdated,0);assert.match(r.body.warnings.join(';'),/write failed/);});

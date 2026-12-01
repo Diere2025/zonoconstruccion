@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/lib/supabase";
-import { activeOrderCodes, hasActiveOrder, mapWithConcurrency, oncePerKey, syncOutcome , consecutiveOrderCodes, addSheetAmounts } from "@/lib/orderSync";
+import { isHistoricalImportDate, activeOrderCodes, hasActiveOrder, mapWithConcurrency, oncePerKey, syncOutcome , consecutiveOrderCodes, addSheetAmounts } from "@/lib/orderSync";
 
 export default function ImportarPedidosPage() {
   // Import Orders Selection State
@@ -368,7 +368,7 @@ export default function ImportarPedidosPage() {
 
       const serverOrders = masterPayload.orders || [];
       const activeCodes = activeOrderCodes(serverOrders);
-      addLog(`📥 Índice cargado: ${serverOrders.length} pedidos existentes.`);
+      addLog(`📥 Índice cargado: ${serverOrders.length} pedidos activos desde el 01/01/2026.`);
 
       const defaultJazminSellerId = "13430e05-b61a-4a3f-9fc3-152d377c4b0c";
       const defaultDiegoSellerId = "381df0d1-183f-4ccb-aaf2-8147c76159a9";
@@ -463,7 +463,7 @@ export default function ImportarPedidosPage() {
         if (cancelImportRef.current) break;
 
         const targetRows = rows.filter((row, idx) => {
-          if (idx === 0) return false;
+          if (idx === 0 || isHistoricalImportDate(row[3])) return false;
           const orderCode = (row[1] || "").trim();
           if (!orderCode) return false;
           if (skipENC && orderCode.toUpperCase().startsWith('ENC')) return false;
