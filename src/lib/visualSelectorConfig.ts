@@ -35,7 +35,7 @@ export interface VisualItemOption {
   comboItems?: VisualComboItem[];
 
   // Base and accessory recommendations
-  recommendedBaseCm?: number; // 74, 85, 102, 145
+  recommendedBaseCm?: number;
   addons?: VisualOptionAddon[];
 }
 
@@ -364,7 +364,16 @@ export function extractLitros(name: string): number {
   return 0;
 }
 
-export function getRecommendedBaseCm(litros: number): number {
+export function getRecommendedBaseCm(litros: number, model = ''): number {
+  if (!/chato|cisterna/i.test(model)) {
+    const slim = /slim/i.test(model);
+    if (litros === 500) return slim ? 70 : 98;
+    if (!slim) {
+      if (litros === 300) return 70;
+      if (litros === 600) return 98;
+      if ([750, 1000, 1200].includes(litros)) return 113;
+    }
+  }
   if (litros <= 300) return 74;
   if (litros <= 600) return 85;
   if (litros <= 1200) return 102;
@@ -376,6 +385,10 @@ export function getRecommendedBaseCm(litros: number): number {
  */
 export function findRecommendedBase(products: Product[], recommendedBaseCm?: number): Product | undefined {
   if (!recommendedBaseCm) return undefined;
+  if ([70, 98, 113].includes(recommendedBaseCm)) {
+    const name = `base hierro reforzada mallada ${recommendedBaseCm} cms`;
+    return products.find(p => p.is_active !== false && p.name.trim().toLowerCase() === name);
+  }
   const cmStr = `${recommendedBaseCm}`;
 
   const bases = products.filter(p => {
@@ -498,7 +511,7 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
         productId: prod.id,
         allowCiego: Boolean(ciegoMatch),
         ciegoProductId: ciegoMatch?.id,
-        recommendedBaseCm: getRecommendedBaseCm(litros)
+        recommendedBaseCm: getRecommendedBaseCm(litros, prod.name + " " + (prod.sku || ""))
       };
     }).sort((a, b) => {
       const litA = extractLitros(a.label);

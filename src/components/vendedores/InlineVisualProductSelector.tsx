@@ -770,7 +770,7 @@ export default function InlineVisualProductSelector({
                           <p className="font-black text-xs text-slate-800 flex items-center gap-1.5">
                             <span>{resolvedBaseProduct.name}</span>
                             <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-blue-100 text-blue-700">
-                              {selectedItem.recommendedBaseCm} cm
+                              Recomendada ({selectedItem.recommendedBaseCm} cm)
                             </span>
                           </p>
                         </div>

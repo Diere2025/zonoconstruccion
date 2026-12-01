@@ -17,13 +17,13 @@ function load(file) {
 const { getTankBaseWarnings: warnings, getBaseDiameterCm } = load('src/lib/tankBaseCompatibility.ts');
 const item = (name, quantity = 1) => ({ name, quantity });
 
-test('changing a 500 L tank to 1000 L warns about the retained 85 cm base', () => {
-  const base = item('Base de Hierro 85cms');
+test('changing a 500 L tank to 1000 L warns about the retained 98 cm base', () => {
+  const base = item('Base de Hierro 98cms');
   assert.equal(warnings([item('Tanque Tricapa Gris 500L'), base]).length, 0);
   const result = warnings([item('Tanque Tricapa Gris 1000L'), base]);
   assert.equal(result.length, 1);
-  assert.match(result[0].message, /base de 102 cm/);
-  assert.equal(warnings([item('Tanque Tricapa Gris 1000L'), item('Base de Hierro 102cms')]).length, 0);
+  assert.match(result[0].message, /base de 113 cm/);
+  assert.equal(warnings([item('Tanque Tricapa Gris 1000L'), item('Base de Hierro 113cms')]).length, 0);
 });
 
 test('opening an existing incompatible order warns without needing an item change', () => {
@@ -33,7 +33,7 @@ test('opening an existing incompatible order warns without needing an item chang
 
 test('multiple tanks allow bases for either tank; unrelated bases are flagged', () => {
   const tanks = [item('Tanque Tricapa 500L'), item('Tanque Cuatricapa 1000L')];
-  assert.equal(warnings([...tanks, item('Base Hierro 85cm'), item('Base Hierro 102cm')]).length, 0);
+  assert.equal(warnings([...tanks, item('Base Hierro 98cm'), item('Base Hierro 113cm')]).length, 0);
   assert.equal(warnings([...tanks, item('Base Hierro 74cm')]).length, 1);
 });
 
