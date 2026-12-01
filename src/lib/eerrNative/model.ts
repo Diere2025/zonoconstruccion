@@ -78,11 +78,13 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  for(const row of advertising?.days??[]){
   const day=daily.get(row.day);
   if(!day||row.usd===0)continue;
-  for(const [category,value] of [['Publicidad',row.spendArs],['Publicidad (Fee)',row.feeArs]] as const){
+  for(const [category,value,estimated] of [['Publicidad',row.spendArs,row.closingEstimate?.spendArs],['Publicidad (Fee)',row.feeArs,row.closingEstimate?.feeArs]] as const){
    if(value===null)continue;
    day.expenses+=cents(value);
-   entries.push({day:row.day,kind:'expense',category,amount:value,reference:advertising!.account,
+   entries.push({day:row.day,kind:'expense',category,amount:(cents(value)-cents(estimated??0))/100,reference:advertising!.account,
     source:'Consumo diario de Meta',note:category==='Publicidad'?'Costo de los fondos consumidos':'Fee imputado al saldo consumido'});
+   if(estimated!==undefined)entries.push({day:row.day,kind:'expense',category,amount:estimated,reference:advertising!.account,
+    source:'Estimación de cierre de Meta',note:'Consumo confirmado en Meta. Valuación al costo promedio y fee de noviembre.'});
   }
  }
  for(const acc of advertising?.arsAccounts??[]){

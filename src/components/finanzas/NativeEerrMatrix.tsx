@@ -41,6 +41,7 @@ export default function NativeEerrMatrix({ report }: { report: Report }) {
     return { usd, cost, fee, total, running: runningEstimate };
   });
   const estimatedBalance = totals.identifiedBalance - runningEstimate;
+  const hasClosingEstimate = advertising?.days.some(day => day.closingEstimate);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -70,7 +71,7 @@ export default function NativeEerrMatrix({ report }: { report: Report }) {
   ];
   const controls = [
     { label: 'Flete', value: freight, ratio: percent(freight, totals.revenue) },
-    { label: runningEstimate ? 'Publicidad + Fee · estimado' : 'Publicidad + Fee', value: adSpend, ratio: percent(adSpend, totals.revenue) },
+    { label: runningEstimate ? 'Publicidad + Fee · estimado' : hasClosingEstimate ? 'Publicidad + Fee · incluye estimación' : 'Publicidad + Fee', value: adSpend, ratio: percent(adSpend, totals.revenue) },
     { label: 'Sueldos al corte', value: amount('Sueldos') },
     { label: 'Costos MercadoPago', value: amount('Costos MercadoPago') },
   ];

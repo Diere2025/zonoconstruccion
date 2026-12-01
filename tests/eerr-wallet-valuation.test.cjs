@@ -92,6 +92,29 @@ test('a confirmed cashback credits Meta at zero additional cost and preserves th
   assert.equal(result.days[1].unvaluedUsd, 0);
 });
 
+test('the November close separately values the documented Meta difference without creating any credit', () => {
+  const days = Array.from({length: 30}, (_, index) => `2026-11-${String(index + 1).padStart(2, '0')}`);
+  const day = '2026-11-24';
+  const ledger = [
+    movement(day, 'p2p', 888.206, {bank_amount: '88820.60', bank_matches: true}),
+    movement(day, 'ad_funding', 888.206, {credited: '807.46'}),
+  ];
+  const spend = new Map([[day, 820]]);
+  const result = valueWalletConsumption(days, spend, ledger);
+  const closed = result.days.find(row => row.day === day);
+  assert.equal(closed.unvaluedUsd, 0);
+  assert.equal(closed.closingEstimate.usd, 12.54);
+  assert.equal(closed.closingEstimate.spendArs, 1254);
+  assert.equal(closed.closingEstimate.feeArs, 125.4);
+  assert.equal(closed.spendArs, 82000);
+  assert.equal(closed.feeArs, 8200);
+  assert.equal(result.transfers[0].credited, 807.46);
+  const earlier = valueWalletConsumption(days.slice(0, -1), spend, ledger);
+  assert.equal(earlier.days.find(row => row.day === day).unvaluedUsd, 12.54);
+  const differentSpend = valueWalletConsumption(days, new Map([[day, 821]]), ledger);
+  assert.equal(differentSpend.days.find(row => row.day === day).unvaluedUsd, 13.54);
+});
+
 test('readAdvertising fetches 1-ZONO and 2-ZONO daily ARS spend alongside S731.04', async () => {
   const zonoBalance = require('../src/lib/metaZonoBalance.mjs');
   const serverExports = {};

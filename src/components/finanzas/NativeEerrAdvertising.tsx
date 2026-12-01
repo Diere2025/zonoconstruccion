@@ -38,6 +38,12 @@ export default function NativeEerrAdvertising({ data }: {data?: Advertising}) {
       </div>)}
     </dl>
     {data.issue && <p role="status" className="text-sm text-amber-800">{data.issue}</p>}
+    {days.map(({day, closingEstimate: estimate}) => estimate && (
+      <p key={day} className="text-sm text-slate-700">
+        {displayDate(day)} · Estimación de cierre de {usd.format(estimate.usd)} de consumo confirmado en Meta.
+        {' '}{ars.format(estimate.spendArs)} de publicidad y {ars.format(estimate.feeArs)} de fee, al costo promedio de noviembre.
+      </p>
+    ))}
     {windowDays > 0 && <p className="text-sm text-slate-700">
       Consumo de los últimos {windowDays} días del corte: <strong>{usd.format(current)}</strong> frente a {usd.format(previous)} de los {windowDays} días anteriores.
       {variation !== null && <strong> {variation > 0 ? '+' : ''}{percent.format(variation)}.</strong>}

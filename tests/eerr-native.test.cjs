@@ -109,6 +109,16 @@ test('Meta advertising replaces wallet funding and precargas without duplicating
  assert.equal(incomplete.totals.expenses,0);
  assert.equal(incomplete.totals.result,null);
 });
+test('the Meta closing estimate is identified separately in the EERR and counted only once',()=>{
+ const ads={account:'S731.04',issue:null,days:[{
+  day:'2026-11-24',usd:820,spendArs:82000,feeArs:8200,
+  closingEstimate:{usd:12.54,spendArs:1254,feeArs:125.4},
+ }]};
+ const report=buildReport('2026-11',[],[],{},'2026-11-30',undefined,new Map(),ads);
+ assert.equal(report.totals.expenses,90200);
+ assert.equal(report.groups.find(g=>g.category==='Publicidad').amount,82000);
+ assert.deepEqual(Array.from(report.entries.filter(e=>e.source==='Estimación de cierre de Meta'),e=>e.amount),[1254,125.4]);
+});
 test('ARS Meta accounts 1-ZONO and 2-ZONO impute directly in pesos plus 5% recharge fee',()=>{
  const expenses=[
   movement({category:'Publicidad',concept:'Pago Meta 1-Zono',amount:200000}),
