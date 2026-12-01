@@ -53,6 +53,31 @@ test('later purchases cannot value an earlier unfunded transfer or consumption',
   assert.equal(result.days[1].unvaluedUsd, 10);
 });
 
+test('the confirmed November 5 credit covers November 4 once and remains on its actual date', () => {
+  const days = ['2026-11-04', '2026-11-05'];
+  const spend = new Map([[days[0], 12.54], [days[1], 1487.46]]);
+  const purchase = movement(days[0], 'p2p', 1582.50, {bank_amount: '158250', bank_matches: true});
+  const funding = movement(days[1], 'ad_funding', 1582.50, {credited: '1500', reference: 'GDT S731.04 Telegram 990760'});
+  const result = valueWalletConsumption(days, spend, [purchase, funding]);
+  assert.equal(result.days[0].spendArs, 1254);
+  assert.equal(result.days[0].feeArs, 68.97);
+  assert.equal(result.days[0].unvaluedUsd, 0);
+  assert.equal(result.days[1].spendArs, 148746);
+  assert.equal(result.days[1].feeArs, 8181.03);
+  assert.equal(result.days[1].unvaluedUsd, 0);
+  assert.equal(result.transfers[0].day, days[1]);
+  assert.equal(result.transfers[0].credited, 1500);
+
+  const beforeCredit = valueWalletConsumption([days[0]], new Map([[days[0], 12.54]]), [purchase]);
+  assert.equal(beforeCredit.days[0].unvaluedUsd, 12.54);
+  const unrelated = valueWalletConsumption(days, spend, [purchase, {...funding, reference: 'Another credit'}]);
+  assert.equal(unrelated.days[0].unvaluedUsd, 12.54);
+  const unvalued = valueWalletConsumption(days, spend, [{...purchase, bank_matches: false}, funding]);
+  assert.equal(unvalued.days[0].unvaluedUsd, 12.54);
+  const capped = valueWalletConsumption(days, new Map([[days[0], 15]]), [purchase, funding]);
+  assert.equal(capped.days[0].unvaluedUsd, 2.46);
+});
+
 test('a confirmed cashback credits Meta at zero additional cost and preserves the fee of the paid credit', () => {
   const ledger = [
     movement('2026-11-11', 'p2p', 110, {bank_amount: '11000', bank_matches: true}),

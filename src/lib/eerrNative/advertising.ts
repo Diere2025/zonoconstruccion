@@ -71,9 +71,17 @@ export type Funding = {
 
 type Balance = { units: number; unvalued: number; ars: number };
 type MetaLot = Balance & { fee: number; unknownFee: boolean };
+type MetaConsumption = { ars: number; fee: number; unvalued: number; unknownFee: boolean };
+type DailyMetaConsumption = MetaConsumption & { day: string; usd: number; unfunded: number };
 const emptyBalance = (): Balance => ({units: 0, unvalued: 0, ars: 0});
 const money = (value: number) => Math.round(value * 100) / 100;
 const epsilon = 1e-8;
+
+// GDT and Meta confirmed the credit just after midnight for the two payments sent on 4 November.
+const novemberReconciliation = {
+  spendDay: '2026-11-04', creditDay: '2026-11-05', reference: 'GDT S731.04 Telegram 990760',
+  credited: 1500, paid: 1582.50, maxUsd: 12.54,
+};
 
 function add(balance: Balance, incoming: Balance) {
   balance.units += incoming.units;
@@ -90,6 +98,16 @@ function take(balance: Balance, units: number): Balance {
   balance.ars -= ars;
   balance.unvalued -= unvalued;
   return {units, ars, unvalued: units - available + unvalued};
+}
+
+function consumeMeta(lot: MetaLot, units: number, consumption: MetaConsumption) {
+  const fee = lot.fee * (units / lot.units);
+  const cost = take(lot, units);
+  lot.fee -= fee;
+  consumption.ars += cost.ars;
+  consumption.fee += fee;
+  consumption.unvalued += cost.unvalued;
+  consumption.unknownFee ||= lot.unknownFee;
 }
 
 const entryOrder: Record<string, number> = {opening: 0, p2p: 1, transfer: 2, ad_funding: 3};
@@ -118,12 +136,10 @@ export function valueWalletConsumption(days: string[], spend: ReadonlyMap<string
     a.entry.day.localeCompare(b.entry.day) || a.time.localeCompare(b.time) ||
     (entryOrder[a.entry.kind] ?? 4) - (entryOrder[b.entry.kind] ?? 4)).map(({entry}) => entry);
   let cursor = 0;
-  let valuedArs = 0;
-  let valuedUsd = 0;
-  let valuedFee = 0;
   const start = days[0];
+  const cutoff = days[days.length - 1];
   const historyDays = [...new Set([...entries.map(entry => entry.day), ...spend.keys(), ...days])].sort();
-  const valuedDays: AdvertisingDay[] = [];
+  const dailyConsumption: DailyMetaConsumption[] = [];
 
   for (const day of historyDays) {
     for (; entries[cursor]?.day === day; cursor++) {
@@ -166,7 +182,17 @@ export function valueWalletConsumption(days: string[], spend: ReadonlyMap<string
           // A combined bonus or cashback does not establish how much was paid as fee.
           const unknownFee = !hasBreakdown && credit > units;
           const base = unknownFee ? cost.ars : cost.ars * paidUnits / units;
-          meta.push({units: paidUnits, ars: base, unvalued: cost.unvalued * paidUnits / units, fee: cost.ars - base, unknownFee});
+          const lot = {units: paidUnits, ars: base, unvalued: cost.unvalued * paidUnits / units, fee: cost.ars - base, unknownFee};
+          const reconciliation = novemberReconciliation;
+          const previous = dailyConsumption.at(-1);
+          if (day === reconciliation.creditDay && day <= cutoff && entry.reference === reconciliation.reference &&
+              entry.wallet === 'binance' && units === reconciliation.paid && credit === reconciliation.credited &&
+              !hasBreakdown && lot.unvalued < epsilon && previous?.day === reconciliation.spendDay && previous.unfunded > epsilon) {
+            const covered = Math.min(previous.unfunded, reconciliation.maxUsd, lot.units);
+            consumeMeta(lot, covered, previous);
+            previous.unfunded -= covered;
+          }
+          meta.push(lot);
           if (hasBreakdown) meta.push({units: credit - paidUnits, ars: 0, unvalued: 0, fee: 0, unknownFee: false});
           if (day >= start) transfers.push({
             day, reference: entry.reference, destination: 'Meta', credited: credit,
@@ -195,24 +221,24 @@ export function valueWalletConsumption(days: string[], spend: ReadonlyMap<string
     }
 
     const usd = spend.get(day) ?? 0;
-    let remaining = usd;
-    let ars = 0, fee = 0, unvalued = 0, unknownFee = false;
-    while (remaining > epsilon && firstLot < meta.length) {
+    const consumption = {day, usd, unfunded: usd, ars: 0, fee: 0, unvalued: 0, unknownFee: false};
+    while (consumption.unfunded > epsilon && firstLot < meta.length) {
       const lot = meta[firstLot];
-      const used = Math.min(remaining, lot.units);
-      const share = used / lot.units;
-      const feeUsed = lot.fee * share;
-      const cost = take(lot, used);
-      lot.fee -= feeUsed;
-      ars += cost.ars;
-      fee += feeUsed;
-      unvalued += cost.unvalued;
-      unknownFee ||= lot.unknownFee;
-      remaining -= used;
+      const used = Math.min(consumption.unfunded, lot.units);
+      consumeMeta(lot, used, consumption);
+      consumption.unfunded -= used;
       if (lot.units <= epsilon) firstLot++;
     }
+    dailyConsumption.push(consumption);
+  }
+
+  let valuedArs = 0;
+  let valuedUsd = 0;
+  let valuedFee = 0;
+  const valuedDays: AdvertisingDay[] = [];
+  for (const {day, usd, ars, fee, unvalued: unknownCost, unfunded, unknownFee} of dailyConsumption) {
     if (day < start) continue;
-    unvalued = money(unvalued + remaining);
+    const unvalued = money(unknownCost + unfunded);
     valuedArs += ars;
     valuedFee += fee;
     valuedUsd += usd - unvalued;
