@@ -52,3 +52,13 @@ test('diameter parsing handles catalog spelling without partial numeric matches'
   assert.equal(getBaseDiameterCm({ name: 'Base Hierro 1020' }), undefined);
   assert.equal(getBaseDiameterCm({ name: 'Tanque 102L' }), undefined);
 });
+
+test('extra bases can be sold separately when all tanks have their recommended base', () => {
+  const tank = item('AquaFort - TRIC 1000L Beige');
+  const matching = item('Base Hierro Reforzada Mallada 113 cms');
+  const extra = item('Base Hierro Reforzada Mallada 70 cms');
+  assert.equal(warnings([tank, extra, matching]).length, 0);
+  assert.equal(warnings([tank, extra]).length, 1);
+  assert.equal(warnings([{ ...tank, quantity: 2 }, extra, matching]).length, 1);
+  assert.equal(warnings([{ ...tank, quantity: 2 }, extra, { ...matching, quantity: 2 }]).length, 0);
+});

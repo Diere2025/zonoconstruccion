@@ -19,10 +19,22 @@ export function getTankBaseWarnings(items: readonly Item[]) {
     if (!/\b(tanque|tanq|tricapa|tric|bicapa|bic|cuatricapa|cuatr)\b/.test(text)) return [];
     const litros = extractLitros(item.name) || extractLitros(item.sku || '');
     if (/slim/.test(text) && litros !== 500) return [];
-    return litros > 0 ? [{ name: item.name, diameter: getRecommendedBaseCm(litros, text) }] : [];
+    return litros > 0 ? [{ name: item.name, quantity: item.quantity, diameter: getRecommendedBaseCm(litros, text) }] : [];
   });
   if (!tanks.length) return [];
   const recommended = [...new Set(tanks.map(tank => tank.diameter))];
+  const remaining = new Map<number, number>();
+  for (const tank of tanks) {
+    remaining.set(tank.diameter, (remaining.get(tank.diameter) || 0) + tank.quantity);
+  }
+  for (const item of items) {
+    const diameter = getBaseDiameterCm(item);
+    if (diameter && item.quantity > 0 && remaining.has(diameter)) {
+      remaining.set(diameter, remaining.get(diameter)! - item.quantity);
+    }
+  }
+  if ([...remaining.values()].every(quantity => quantity <= 0)) return [];
+
   return items.flatMap((item, index) => {
     const diameter = getBaseDiameterCm(item);
     if (item.quantity <= 0 || !diameter || recommended.includes(diameter)) return [];
