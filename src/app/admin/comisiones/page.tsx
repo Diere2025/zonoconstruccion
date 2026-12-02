@@ -50,6 +50,7 @@ export interface CategoryGroupConfig {
 export interface CommissionMatrixConfig {
   tiers: { min_sales: number }[];
   category_groups: CategoryGroupConfig[];
+  seller_tier_multipliers?: Record<string, number>;
 }
 
 // Default initial config based on provided specification spreadsheet
@@ -98,6 +99,8 @@ interface SellerCommissionSummary {
   seller_email: string;
   total_orders_count: number;
   total_net_sales: number; // Pure product sales excluding freight, card surcharges, and exchanges
+  tier_sales_multiplier: number;
+  sales_for_tier: number;
   reached_tier_threshold: number;
   group_breakdowns: {
     group_id: string;
@@ -140,12 +143,14 @@ export default function SellerCommissionsPage() {
 
   // Matrix Config State
   const [config, setConfig] = useState<CommissionMatrixConfig>(DEFAULT_COMMISSION_CONFIG);
+  const [multiplierEdits, setMultiplierEdits] = useState<Record<string, string>>({});
   const [savingConfig, setSavingConfig] = useState(false);
   const [configSaveSuccess, setConfigSaveSuccess] = useState<string | null>(null);
+  const [configSaveError, setConfigSaveError] = useState<string | null>(null);
 
   // Data storage
   const [orders, setOrders] = useState<any[]>([]);
-  const [sellers, setSellers] = useState<any[]>([]);
+  const [sellers, setSellers] = useState<{ id: string; full_name: string | null; email: string | null }[]>([]);
   const [exchanges, setExchanges] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
 
@@ -180,7 +185,7 @@ export default function SellerCommissionsPage() {
     setError(null);
     try {
       // 1. Fetch Config from database if exists
-      const { data: configData } = await supabase
+      const { data: configData, error: configError } = await supabase
         .from("seller_commission_configs")
         .select("*")
         .eq("is_active", true)
@@ -188,9 +193,8 @@ export default function SellerCommissionsPage() {
         .limit(1)
         .maybeSingle();
 
-      if (configData && configData.rules) {
-        setConfig(configData.rules);
-      }
+      if (configError) throw configError;
+      setConfig(configData?.rules ?? DEFAULT_COMMISSION_CONFIG);
 
       // Fetch only delivered orders whose effective delivery date falls in the selected month.
       const startDateStr = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`;
@@ -247,11 +251,12 @@ export default function SellerCommissionsPage() {
         }
       };
       const [sellersRes, exchangesRes, productsRes] = await Promise.all([
-        supabase.from("sellers").select("id, full_name, email"),
+        supabase.from("sellers").select("id, full_name, email").order("full_name").order("id"),
         supabase.from("returns_exchanges").select("id, order_id, type, status"),
         loadProducts()
       ]);
 
+      if (sellersRes.error) throw sellersRes.error;
       setOrders(allDeliveredOrders);
       setSellers(sellersRes.data || []);
       setExchanges(exchangesRes.data || []);
@@ -472,14 +477,11 @@ export default function SellerCommissionsPage() {
       let totalNetSales = 0;
       sellerData.group_sales.forEach(sales => { totalNetSales += sales; });
 
-      // Determine reached tier
-      let reachedTierMinSales = 0;
-      for (const t of sortedTiers) {
-        if (totalNetSales >= t.min_sales) {
-          reachedTierMinSales = t.min_sales;
-          break;
-        }
-      }
+      const configuredMultiplier = config.seller_tier_multipliers?.[sellerData.seller_id];
+      const tierSalesMultiplier = typeof configuredMultiplier === "number"
+        && Number.isFinite(configuredMultiplier) && configuredMultiplier > 0 ? configuredMultiplier : 1;
+      const salesForTier = totalNetSales * tierSalesMultiplier;
+      const reachedTierMinSales = sortedTiers.find(tier => salesForTier >= tier.min_sales)?.min_sales ?? 0;
 
       // Calculate commissions per category group
       let totalCommissionPayable = 0;
@@ -531,6 +533,8 @@ export default function SellerCommissionsPage() {
         seller_email: sellerData.seller_email,
         total_orders_count: ordersCount,
         total_net_sales: totalNetSales,
+        tier_sales_multiplier: tierSalesMultiplier,
+        sales_for_tier: salesForTier,
         reached_tier_threshold: reachedTierMinSales,
         group_breakdowns: groupBreakdowns,
         total_commission_payable: totalCommissionPayable,
@@ -583,23 +587,44 @@ export default function SellerCommissionsPage() {
 
   // Save Matrix Config to Supabase
   const handleSaveConfig = async () => {
-    setSavingConfig(true);
     setConfigSaveSuccess(null);
+    setConfigSaveError(null);
+    const sellerTierMultipliers = { ...config.seller_tier_multipliers };
+    for (const [sellerId, edit] of Object.entries(multiplierEdits)) {
+      const value = edit.trim();
+      const multiplier = value === "" ? 1 : Number(value.replace(",", "."));
+      const isDecimal = value === "" || /^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(value);
+      if (!isDecimal || !Number.isFinite(multiplier) || multiplier <= 0) {
+        const seller = sellers.find(entry => entry.id === sellerId);
+        setConfigSaveError(`Ingresá un multiplicador mayor que cero para ${seller?.full_name || seller?.email || "el vendedor"}.`);
+        document.getElementById(`tier-multiplier-${sellerId}`)?.focus();
+        return;
+      }
+      if (multiplier === 1) {
+        delete sellerTierMultipliers[sellerId];
+      } else {
+        sellerTierMultipliers[sellerId] = multiplier;
+      }
+    }
+
+    setSavingConfig(true);
     try {
       const { error: saveErr } = await supabase
         .from("seller_commission_configs")
         .insert({
           name: `Configuración Comisiones ${new Date().toLocaleDateString()}`,
-          rules: config,
+          rules: { ...config, seller_tier_multipliers: sellerTierMultipliers },
           is_active: true
         });
 
       if (saveErr) throw saveErr;
 
+      setConfig(current => ({ ...current, seller_tier_multipliers: sellerTierMultipliers }));
+      setMultiplierEdits({});
       setConfigSaveSuccess("¡Matriz de comisiones guardada correctamente!");
       setTimeout(() => setConfigSaveSuccess(null), 4000);
     } catch (err: any) {
-      alert("Error al guardar la configuración: " + (err.message || err));
+      setConfigSaveError("Error al guardar la configuración: " + (err.message || err));
     } finally {
       setSavingConfig(false);
     }
@@ -826,7 +851,7 @@ export default function SellerCommissionsPage() {
             }`}
           >
             <Sliders className="w-4 h-4" />
-            Configurar Matriz de Tramos y Categorías
+            Configuración de Comisiones
           </button>
         </div>
       </div>
@@ -909,6 +934,11 @@ export default function SellerCommissionsPage() {
                               Sin Tramo ($0)
                             </span>
                           )}
+                          {s.tier_sales_multiplier !== 1 && (
+                            <span className="block mt-1 text-[10px] font-medium text-slate-600">
+                              {formatPrice(s.sales_for_tier)} para el tramo (×{String(s.tier_sales_multiplier).replace(".", ",")})
+                            </span>
+                          )}
                         </td>
 
                         {config.category_groups.map(grp => {
@@ -977,14 +1007,60 @@ export default function SellerCommissionsPage() {
               )}
               <button
                 onClick={handleSaveConfig}
-                disabled={savingConfig}
+                disabled={savingConfig || refreshing || !!error}
                 className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
-                {savingConfig ? "Guardando..." : "Guardar Cambios Matriz"}
+                {savingConfig ? "Guardando..." : "Guardar configuración"}
               </button>
             </div>
           </div>
+
+          {configSaveError && (
+            <p role="alert" className="text-sm font-medium text-rose-700">{configSaveError}</p>
+          )}
+
+          <section aria-labelledby="seller-tier-multipliers" className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
+            <h4 id="seller-tier-multipliers" className="font-black text-slate-900 text-xs uppercase tracking-wider">
+              Multiplicador de tramo por vendedor
+            </h4>
+            <p className="text-xs text-slate-600">
+              El multiplicador solo se usa para elegir el tramo. La comisión se calcula sobre la facturación real.
+              Dejá el campo vacío para usar ×1. La configuración se aplica a todos los meses consultados.
+            </p>
+            {sellers.length === 0 && <p className="text-xs text-slate-500">No hay vendedores disponibles.</p>}
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-200">
+              {sellers.map(seller => {
+                const savedMultiplier = config.seller_tier_multipliers?.[seller.id];
+                const value = multiplierEdits[seller.id] ?? (savedMultiplier === undefined ? "" : String(savedMultiplier).replace(".", ","));
+                return (
+                  <label key={seller.id} className="flex items-center justify-between gap-3 py-2.5 pr-2">
+                    <span className="min-w-0 break-words text-sm font-semibold text-slate-900">
+                      {seller.full_name || "Sin nombre"}
+                      <span className="block text-xs font-normal text-slate-500">{seller.email}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2 text-sm text-slate-600">
+                      <span aria-hidden="true">×</span>
+                      <input
+                        id={`tier-multiplier-${seller.id}`}
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="1"
+                        value={value}
+                        disabled={savingConfig || refreshing || !!error}
+                        onChange={event => {
+                          const value = event.target.value;
+                          setMultiplierEdits(current => ({ ...current, [seller.id]: value }));
+                          setConfigSaveError(null);
+                        }}
+                        className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right font-semibold text-slate-900"
+                      />
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </section>
 
           {/* Category Groups Editor Panel */}
           <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-4">
@@ -1313,7 +1389,16 @@ export default function SellerCommissionsPage() {
                 </div>
                 <div>
                   <span className="block text-[10px] text-slate-400 uppercase font-black">Tramo Alcanzado</span>
-                  <span className="font-black text-brand-600 text-sm">≥ {formatPrice(selectedSellerAudit.reached_tier_threshold)}</span>
+                  <span className="font-black text-brand-600 text-sm">
+                    {selectedSellerAudit.reached_tier_threshold > 0
+                      ? `≥ ${formatPrice(selectedSellerAudit.reached_tier_threshold)}`
+                      : "Sin tramo"}
+                  </span>
+                  {selectedSellerAudit.tier_sales_multiplier !== 1 && (
+                    <span className="block font-medium text-slate-600">
+                      {formatPrice(selectedSellerAudit.sales_for_tier)} para el tramo (×{String(selectedSellerAudit.tier_sales_multiplier).replace(".", ",")})
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="block text-[10px] text-slate-400 uppercase font-black">Comisión Total</span>
