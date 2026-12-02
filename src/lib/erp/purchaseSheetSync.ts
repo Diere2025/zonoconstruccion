@@ -3,6 +3,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getGoogleAccessToken } from '@/lib/googleSheets';
 
 export const PURCHASE_ORDERS_SHEET_ID = '1cbqEFLraMcSVnHdMpb3C8OrvCKFXed2Hq_RxeylEK0w';
+const AQUAFORT_BOOK = '1nm_kcuaLKJ2sBxcDPehHQFIgC6YP06_SG8_ZCrIjlVo';
+const AQUAFORT_ORIGIN = '[Planilla OC Aquafort]';
 export const DEFAULT_SINCE_DATE = '2026-09-01';
 
 const norm = (s: string | null | undefined): string =>
@@ -183,8 +185,10 @@ function buildProductLookup(products: any[]): Map<string, any[]> {
 
 export interface PurchaseSheetContrastSummary {
   sinceDate: string;
+  review: string[];
   sheetToErp: {
     missingOCs: Array<{
+      source?: string;
       oc_code: string;
       date: string;
       supplier: string;
@@ -193,6 +197,7 @@ export interface PurchaseSheetContrastSummary {
       itemsCount: number;
     }>;
     missingReceptions: Array<{
+      source?: string;
       oc_code: string;
       date: string;
       supplier: string;
@@ -231,6 +236,7 @@ export interface PurchaseSheetContrastSummary {
 export async function contrastAndSyncPurchaseSheet(options: {
   sinceDate?: string;
   execute?: boolean;
+  operatorId?: string;
 }): Promise<PurchaseSheetContrastSummary> {
   const sinceDate = options.sinceDate || DEFAULT_SINCE_DATE;
   const execute = Boolean(options.execute);
@@ -261,11 +267,35 @@ export async function contrastAndSyncPurchaseSheet(options: {
   }
 
   const token = await getGoogleAccessToken();
-  const [ocRows, detalleRows, recepRows, dbRows] = await fetchBatchRanges(
-    token,
-    PURCHASE_ORDERS_SHEET_ID,
-    ["'1.OCs'!A1:I1500", "'2.DetalleOCs'!A1:P6000", "'DocumentosDeRecepción'!A1:F15000", "'DB'!A1:B1000"]
-  );
+  const [zono, aquafort] = await Promise.all([
+    fetchBatchRanges(token, PURCHASE_ORDERS_SHEET_ID,
+      ["'1.OCs'!A:I", "'2.DetalleOCs'!A:P", "'DocumentosDeRecepción'!A:F", "'DB'!A1:B1000"]),
+    fetchBatchRanges(token, AQUAFORT_BOOK,
+      ["'OCs'!A:I", "'DetalleOCs'!A:P", "'DocumentosDeRecepción'!A:G"]),
+  ]);
+  const [zonoOrders, zonoItems, zonoReceipts, dbRows] = zono;
+  const [aquafortOrders, aquafortItems, aquafortReceipts] = aquafort;
+  const codeOf = (value: unknown) => String(value ?? '').trim();
+  const zonoCodes = new Set(zonoOrders.slice(1).map(r => codeOf(r[0])).filter(Boolean));
+  const aquafortCodes = new Set<string>();
+  const ambiguous = new Set<string>();
+  const review = new Set<string>();
+  for (const row of aquafortOrders.slice(1)) {
+    const code = codeOf(row[0]);
+    if (!code) continue;
+    if (zonoCodes.has(code) || aquafortCodes.has(code)) ambiguous.add(code);
+    aquafortCodes.add(code);
+  }
+  function includeAquafortRow(row: any[], codeColumn: number) {
+    const code = codeOf(row[codeColumn]);
+    if (aquafortCodes.has(code) && !ambiguous.has(code)) return true;
+    const date = parseDDMMYYYY(row[1]);
+    if (date && date >= sinceDate) review.add(`Aquafort · ${code || 'Sin OC'} · ${ambiguous.has(code) ? 'Código repetido. Revisá la orden de origen.' : 'Falta la cabecera de la orden.'}`);
+    return false;
+  }
+  const ocRows = zonoOrders.concat(aquafortOrders.slice(1).filter(r => includeAquafortRow(r, 0)));
+  const detalleRows = zonoItems.concat(aquafortItems.slice(1).filter(r => includeAquafortRow(r, 0)));
+  const recepRows = zonoReceipts.concat(aquafortReceipts.slice(1).filter(r => includeAquafortRow(r, 5)));
 
   // Build canonical validation lookup from DB!$A:$A (products) and DB!$B:$B (suppliers)
   const dbProductByNorm = new Map<string, string>();
@@ -317,11 +347,12 @@ export async function contrastAndSyncPurchaseSheet(options: {
     const r = ocRows[i];
     const code = String(r[0] || '').trim();
     if (!code) continue;
-    lastOCRow = i + 1;
+    if (i < zonoOrders.length) lastOCRow = i + 1;
     const rawDate = String(r[1] || '').trim();
     const isoDate = parseDDMMYYYY(rawDate);
     const entry = {
       rowNumber: i + 1,
+      aquafort: i >= zonoOrders.length,
       oc_code: code,
       rawDate,
       isoDate,
@@ -346,9 +377,9 @@ export async function contrastAndSyncPurchaseSheet(options: {
     const code = String(r[0] || '').trim();
     const prod = String(r[3] || '').trim();
     if (!code && !prod) continue;
-    lastDetalleRow = i + 1;
+    if (i < zonoItems.length) lastDetalleRow = i + 1;
     const oc = sheetOCMap.get(code);
-    if (oc && prod) {
+    if (oc && prod && oc.aquafort === (i >= zonoItems.length)) {
       oc.items.push({
         rowNumber: i + 1,
         oc_code: code,
@@ -372,12 +403,18 @@ export async function contrastAndSyncPurchaseSheet(options: {
     const r = recepRows[i];
     const rawDate = String(r[1] || '').trim();
     const prod = String(r[3] || '').trim();
-    if (rawDate || prod) lastRecepRow = i + 1;
+    if (i < zonoReceipts.length && (rawDate || prod)) lastRecepRow = i + 1;
     const isoDate = parseDDMMYYYY(rawDate);
     if (!isoDate || isoDate < sinceDate || !prod) continue;
+    const receiptCode = codeOf(r[5]);
+    if (i < zonoReceipts.length && sheetOCMap.get(receiptCode)?.aquafort) {
+      review.add(`Zono · ${receiptCode} · El remito apunta a una OC de Aquafort. Revisá el origen.`);
+      continue;
+    }
     sheetReceptionsSince.push({
       rowNumber: i + 1,
-      remitoRef: String(r[0] || '').trim(),
+      aquafort: i >= zonoReceipts.length,
+      remitoRef: codeOf(i >= zonoReceipts.length ? r[6] || r[0] : r[0]),
       rawDate,
       isoDate,
       supplier: String(r[2] || '').trim(),
@@ -410,9 +447,32 @@ export async function contrastAndSyncPurchaseSheet(options: {
     erpOCByCode.set(o.oc_code, o);
   }
 
+  // A recent receipt can reference an older order, outside the selected period.
+  const sourceCodes = new Set<string>([...sheetOCsSince, ...sheetReceptionsSince].filter(r => r.aquafort).map(r => r.oc_code));
+  const lookupCodes = Array.from(sourceCodes).filter(code => !erpOCByCode.has(code));
+  for (let i = 0; i < lookupCodes.length; i += 100) {
+    const { data, error } = await supabase.from('purchase_orders')
+      .select('*, supplier:suppliers(name), purchase_order_items(*)').in('oc_code', lookupCodes.slice(i, i + 100));
+    if (error) throw error;
+    for (const order of data || []) erpOCByCode.set(order.oc_code, order);
+  }
+  const incompatible = new Set<string>();
+  for (const code of sourceCodes) {
+    const order = sheetOCMap.get(code);
+    const existing = erpOCByCode.get(code);
+    const supplier = resolveSupplier(order.supplier);
+    if (!supplier || (existing && (existing.supplier_id !== supplier.id ||
+        String(existing.order_date).slice(0, 10) !== order.isoDate || existing.currency === 'USD')) ||
+        !order.items.length || order.items.some((it: any) => it.qtyOrdered <= 0 || it.unitCost < 0 || it.qtyReceived < 0)) {
+      incompatible.add(code);
+      review.add(`Aquafort · ${code} · Revisá el proveedor, la fecha, la moneda y los renglones de la OC.`);
+    }
+  }
+
   // 1. Identify missing Sheet OCs in ERP
   const missingSheetOCs = sheetOCsSince.filter(sOC => {
-    if (!sOC.items.length) return false;
+    if (ambiguous.has(sOC.oc_code)) return false;
+    if (!sOC.items.length || (sOC.aquafort && incompatible.has(sOC.oc_code))) return false;
     const existing = erpOCByCode.get(sOC.oc_code);
     if (existing && (existing.purchase_order_items || []).length > 0) return false;
     if (EQUIVALENT_SHEET_TO_ERP_OCS[sOC.oc_code]) return false;
@@ -422,9 +482,10 @@ export async function contrastAndSyncPurchaseSheet(options: {
   // 2. Group Sheet Receptions and identify missing in ERP
   const recepGroups = new Map<string, any>();
   for (const r of sheetReceptionsSince) {
-    const key = `${r.isoDate}||${norm(r.supplier)}||${r.oc_code}`;
+    const key = JSON.stringify([r.isoDate, norm(r.supplier), r.oc_code, r.aquafort ? r.remitoRef : '']);
     if (!recepGroups.has(key)) {
       recepGroups.set(key, {
+        aquafort: r.aquafort,
         isoDate: r.isoDate,
         rawDate: r.rawDate,
         supplier: r.supplier,
@@ -451,19 +512,62 @@ export async function contrastAndSyncPurchaseSheet(options: {
     }
   }
 
+  const { data: accountStarts, error: accountError } = await supabase.from('supplier_account_starts').select('supplier_id,start_date');
+  if (accountError) throw accountError;
+  const accountStart = new Map((accountStarts || []).map(row => [row.supplier_id, String(row.start_date)]));
+  const plannedAquafortOrders = new Set<string>();
+  const plannedSlips = new Set<string>();
   const missingSheetReceptions = Array.from(recepGroups.values()).filter(g => {
+    if (ambiguous.has(g.oc_code)) return false;
     if (EQUIVALENT_SHEET_TO_ERP_OCS[g.oc_code]) return false;
     const slipNumber = g.remitoRef || `DR-${g.oc_code}-${g.isoDate}`;
     const supplier = resolveSupplier(g.supplier);
+    if (g.aquafort) {
+      const order = sheetOCMap.get(g.oc_code);
+      const existing = erpOCByCode.get(g.oc_code);
+      if (incompatible.has(g.oc_code) || !supplier || supplier.id !== resolveSupplier(order.supplier)?.id ||
+          (!existing && !missingSheetOCs.includes(order))) {
+        review.add(`Aquafort · ${g.oc_code} · Revisá la OC vinculada al remito.`);
+        return false;
+      }
+      const slipKey = purchaseSlipKey(supplier.id, slipNumber);
+      if (existingErpSlipSet.has(slipKey)) return false;
+      if (g.isoDate <= (accountStart.get(supplier.id) || '')) {
+        review.add(`Aquafort · ${g.oc_code} · Remito del ${formatDDMMYYYY(g.isoDate)} alcanzado por la apertura de cuenta corriente.`);
+        return false;
+      }
+      if (!canImportPurchaseReception(existing, existingErpRecOCs.has(g.oc_code)) || plannedAquafortOrders.has(g.oc_code) || plannedSlips.has(slipKey)) {
+        review.add(`Aquafort · ${g.oc_code} · Verificá el remito del ${formatDDMMYYYY(g.isoDate)} en Recepciones.`);
+        return false;
+      }
+      const lines = existing?.purchase_order_items?.length ? existing.purchase_order_items :
+        order.items.map((it: any) => ({raw_product_name: it.productName, quantity_ordered: it.qtyOrdered,
+          quantity_received: 0, unit_cost: it.unitCost, status: norm(it.cancelled) === 'si' && !it.qtyReceived ? 'Cancelado' : 'Pendiente'}));
+      const quantities = new Map<string, number>();
+      for (const row of g.rows) {
+        const name = norm(row.productName);
+        const matches = lines.filter((it: any) => norm(it.raw_product_name) === name && it.status !== 'Cancelado');
+        const quantity = (quantities.get(name) || 0) + row.qtyReceived;
+        const pending = matches.length === 1 ? Math.max(0, Number(matches[0].quantity_ordered) - Number(matches[0].quantity_received || 0)) : 0;
+        if (matches.length !== 1 || row.qtyReceived <= 0 || quantity > pending ||
+            Number(matches[0].unit_cost) <= 0) {
+          review.add(`Aquafort · ${g.oc_code} · Revisá cantidad, artículo y costo del remito del ${formatDDMMYYYY(g.isoDate)}.`);
+          return false;
+        }
+        quantities.set(name, quantity);
+      }
+      plannedAquafortOrders.add(g.oc_code);
+    }
     if (supplier && existingErpSlipSet.has(purchaseSlipKey(supplier.id, slipNumber))) return false;
     if (!canImportPurchaseReception(erpOCByCode.get(g.oc_code), existingErpRecOCs.has(g.oc_code))) return false;
+    if (supplier) plannedSlips.add(purchaseSlipKey(supplier.id, slipNumber));
     return true;
   });
 
   // 3. Identify missing ERP OCs in Sheet
   const missingErpOCs = (erpOCs || []).filter((o: any) => {
     if (o.status === 'Cancelado') return false;
-    if (sheetOCMap.has(o.oc_code)) return false;
+    if (sheetOCMap.has(o.oc_code) || aquafortCodes.has(o.oc_code) || String(o.notes || '').includes(AQUAFORT_ORIGIN)) return false;
     if (EQUIVALENT_ERP_TO_SHEET_OCS[o.oc_code]) return false;
     const activeItems = (o.purchase_order_items || []).filter((i: any) => i.status !== 'Cancelado');
     return activeItems.length > 0;
@@ -504,7 +608,8 @@ export async function contrastAndSyncPurchaseSheet(options: {
 
     for (const ri of rec.purchase_reception_items || []) {
       const itemOCCode = ri.purchase_order_items?.purchase_orders?.oc_code || headerOCCode;
-      if (!itemOCCode) continue;
+      if (ambiguous.has(itemOCCode)) continue;
+      if (!itemOCCode || sheetOCMap.get(itemOCCode)?.aquafort || String(erpOCByCode.get(itemOCCode)?.notes || '').includes(AQUAFORT_ORIGIN)) continue;
       if (EQUIVALENT_ERP_TO_SHEET_OCS[itemOCCode]) continue;
       if (!erpOCByCode.has(itemOCCode)) continue;
 
@@ -533,18 +638,21 @@ export async function contrastAndSyncPurchaseSheet(options: {
 
   const summary: PurchaseSheetContrastSummary = {
     sinceDate,
+    review: Array.from(review),
     sheetToErp: {
       missingOCs: missingSheetOCs.map(o => ({
+        source: o.aquafort ? 'Aquafort' : 'Zono',
         oc_code: o.oc_code,
-        date: o.rawDate || formatDDMMYYYY(o.isoDate),
+        date: formatDDMMYYYY(o.isoDate),
         supplier: o.supplier,
         status: o.status || 'Pendiente',
         total: o.total,
         itemsCount: o.items.length,
       })),
       missingReceptions: missingSheetReceptions.map(g => ({
+        source: g.aquafort ? 'Aquafort' : 'Zono',
         oc_code: g.oc_code,
-        date: g.rawDate || formatDDMMYYYY(g.isoDate),
+        date: formatDDMMYYYY(g.isoDate),
         supplier: g.supplier,
         itemsCount: g.rows.length,
         totalUnits: g.rows.reduce((s: number, r: any) => s + Number(r.qtyReceived || 0), 0),
@@ -587,27 +695,31 @@ export async function contrastAndSyncPurchaseSheet(options: {
     const sup = resolveSupplier(sOC.supplier);
     if (!sup) continue;
 
+    // Preserve documented fulfillment on imported orders when no new payable is posted.
+    const useReceivedBalance = sOC.aquafort && !plannedAquafortOrders.has(sOC.oc_code);
     let computedTotal = 0;
     const preparedItems = sOC.items
       .map((it: any) => {
         const prod = resolveProduct(it.productName);
-        if (!prod) return null;
+        if (!prod && !sOC.aquafort) return null;
         const effectiveCost =
-          it.unitCost > 0 ? it.unitCost : it.bdCosto > 0 ? it.bdCosto : Number(prod.cost_price || 0);
+          sOC.aquafort ? it.unitCost : it.unitCost > 0 ? it.unitCost : it.bdCosto > 0 ? it.bdCosto : Number(prod.cost_price || 0);
         const isCancelledZero = it.cancelled.toUpperCase() === 'SI' && it.qtyReceived === 0;
         const isShortfallClosed =
           it.cancelled.toUpperCase() === 'SI' && it.qtyReceived > 0 && it.qtyReceived < it.qtyOrdered;
+        const received = useReceivedBalance ? it.qtyReceived : 0;
+        const fulfilled = isShortfallClosed || (received > 0 && received >= it.qtyOrdered);
         const lineSubtotal = Math.round(it.qtyOrdered * effectiveCost * 100) / 100;
         if (!isCancelledZero) computedTotal += lineSubtotal;
         return {
-          product_id: prod.id,
+          product_id: prod?.id ?? null,
           raw_product_name: it.productName,
           quantity_ordered: it.qtyOrdered,
-          quantity_received: 0,
-          legacy_received_quantity: 0,
+          quantity_received: received,
+          legacy_received_quantity: received,
           unit_cost: Math.round(effectiveCost * 100) / 100,
           subtotal: lineSubtotal,
-          status: isCancelledZero ? 'Cancelado' : 'Pendiente',
+          status: isCancelledZero ? 'Cancelado' : useReceivedBalance && fulfilled ? 'Cumplido' : received > 0 ? 'Parcial' : 'Pendiente',
           shortfall_closed: isShortfallClosed,
           notes: it.cancelled.toUpperCase() === 'SI' ? 'Cancelado en planilla' : null,
         };
@@ -616,6 +728,10 @@ export async function contrastAndSyncPurchaseSheet(options: {
 
     if (!preparedItems.length) continue;
 
+    const activeLines = preparedItems.filter((line: any) => line.status !== 'Cancelado');
+    const importedStatus = !useReceivedBalance ? 'Pendiente' : !activeLines.length ? 'Cancelado'
+      : activeLines.every((line: any) => line.status === 'Cumplido') ? 'Cumplido'
+      : activeLines.some((line: any) => line.quantity_received > 0) ? 'Parcial' : 'Pendiente';
     const headerTotal =
       sOC.total > 0 ? Math.round(sOC.total * 100) / 100 : Math.round(computedTotal * 100) / 100;
     const orderTimestamp = `${sOC.isoDate}T15:00:00-03:00`;
@@ -632,13 +748,12 @@ export async function contrastAndSyncPurchaseSheet(options: {
           estimated_delivery_date: estDelivIso ? `${estDelivIso}T15:00:00-03:00` : null,
           payment_condition: sOC.payCond || null,
           payment_term_days: parseNumber(sOC.payTerm) || null,
-          notes: sOC.notes
+          notes: sOC.aquafort ? [AQUAFORT_ORIGIN, sOC.notes].filter(Boolean).join(' ') : sOC.notes
             ? `${sOC.notes} [Sincronizado Planilla]`
             : 'Sincronizado desde planilla de Órdenes de Compra',
           total_amount: headerTotal,
           currency: 'ARS',
-          // Receipt import determines fulfillment after quantities are registered.
-          status: 'Pendiente',
+          status: importedStatus,
         })
         .select('*')
         .single();
@@ -675,6 +790,28 @@ export async function contrastAndSyncPurchaseSheet(options: {
 
     const slipNumber = group.remitoRef || `DR-${group.oc_code}-${group.isoDate}`;
     const targetOC = erpOCByCode.get(group.oc_code) || null;
+    if (group.aquafort) {
+      if (!options.operatorId || !targetOC) throw new Error('Faltan el operador o la OC para registrar el remito de Aquafort.');
+      const quantities = new Map<string, number>();
+      for (const row of group.rows) {
+        const name = norm(row.productName);
+        quantities.set(name, (quantities.get(name) || 0) + row.qtyReceived);
+      }
+      const items = Array.from(quantities, ([name, quantity]) => {
+        const line = targetOC.purchase_order_items.find((it: any) => norm(it.raw_product_name) === name && it.status !== 'Cancelado');
+        return {poItemId: line.id, productId: line.product_id, productName: line.raw_product_name, quantity, unitCost: Number(line.unit_cost)};
+      });
+      const { error } = await supabase.rpc('register_supplier_receipt', {
+        p_id: crypto.randomUUID(), p_supplier: sup.id, p_po: targetOC.id, p_slip: slipNumber,
+        p_date: group.isoDate, p_currency: 'ARS', p_stock: false, p_close: false,
+        p_notes: `Sincronizado desde DocumentosDeRecepción ${AQUAFORT_ORIGIN} (${group.oc_code})`,
+        p_items: items, p_user: options.operatorId,
+      });
+      if (error) throw new Error(`Error al importar remito de Aquafort ${slipNumber}: ${error.message}`);
+      importedReceptionsCount++;
+      importedReceptionItemsCount += items.length;
+      continue;
+    }
     const receptionTimestamp = `${group.isoDate}T15:00:00-03:00`;
 
     const { data: insertedRec, error: recErr } = await supabase
@@ -895,13 +1032,14 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
   const supabase = createClient(supabaseUrl, serviceKey);
 
-  const { data: targetOCs, error: poErr } = await supabase
+  const { data: requestedOCs, error: poErr } = await supabase
     .from('purchase_orders')
     .select('*, supplier:suppliers(name), purchase_order_items(*, product:products(id, name, sku))')
     .in('id', cleanIds)
     .order('order_date', { ascending: true });
 
   if (poErr) throw poErr;
+  const targetOCs = requestedOCs?.filter(order => !String(order.notes || '').includes(AQUAFORT_ORIGIN));
   if (!targetOCs || targetOCs.length === 0) {
     return { pushedOCsCount: 0, updatedOCsCount: 0, pushedItemsCount: 0, updatedItemsCount: 0 };
   }
@@ -1188,13 +1326,13 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   const { data: rec, error: recErr } = await supabase
     .from('purchase_receptions')
     .select(
-      '*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(id, oc_code), purchase_reception_items(*, product:products(id, name, sku), purchase_order_items(id, purchase_order_id, purchase_orders(id, oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(id, oc_code))'
+      '*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(id, oc_code, notes), purchase_reception_items(*, product:products(id, name, sku), purchase_order_items(id, purchase_order_id, purchase_orders(id, oc_code, notes))), purchase_reception_orders(purchase_order_id, purchase_orders(id, oc_code, notes))'
     )
     .eq('id', cleanId)
     .maybeSingle();
 
   if (recErr) throw recErr;
-  if (!rec) return { pushedReceptionItemsCount: 0 };
+  if (!rec || String(rec.notes || '').includes(AQUAFORT_ORIGIN)) return { pushedReceptionItemsCount: 0 };
 
   // Collect all linked PO IDs so we make sure the OC exists in '1.OCs' / '2.DetalleOCs' and reflects any shortfall closure
   const linkedPoIds = new Set<string>();
@@ -1216,6 +1354,11 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
       linkedOcCodes.push(String(poCode));
     }
   }
+
+  const sourceOrders = [rec.purchase_orders, ...(rec.purchase_reception_orders || []).map((r: any) => r.purchase_orders),
+    ...(rec.purchase_reception_items || []).map((r: any) => r.purchase_order_items?.purchase_orders)].flat().filter(Boolean);
+  const aquafortOrderCodes = new Set(sourceOrders.filter(o => String(o.notes || '').includes(AQUAFORT_ORIGIN)).map(o => o.oc_code));
+  if (linkedOcCodes.length && linkedOcCodes.every(code => aquafortOrderCodes.has(code))) return { pushedReceptionItemsCount: 0 };
 
   let syncedOCs:
     | {
@@ -1317,6 +1460,7 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
     if (qty <= 0) continue;
 
     const rawOcCode = ri.purchase_order_items?.purchase_orders?.oc_code || fallbackOcCode;
+    if (aquafortOrderCodes.has(rawOcCode)) continue;
     const mappedOcCode = rawOcCode ? EQUIVALENT_ERP_TO_SHEET_OCS[rawOcCode] || rawOcCode : '';
     const sheetProdName = getSheetProductName(ri.product, ri.product_name);
 

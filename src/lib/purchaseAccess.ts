@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 const administratorEmails = new Set(['diego.boveda@gmail.com', 'caroibarra.93@gmail.com']);
 
 /** Validate the session and consult server-owned roles before registering supplier receipts. */
-export async function requirePurchaseOperator(request: Request) {
+export async function requirePurchaseOperator(request: Request, operator?: { id: string }) {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token) return { status: 401, error: 'La sesión venció. Volvé a ingresar.' };
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -28,5 +28,6 @@ export async function requirePurchaseOperator(request: Request) {
     || administratorEmails.has((user.email || '').toLowerCase())
     || appRoles.includes('admin') || appRoles.includes('compras'));
   if (!allowed) return { status: 403, error: 'Solo administradores y usuarios de Compras pueden registrar recepciones y adjuntar remitos.' };
+  if (operator) operator.id = user.id;
   return null;
 }

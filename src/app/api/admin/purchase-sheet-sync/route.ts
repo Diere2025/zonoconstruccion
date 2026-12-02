@@ -34,7 +34,8 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const denied=await requirePurchaseOperator(req);if(denied)return NextResponse.json({error:denied.error},{status:denied.status});
+    const operator = { id: '' };
+    const denied=await requirePurchaseOperator(req, operator);if(denied)return NextResponse.json({error:denied.error},{status:denied.status});
     const db=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.SUPABASE_SERVICE_ROLE_KEY!,{auth:{persistSession:false,autoRefreshToken:false}});
     const body = await req.json().catch(() => ({}));
 
@@ -55,7 +56,7 @@ export async function POST(req: NextRequest) {
     const sinceDate = body?.sinceDate || DEFAULT_SINCE_DATE;
     if(!isAccountDate(sinceDate))return NextResponse.json({error:'Fecha inválida.'},{status:400});
     const result = await withPurchaseSheetLease(db, async () => {
-      const summary = await contrastAndSyncPurchaseSheet({ sinceDate, execute: true });
+      const summary = await contrastAndSyncPurchaseSheet({ sinceDate, execute: true, operatorId: operator.id });
       try {
         const { updatedCount } = await syncStockFromSheet();
         return { ...summary, stockSync: { success: true, updatedCount } };

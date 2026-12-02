@@ -5870,10 +5870,10 @@ export default function ComprasAdminPage() {
             <div className="flex justify-between items-start border-b pb-4 gap-3">
               <div>
                 <h3 className="text-lg font-black text-slate-900">
-                  Sincronización Bidireccional: Planilla OC / Recepciones ↔ ERP
+                  Sincronizar órdenes de compra y recepciones
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Contrasta las hojas <span className="font-bold text-slate-700">1.OCs</span>, <span className="font-bold text-slate-700">2.DetalleOCs</span> y <span className="font-bold text-slate-700">DocumentosDeRecepción</span> contra el ERP desde el <span className="font-bold text-slate-800">{formatDateDDMMYYYY(sheetSyncSinceDate)}</span>.
+                  Compara las órdenes y los remitos de Zono y de Aquafort (insumos y plástico) desde el <strong>{formatDateDDMMYYYY(sheetSyncSinceDate)}</strong>. Las exportaciones del ERP se envían a Zono.
                   Al sincronizar, también actualiza el stock físico desde la planilla maestra y recalcula las reservas.
                 </p>
               </div>
@@ -5934,6 +5934,12 @@ export default function ComprasAdminPage() {
                     </span>
                   </div>
                 )}
+                {sheetSyncSummary.review?.length > 0 && (
+                  <details className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs">
+                    <summary className="cursor-pointer font-bold">Registros para revisar ({sheetSyncSummary.review.length})</summary>
+                    <ul className="mt-2 space-y-1">{sheetSyncSummary.review.map((message: string) => <li key={message}>{message}</li>)}</ul>
+                  </details>
+                )}
                 {sheetSyncSummary.stockSync && (
                   <p role="status" className={`p-3.5 rounded-2xl border text-xs font-bold ${sheetSyncSummary.stockSync.success ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-amber-50 border-amber-200 text-amber-900"}`}>
                     {sheetSyncSummary.stockSync.success
@@ -5958,7 +5964,7 @@ export default function ComprasAdminPage() {
                       {(sheetSyncSummary.sheetToErp?.missingOCs?.length || 0) === 0 &&
                       (sheetSyncSummary.sheetToErp?.missingReceptions?.length || 0) === 0 ? (
                         <div className="text-xs text-emerald-700 bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-3 font-bold">
-                          ✓ Todas las OCs y Documentos de Recepción de la planilla están cargados en el ERP.
+                          No hay órdenes ni remitos pendientes de importación automática.
                         </div>
                       ) : (
                         <>
@@ -5967,7 +5973,7 @@ export default function ComprasAdminPage() {
                               <div>
                                 <span className="font-black text-brand-700">{o.oc_code}</span>
                                 <span className="text-slate-500 ml-1.5">{o.date}</span>
-                                <span className="font-bold text-slate-800 block">{o.supplier}</span>
+                                <span className="font-bold text-slate-800 block">{o.supplier} · {o.source}</span>
                               </div>
                               <div className="text-right">
                                 <span className="font-black text-slate-900 block">{formatPrice(o.total)}</span>
@@ -5980,7 +5986,7 @@ export default function ComprasAdminPage() {
                               <div>
                                 <span className="font-black text-blue-700">DR {r.oc_code}</span>
                                 <span className="text-slate-500 ml-1.5">{r.date}</span>
-                                <span className="font-bold text-slate-800 block">{r.supplier}</span>
+                                <span className="font-bold text-slate-800 block">{r.supplier} · {r.source}</span>
                               </div>
                               <div className="text-right">
                                 <span className="font-black text-blue-700 block">{r.totalUnits} u. recibidas</span>
