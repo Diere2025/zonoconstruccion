@@ -2,6 +2,7 @@ import { orderHistoryField } from '@/lib/orderHistory';
 import {movementClassifications} from '@/lib/financialClassification/server';
 import {movementApplications} from '@/lib/financialOperations/referenceServer';
 import {movementOrderReferences} from '@/lib/financialOperations/references';
+import {treasuryMovementRecipient, type MovementWithRecipient} from '@/lib/financialOperations/treasuryMovementRecipient';
 import {isCustomerRefundConcept,isInactiveFinancialMovement} from '@/lib/financialOperations/types';
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
@@ -18,18 +19,15 @@ const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT
 
 const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
 
-type CashTransactionRow = {
+type CashTransactionRow = MovementWithRecipient & {
   id: string;
   created_at: string;
   registered_at?: string;
   financial_account_id: string | null;
   amount: number | string | null;
-  type: string;
-  category: string;
   concept: string | null;
   refund_order_id?: string | null;
   reversal_of_transaction_id?: string | null;
-  financial_operations?: {status:string} | null;
   financial_concepts?: {concept:string;category:string;movement_type:string} | null;
   client_payments?: Array<{order_id?:string|null;reversed_at?:string|null}>;
   [key: string]: unknown;
@@ -181,13 +179,14 @@ export async function GET(request: Request) {
       const pageSize = 1000;
       const allData: CashTransactionRow[] = [];
       let operationsAvailable=await financialOperationsAvailable();
+      let peopleRelation = 'financial_people(full_name),';
 
       for (let from = 0; ; from += pageSize) {
         let query = supabaseAdmin
           .from('cash_transactions')
           .select(`
             *,
-            ${operationsAvailable?'financial_operations(id,operation_type,version,status,detail,operation_vouchers(voucher_id)),':''}
+            ${operationsAvailable?`financial_operations(id,operation_type,version,status,detail,${peopleRelation}operation_vouchers(voucher_id)),`:''}
             financial_concepts!cash_transactions_financial_concept_id_fkey(concept,category,movement_type),
             payment_planning_realizations(id,item_id,reversed_at),
             financial_accounts(name, type),
@@ -235,6 +234,11 @@ export async function GET(request: Request) {
         }
 
         const { data, error } = await query;
+        if (error?.code === 'PGRST200' && from === 0 && operationsAvailable && peopleRelation && /financial_people/.test(error.message)) {
+          peopleRelation = '';
+          from -= pageSize;
+          continue;
+        }
         if(error && from===0 && operationsAvailable && error.code==='PGRST200' && /financial_operations/.test(error.message)){
           operationsAvailable=false;from-=pageSize;continue;
         }
@@ -269,6 +273,7 @@ export async function GET(request: Request) {
         const isRefund=t.type==='egreso'&&isCustomerRefundConcept(refundConcept);
         return {
           ...movement,
+          recipient_name:treasuryMovementRecipient(t,classifications.get(t.id)?.person),
           applications:references,
           refund_order_pending:isRefund&&!isInactiveFinancialMovement(t)&&!t.refund_order_id
             && !movementOrderReferences({applications:references,client_payments:t.client_payments}).length,

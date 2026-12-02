@@ -8,6 +8,7 @@ type TreasuryExportMovement = CodedMovement & {
   applications?: ApplicationReference[];
   classification?: { concept: string } | null;
   concept: string | null;
+  recipient_name?: string;
   category: string;
   financial_accounts: { name: string } | null;
   currency: string;
@@ -27,7 +28,7 @@ export async function downloadTreasuryMovements(movements: TreasuryExportMovemen
   const headers = [
     'Fecha', 'Código', 'Comprobantes / Aplicaciones', 'Tipo', 'Concepto', 'Categoría',
     'Cuenta', 'Moneda', 'Monto', 'Saldo resultante', 'Subcategoría', 'EFE',
-    'Área / centro de costo', 'Observaciones', 'Estado',
+    'Área / centro de costo', 'Observaciones', 'Estado', 'Destinatario',
   ];
   const excelEpoch = Date.UTC(1899, 11, 30);
   const rows = movements.map(movement => {
@@ -52,6 +53,7 @@ export async function downloadTreasuryMovements(movements: TreasuryExportMovemen
       movement.cost_centers?.name || movement.business_unit || '',
       movement.notes,
       state,
+      movement.recipient_name || '',
     ];
   });
 
@@ -62,7 +64,7 @@ export async function downloadTreasuryMovements(movements: TreasuryExportMovemen
     const balance = sheet[`J${row}`];
     if (balance) balance.z = '#,##0.00';
   }
-  sheet['!cols'] = [12, 23, 45, 11, 38, 24, 24, 10, 17, 17, 23, 20, 26, 42, 15].map(wch => ({ wch }));
+  sheet['!cols'] = [12, 23, 45, 11, 38, 24, 24, 10, 17, 17, 23, 20, 26, 42, 15, 36].map(wch => ({ wch }));
   sheet['!autofilter'] = { ref: sheet['!ref']! };
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheet, 'Movimientos');

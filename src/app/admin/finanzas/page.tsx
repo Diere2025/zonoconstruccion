@@ -247,6 +247,7 @@ interface PendingOrder {
 
 interface CashTransactionWithRelations {
   classification?: {category:string;concept:string;person:string;destination:string;label:string;detail?:string}|null;
+  recipient_name?: string;
   movement_code?:string|null;
   applications?:ApplicationReference[];
   refund_order_pending?: boolean;
