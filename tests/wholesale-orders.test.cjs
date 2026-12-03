@@ -29,6 +29,28 @@ test('AQ, AQU and POW remain wholesale for other sellers', () => {
   }
 });
 
+test('Central sync preserves existing retail channels and defaults new JS orders to web_organica', () => {
+  for (const existingChannel of ['minorista', 'web_organica', 'vendedor_externo', 'mostrador_minorista']) {
+    assert.equal(lib.resolveImportedOrderChannel({
+      orderCode: 'JS27510',
+      sellerName: 'Jazmín Sánchez',
+      defaultChannel: 'mostrador_minorista',
+      existingChannel
+    }), existingChannel);
+  }
+  assert.equal(lib.resolveImportedOrderChannel({
+    orderCode: 'JS27599',
+    sellerName: 'Diego Bóveda',
+    defaultChannel: 'mostrador_minorista'
+  }), 'web_organica');
+  assert.equal(lib.resolveImportedOrderChannel({
+    orderCode: 'AQU999',
+    sellerName: 'Diego Bóveda',
+    defaultChannel: 'mostrador_minorista',
+    existingChannel: 'minorista'
+  }), 'mayorista');
+});
+
 test('discount product rows are recognized and totaled as an order adjustment', () => {
   const row = Array(42).fill('');
   row[30] = 'Tanque'; row[31] = '2'; row[32] = '100000';

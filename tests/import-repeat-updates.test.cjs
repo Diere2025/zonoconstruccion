@@ -42,3 +42,49 @@ test('una fila parcial no reemplaza artículos ni importes de un pedido con cont
 
 test('una sesión sin permisos no importa ni crea avisos',async()=>{const f=fixture();f.denyAccess();const response=await f.run();assert.equal(response.status,403);assert.equal(f.writes.length,0);assert.equal(f.alerts.length,0);});
 test('retira de la importación pedidos protegidos de empleados, también en filas agrupadas',async()=>{const f=fixture();f.order.employee_withdrawal=true;f.order.total_amount='80.00';f.row[1]='AQU123 / AQU999';const response=await f.run();assert.equal(response.status,200,JSON.stringify(response.body));assert.equal(f.writes.length,0);assert.equal(response.body.totalUpdated,0);assert.equal(response.body.warnings.length,0);assert.match(response.body.logs.join(';'),/retiro de empleado conservado/);});
+
+test('al actualizar artículos conserva payments_breakdown dentro de totals para no disparar el guard de cobros', async () => {
+  const row = Array(38).fill('');
+  Object.assign(row, { 0: 'Pendiente', 1: 'AQ-FP00064', 2: '02/12/2026', 3: '01/12/2026', 4: '08/12/2026', 5: 'Sergio Bruno', 11: 'WhatsApp', 21: 'Contado', 24: '610000', 25: '0', 27: '0', 28: '2029320', 29: '1419320', 30: 'Tanque 3000L', 31: '4', 32: '539900', 34: 'Descuento Compra Mayorista', 35: '1', 36: '-225480' });
+  const breakdown = [{ id: '2s6u22e', amount: 610000, total: 610000 }];
+  const order = { id: 'O2', legacy_code: 'AQ-FP00064', status: 'Pendiente', client_id: 'C', channel: 'mayorista', order_medium_id: 'WP', payment_method_id: 'PM', total_amount: 2029320, order_discount_type: 'fixed', order_discount_value: 225480, order_discount_amount: 225480, totals: { subtotal: 2159600, freight: 0, payment_surcharges: 0, deposit_amount: 610000, pending_balance: 1324120, payments_breakdown: breakdown } };
+  const tables = { orders: [order], products: [{ id: 'P1', name: 'Tanque 3000L', sku: 'T3000' }], order_items: [{ id: 'I1', order_id: 'O2', product_name: 'Tanque 3000L', quantity: 2, unit_price: 539900, product_id: 'P1' }], order_mediums: [{ id: 'WP', name: 'WhatsApp' }], payment_methods: [{ id: 'PM', name: 'Contado', surcharge_percentage: 0 }] };
+  const db = {
+    from(table) {
+      let data = [...(tables[table] || [])], patch, operation = 'read', columns;
+      const q = {
+        select(value) { columns = value; return q; }, limit() { return q; },
+        in(k, values) { data = data.filter(r => values.includes(r[k])); return q; },
+        or() { return q; }, eq(k, v) { data = data.filter(r => r[k] === v); return q; },
+        is() { return q; }, neq() { return q; },
+        update(value) { patch = value; operation = 'update'; return q; },
+        delete() { operation = 'delete'; return q; },
+        insert(value) { patch = value; operation = 'insert'; return q; },
+        then(resolve) {
+          if (operation === 'update') {
+            for (const item of data) Object.assign(item, structuredClone(patch));
+            return Promise.resolve({ error: null }).then(resolve);
+          }
+          if (operation === 'delete' || operation === 'insert') return Promise.resolve({ error: null }).then(resolve);
+          const projected = data.map(r => columns ? Object.fromEntries(columns.split(',').map(k => k.trim()).filter(k => k in r).map(k => [k, structuredClone(r[k])])) : structuredClone(r));
+          return Promise.resolve({ data: projected, error: null }).then(resolve);
+        }
+      };
+      return q;
+    }
+  };
+  const route = load('src/app/api/admin/import-sheet/route.ts', {
+    '@/lib/importAlerts': { isImportWarning: m => /⚠|❌|advertencia/i.test(m), reportImportAlerts: async () => ({ tickets: [], failed: 0 }) },
+    '@/lib/systemAdminAccess': { authenticateSystemAdministrator: async () => ({ user: { id: 'ADMIN' } }) },
+    'next/server': { NextResponse: { json: (body, opts) => ({ body, status: opts?.status || 200 }) } },
+    '@supabase/supabase-js': { createClient: () => db },
+    '@/lib/orderCategory': load('src/lib/orderCategory.ts'),
+    '@/lib/googleSheets': { normalizePaymentMethodForSheet: v => v, createLogisticsCancellationReasonLookup: () => async () => null },
+    '@/lib/orderSync': orderSync, '@/lib/importOrderLookup': lookup, '@/lib/importChanges': changes,
+    '@/lib/deliveryAttemptSync': { centralDeliveryOutcome: () => null },
+    '@/lib/wholesaleOrders': wholesale, '@/lib/importStatus': { isJazminCentralCancellation: () => false }
+  });
+  const response = await route.POST({ json: async () => ({ sheetName: 'Central/Ruteo', rows: [row], skipCAMB: true, defaultChannel: 'mostrador_minorista', isCentralSheet: true }) });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(order.totals.payments_breakdown, breakdown);
+});

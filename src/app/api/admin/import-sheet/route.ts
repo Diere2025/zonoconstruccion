@@ -542,7 +542,8 @@ export async function POST(request: Request) {
         advertisingSource: rawAdvSource,
         sellerName: sellerObj?.full_name || rawSellerName || sheetName,
         defaultChannel,
-        deliveryDetail: rawDeliveryDetail
+        deliveryDetail: rawDeliveryDetail,
+        existingChannel: dbOrder?.channel
       });
       
       let localityId: string | null = null;
@@ -1106,10 +1107,11 @@ export async function POST(request: Request) {
               continue;
             }
             addLog(`  🔄 Sincronizando artículos modificados para pedido ${orderCode}...`);
+            const mergedTotals = { ...(dbOrder.totals || {}), ...totalsJson };
             const { error: totalsError } = await supabaseAdmin
               .from('orders')
               .update({
-                totals: totalsJson,
+                totals: mergedTotals,
                 total_amount: calculatedTotal,
                 category: deducedCategory
               })
@@ -1128,7 +1130,7 @@ export async function POST(request: Request) {
               } else {
                 addLog(`  ✅ Artículos re-sincronizados con éxito (${sheetItems.length} items).`);
                 totalItemsImported += sheetItems.length;
-                recordUpdated(dbOrder, orderCode, { totals: totalsJson, total_amount: calculatedTotal, category: deducedCategory }, ['artículos']);
+                recordUpdated(dbOrder, orderCode, { totals: mergedTotals, total_amount: calculatedTotal, category: deducedCategory }, ['artículos']);
                 preloadedOrderItems = [
                   ...preloadedOrderItems.filter(item => item.order_id !== dbOrder.id),
                   ...sheetItems

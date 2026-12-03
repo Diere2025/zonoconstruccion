@@ -1,4 +1,6 @@
-export type SalesChannel = 'web_organica' | 'mostrador_minorista' | 'mayorista' | 'vendedor_externo';
+export type SalesChannel = 'web_organica' | 'mostrador_minorista' | 'mayorista' | 'vendedor_externo' | 'minorista';
+
+const RETAIL_CHANNELS = new Set<string>(['minorista', 'web_organica', 'mostrador_minorista', 'vendedor_externo']);
 
 function normalized(value?: string | null): string {
   return String(value || '')
@@ -19,13 +21,16 @@ export function resolveImportedOrderChannel(input: {
   sellerName?: string | null;
   defaultChannel?: string | null;
   deliveryDetail?: string | null;
+  existingChannel?: string | null;
 }): SalesChannel {
   const code = String(input.orderCode || '').trim().toUpperCase();
   const source = normalized(input.advertisingSource);
   const seller = normalized(input.sellerName);
   const deliveryDetail = normalized(input.deliveryDetail);
   const defaultChannel = input.defaultChannel as SalesChannel | undefined;
+  const existingChannel = String(input.existingChannel || '').trim();
   const isFacundo = seller === 'facundo' || seller === 'facundo paz';
+  const isJazmin = seller === 'jazmin' || seller === 'jazmin sanchez' || /^JS\d/.test(code);
   const wholesaleSources = new Set([
     'mayorista',
     'cliente',
@@ -52,6 +57,16 @@ export function resolveImportedOrderChannel(input: {
     defaultChannel === 'mayorista'
   ) {
     return 'mayorista';
+  }
+
+  // En re-sincronizaciones (especialmente desde Central/Ruteo), conservar el canal
+  // minorista que ya tiene el pedido en el ERP en vez de pisarlo con el default genérico.
+  if (RETAIL_CHANNELS.has(existingChannel)) {
+    return existingChannel as SalesChannel;
+  }
+
+  if (isJazmin) {
+    return 'web_organica';
   }
 
   if (defaultChannel === 'mostrador_minorista' || defaultChannel === 'vendedor_externo') {

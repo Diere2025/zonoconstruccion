@@ -599,20 +599,53 @@ export async function POST(request: Request) {
     const stockResult: { status: 'skipped' | 'completed' | 'failed'; error?: string } = { status: 'skipped' };
     console.log("POST: Starting logistics delivered sync...");
     const fetchOrdersAll = async () => {
-      const result: any[] = [];
-      const pageSize = 1000;
-      for (let page = 0; ; page++) {
-        const { data, error } = await supabaseAdmin
-          .from('orders')
-          .select('id, legacy_code, status, total_amount, payment_method_id, customer_name, employee_withdrawal, deliveries(real_delivery_date)')
-          .gte('order_date', IMPORT_ORDER_START)
-          .not('legacy_code', 'is', null)
-          .order('id', { ascending: true })
-          .range(page * pageSize, (page + 1) * pageSize - 1);
-        if (error) throw error;
-        result.push(...(data || []));
-        if (!data || data.length < pageSize) return result;
+      const fetchOrders = async () => {
+        const result: any[] = [];
+        const pageSize = 1000;
+        for (let page = 0; ; page++) {
+          const { data, error } = await supabaseAdmin
+            .from('orders')
+            .select('id, legacy_code, status, total_amount, payment_method_id, customer_name, employee_withdrawal')
+            .gte('order_date', IMPORT_ORDER_START)
+            .not('legacy_code', 'is', null)
+            .order('id', { ascending: true })
+            .range(page * pageSize, (page + 1) * pageSize - 1);
+          if (error) throw error;
+          result.push(...(data || []));
+          if (!data || data.length < pageSize) return result;
+        }
+      };
+
+      const fetchDeliveries = async () => {
+        const result: any[] = [];
+        const pageSize = 1000;
+        for (let page = 0; ; page++) {
+          const { data, error } = await supabaseAdmin
+            .from('deliveries')
+            .select('order_id, real_delivery_date')
+            .gte('created_at', '2025-12-01')
+            .order('id', { ascending: true })
+            .range(page * pageSize, (page + 1) * pageSize - 1);
+          if (error) throw error;
+          result.push(...(data || []));
+          if (!data || data.length < pageSize) return result;
+        }
+      };
+
+      const [orders, deliveries] = await Promise.all([fetchOrders(), fetchDeliveries()]);
+      const deliveriesByOrderId = new Map<string, { real_delivery_date: string | null }[]>();
+      for (const delivery of deliveries) {
+        if (!delivery?.order_id) continue;
+        const list = deliveriesByOrderId.get(delivery.order_id);
+        const entry = { real_delivery_date: delivery.real_delivery_date ?? null };
+        if (list) list.push(entry);
+        else deliveriesByOrderId.set(delivery.order_id, [entry]);
       }
+
+      return orders.map(order => ({
+        ...order,
+        deliveries: deliveriesByOrderId.get(order.id) ?? order.deliveries ?? []
+      }));
     };
 
     const fetchProductsAll = async () => {

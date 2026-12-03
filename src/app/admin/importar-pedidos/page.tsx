@@ -697,22 +697,33 @@ export default function ImportarPedidosPage() {
             addLog(`✅ Logística: ${totalSynced} pedidos actualizados, ${totalDeliveryDatesSynced} fechas reales y ${totalSkipped} sin cambios (${(logisticsServerMs / 1000).toFixed(1)}s en ${logisticsBatches} lote${logisticsBatches === 1 ? '' : 's'}).`);
 
             addLog(`  ↳ Lecturas reutilizadas en ${reusedSourceBatches}/${logisticsBatches} lotes de logística.`);
-            if (syncStock) {
-              const stockRes = await fetch("/api/admin/sync-stock", { method: "POST" });
-              const stockData = await stockRes.json();
-              if (!stockRes.ok || stockData.success === false) {
-                problemCount++;
-                addLog(`⚠️ Stock: ${stockData.error || `HTTP ${stockRes.status}`}`);
-              } else {
-                addLog(`📦 Stock sincronizado: ${stockData.updatedCount || 0} productos actualizados.`);
-              }
-            } else {
-              addLog("📦 Stock: omitido por configuración.");
-            }
           }
         } catch (syncErr: any) {
           problemCount++;
           addLog(`⚠️ Logística: ${syncErr.message}`);
+        }
+      }
+
+      // 4. Sincronización de Stock (desacoplada de Logística para que corra aunque Logística tenga incidencias o esté desactivada)
+      if (!cancelImportRef.current) {
+        if (syncStock) {
+          setProgressPercent(95);
+          setCurrentStepText("Sincronizando stock físico y reservas...");
+          try {
+            const stockRes = await fetch("/api/admin/sync-stock", { method: "POST" });
+            const stockData = await stockRes.json();
+            if (!stockRes.ok || stockData.success === false) {
+              problemCount++;
+              addLog(`⚠️ Stock: ${stockData.error || `HTTP ${stockRes.status}`}`);
+            } else {
+              addLog(`📦 Stock sincronizado: ${stockData.updatedCount || 0} productos actualizados.`);
+            }
+          } catch (stockErr: any) {
+            problemCount++;
+            addLog(`⚠️ Stock: ${sanitizeErrorMessage(stockErr)}`);
+          }
+        } else {
+          addLog("📦 Stock: omitido por configuración.");
         }
       }
 
@@ -917,7 +928,7 @@ export default function ImportarPedidosPage() {
           </div>
           <p className="text-[11px] text-slate-500">Siempre se revisan los pedidos en reparto, cancelaciones pendientes y entregados sin estado o fecha conciliados. Cada 7 días, la siguiente sincronización hace una revisión completa automáticamente.</p>
           <label className="flex items-center gap-2 text-xs text-slate-600">
-            <input type="checkbox" checked={syncStock && syncLogistics} disabled={importingOrders || !syncLogistics} onChange={e => setSyncStock(e.target.checked)} />
+            <input type="checkbox" checked={syncStock} disabled={importingOrders} onChange={e => setSyncStock(e.target.checked)} />
             Actualizar stock físico desde Planillas y recalcular reservas
           </label>
           <p className="text-[11px] text-slate-500">Los pedidos ya cargados en el ERP se comparan con Planillas. Logística puede actualizar sus estados, importes y artículos finales. Mantené esta página abierta durante la sincronización.</p>
