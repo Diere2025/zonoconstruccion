@@ -30,11 +30,17 @@ export interface SettlementTotals {
   difference: number;
 }
 
+export const CHANGE_FUND_MOVEMENT_DETAIL = "Cambio (Rendir / Rendido)";
+export const CHANGE_FUND_MOVEMENT_CATEGORY = "Fondos a rendir";
+export const CHANGE_FUND_MOVEMENT_SUBCATEGORY = "Cambio Entregas";
+
 export interface TreasuryMovementRow {
   date: string;
   detail: string;
   type: "Ingreso" | "Gasto";
   amount: number;
+  category?: string;
+  subCategory?: string;
 }
 
 export const SETTLEMENT_TOLERANCE = 300;
@@ -126,9 +132,49 @@ export function buildSettlementMessage(input: {
   return `*La rendición del ${date} dio OK✅*`;
 }
 
+export function isChangeFundMovement(detailOrConcept?: string | null): boolean {
+  const normalized = (detailOrConcept || "").trim().toLowerCase();
+  return normalized.startsWith("cambio (rendir / rendido)") || normalized.startsWith("cambio (rendir/rendido)");
+}
+
+export function resolveTreasuryMovementClassification(input: {
+  type?: string | null;
+  detail?: string | null;
+  concept?: string | null;
+  category?: string | null;
+  subCategory?: string | null;
+}): { category: string; subCategory: string } {
+  const isExpense = input.type === "Gasto" || input.type === "egreso";
+  const text = `${input.detail || ""} ${input.concept || ""}`.trim();
+  const isToll = text.toLowerCase().includes("peaje");
+  const isChangeFund = !isExpense && (isChangeFundMovement(input.detail) || isChangeFundMovement(input.concept));
+
+  let defaultCategory = "Recaudación";
+  let defaultSubCategory = "Venta - Recorridos";
+
+  if (isExpense) {
+    if (isToll) {
+      defaultCategory = "Gasto Peajes";
+      defaultSubCategory = "Peajes";
+    } else {
+      defaultCategory = "Gastos Operativos";
+      defaultSubCategory = "Extraordinario";
+    }
+  } else if (isChangeFund) {
+    defaultCategory = CHANGE_FUND_MOVEMENT_CATEGORY;
+    defaultSubCategory = CHANGE_FUND_MOVEMENT_SUBCATEGORY;
+  }
+
+  return {
+    category: (input.category || "").trim() || defaultCategory,
+    subCategory: (input.subCategory || "").trim() || defaultSubCategory,
+  };
+}
+
 export function buildTreasuryMovementRows(input: {
   movementDate: string;
   countedCash: number;
+  changeFund?: number;
   expenses: SettlementExpenseInput[];
   shortageRecovered: number;
 }): TreasuryMovementRow[] {
@@ -139,13 +185,34 @@ export function buildTreasuryMovementRows(input: {
     .filter(expense => expense.type === "toll")
     .reduce((sum, expense) => sum + safeAmount(expense.amount), 0);
 
-  if (safeAmount(input.countedCash) > 0) {
-    rows.push({
-      date: input.movementDate,
-      detail: "Rendición Flete Externo",
-      type: "Ingreso",
-      amount: safeAmount(input.countedCash),
-    });
+  const countedCash = Math.max(0, safeAmount(input.countedCash));
+  const changeFund = Math.max(0, safeAmount(input.changeFund ?? 0));
+
+  if (countedCash > 0) {
+    const changeReturnAmount = changeFund > 0 ? roundAmount(Math.min(countedCash, changeFund)) : 0;
+    const collectionCashAmount = roundAmount(Math.max(0, countedCash - changeReturnAmount));
+
+    if (collectionCashAmount > 0) {
+      rows.push({
+        date: input.movementDate,
+        detail: "Rendición Flete Externo",
+        type: "Ingreso",
+        amount: collectionCashAmount,
+        category: "Recaudación",
+        subCategory: "Venta - Recorridos",
+      });
+    }
+
+    if (changeReturnAmount > 0) {
+      rows.push({
+        date: input.movementDate,
+        detail: CHANGE_FUND_MOVEMENT_DETAIL,
+        type: "Ingreso",
+        amount: changeReturnAmount,
+        category: CHANGE_FUND_MOVEMENT_CATEGORY,
+        subCategory: CHANGE_FUND_MOVEMENT_SUBCATEGORY,
+      });
+    }
   }
 
   if (expenseTotal > 0) {
@@ -154,6 +221,8 @@ export function buildTreasuryMovementRows(input: {
       detail: "Rendición Flete Externo",
       type: "Ingreso",
       amount: expenseTotal,
+      category: "Recaudación",
+      subCategory: "Venta - Recorridos",
     });
   }
 
@@ -163,6 +232,8 @@ export function buildTreasuryMovementRows(input: {
       detail: "Gastos peajes",
       type: "Gasto",
       amount: tollsTotal,
+      category: "Gasto Peajes",
+      subCategory: "Peajes",
     });
   }
 
@@ -174,6 +245,8 @@ export function buildTreasuryMovementRows(input: {
         detail: expense.reference?.trim() || "Gasto extraordinario",
         type: "Gasto",
         amount: safeAmount(expense.amount),
+        category: "Gastos Operativos",
+        subCategory: "Extraordinario",
       });
     });
 
@@ -183,6 +256,8 @@ export function buildTreasuryMovementRows(input: {
       detail: "Ingreso de faltante",
       type: "Ingreso",
       amount: safeAmount(input.shortageRecovered),
+      category: "Recaudación",
+      subCategory: "Venta - Recorridos",
     });
   }
 
@@ -213,6 +288,10 @@ export function formatArgentinaDate(dateInput: string | Date = new Date()): stri
 
 function safeAmount(value: number): number {
   return Number.isFinite(Number(value)) ? Number(value) : 0;
+}
+
+function roundAmount(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function formatShortDate(dateInput: string): string {

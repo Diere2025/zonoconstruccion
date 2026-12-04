@@ -15,6 +15,7 @@ import { createClient } from "@supabase/supabase-js";
 import { fetchSpreadsheetValueRanges, fetchSpreadsheetValues } from "@/lib/googleSheets";
 import { isExcludedDeliveryStatus, isExcludedSettlementTicket, isNoCollectionTerm, settlementNoCollectionTotal, settlementOrdersTotal, settlementDeliveryStatus, isSettlementDeliveryCorrection, settlementPreviewDeliveryStatus } from "@/lib/settlementOrders";
 import { reconcileImportedTickets } from "@/lib/treasuryTicketReconciliation";
+import { resolveTreasuryMovementClassification } from "@/lib/treasurySettlements";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -1329,25 +1330,18 @@ export async function POST(request: Request) {
 
       const toInsert = rawMovements.map(m => {
         const isExpense = m.type === "Gasto" || m.type === "egreso";
-        const isToll = (m.detail || m.concept || "").toLowerCase().includes("peaje");
-
-        let defaultCategory = "Recaudación";
-        let defaultSubCategory = "Venta - Recorridos";
-
-        if (isExpense) {
-          if (isToll) {
-            defaultCategory = "Gasto Peajes";
-            defaultSubCategory = "Peajes";
-          } else {
-            defaultCategory = "Gastos Operativos";
-            defaultSubCategory = "Extraordinario";
-          }
-        }
+        const classification = resolveTreasuryMovementClassification({
+          type: m.type,
+          detail: m.detail,
+          concept: m.concept,
+          category: m.category,
+          subCategory: m.sub_category,
+        });
 
         return {
           type: isExpense ? "egreso" : "ingreso",
-          category: m.category || defaultCategory,
-          sub_category: m.sub_category || defaultSubCategory,
+          category: classification.category,
+          sub_category: classification.subCategory,
           amount: Math.abs(asNumber(m.amount)),
           currency: account.currency || "ARS",
           payment_method_id: paymentMethodId,

@@ -14,7 +14,7 @@ import { formatPrice } from "@/lib/utils";
 import { isExcludedDeliveryStatus, isExcludedSettlementTicket, settlementElectronicTicketTotals, settlementNoCollectionTotal, settlementOrderAmount, settlementOrdersTotal } from "@/lib/settlementOrders";
 import {
   buildSettlementMessage, buildTreasuryMovementRows, CASH_DENOMINATIONS,
-  getSettlementHealth, treasuryMovementRowsToTsv,
+  getSettlementHealth, resolveTreasuryMovementClassification, treasuryMovementRowsToTsv,
 } from "@/lib/treasurySettlements";
 
 const DEFAULT_CHANGE_FUND = 30000;
@@ -699,9 +699,10 @@ function RendicionesContent() {
   const movementRows = useMemo(() => buildTreasuryMovementRows({
     movementDate: displayDate(countDate || settlementDate),
     countedCash: totals.countedCash,
+    changeFund,
     expenses,
     shortageRecovered,
-  }), [countDate, settlementDate, totals.countedCash, expenses, shortageRecovered]);
+  }), [countDate, settlementDate, totals.countedCash, changeFund, expenses, shortageRecovered]);
 
   const updateExpense = (localId: string, field: "amount" | "reference" | "notes", value: string) => {
     setExpenses(current => current.map(expense => expense.localId === localId
@@ -808,15 +809,19 @@ function RendicionesContent() {
     setMovementDateInput(displayDate(rawDate));
 
     const rows = movementRows.map(r => {
-      const isExpense = r.type === "Gasto";
-      const isToll = r.detail.toLowerCase().includes("peaje");
+      const classification = resolveTreasuryMovementClassification({
+        type: r.type,
+        detail: r.detail,
+        category: r.category,
+        subCategory: r.subCategory,
+      });
       return {
         detail: r.detail,
         concept: `${r.detail} - ${carrierName} (${code})`,
         type: r.type,
         amount: r.amount,
-        category: isExpense ? (isToll ? "Gasto Peajes" : "Gastos Operativos") : "Recaudación",
-        sub_category: isExpense ? (isToll ? "Peajes" : "Extraordinario") : "Venta - Recorridos",
+        category: classification.category,
+        sub_category: classification.subCategory,
       };
     });
     setCustomMovements(rows);
