@@ -1,5 +1,5 @@
 import {ensureSettlementRoute} from '@/lib/logisticsDispatch/settlementRoute';
-import {deliveredSourceOnly,assignedDispatchCode,mergeDeliveredGroups} from '@/lib/logisticsDispatch/settlementSource';
+import {normalizeSettlementSource,assignedDispatchCode,mergeDeliveredGroups} from '@/lib/logisticsDispatch/settlementSource';
 import {projectCorrectedDeliveredRows} from '@/lib/logisticsDispatch/identityCorrectionServer';
 import { settlementPaymentReassignments } from "@/lib/settlementPaymentReassignment";
 import {carrierIdentityKey,resolveCarrierIdentity,normalizeSettlementCarriers,canonicalCarrierOptions} from '@/lib/carrierIdentity';
@@ -489,10 +489,15 @@ export async function GET(request: Request) {
       });
     }
     if (action === "preview-entregados" || action === "preview-entregando") {
-      if ((searchParams.get("source") && searchParams.get("source") !== "entregados") || (action === "preview-entregando" && searchParams.get("source") !== "entregados")) return NextResponse.json({error:"Entregando ya no se importa. Usá Entregados."},{status:400});
-      const source = "entregados" as const;
+      let source: "entregando" | "entregados";
+      try {
+        source = normalizeSettlementSource(searchParams.get("source"), action === "preview-entregando" ? "entregando" : "entregados");
+      } catch (sourceError) {
+        return NextResponse.json({ error: readableError(sourceError) }, { status: 400 });
+      }
       const date = searchParams.get("date") || "";
       if (source === "entregados" && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NextResponse.json({ error: "Seleccioná una fecha válida." }, { status: 400 });
+      if (source === "entregando" && date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NextResponse.json({ error: "Seleccioná una fecha válida." }, { status: 400 });
       const preview = await getEntregandoPreview(source, date);
       return NextResponse.json({ success: true, preview });
     }
@@ -504,8 +509,10 @@ export async function GET(request: Request) {
 }
 
 async function getEntregandoPreview(source: "entregando" | "entregados" = "entregados", date = "") {
-  deliveredSourceOnly(source);
-  const rows = await projectCorrectedDeliveredRows(supabaseAdmin, await fetchSpreadsheetValues(LOGISTICS_SPREADSHEET_ID, "'🔴 Entregados'!A2:CO"));
+  const normalizedSource = normalizeSettlementSource(source, "entregados");
+  const range = normalizedSource === "entregados" ? "'🔴 Entregados'!A2:CO" : "'Entregando'!A3:CO";
+  const rawRows = await fetchSpreadsheetValues(LOGISTICS_SPREADSHEET_ID, range);
+  const rows = normalizedSource === "entregados" ? await projectCorrectedDeliveredRows(supabaseAdmin, rawRows) : rawRows;
   const datedRows = rows.map(row => ({ row, date: parseSheetDate(row[1]) }));
   const candidateCodes = new Set<string>();
   for (const entry of datedRows) {
@@ -629,7 +636,7 @@ async function getEntregandoPreview(source: "entregando" | "entregados" = "entre
     const grp = groups.get(groupKey)!;
     const nextOrder = {
       orderCode,
-      sourceRow:i+2,
+      sourceRow: i + (normalizedSource === "entregados" ? 2 : 3),
       stopOrder,
       totalAmount: fullOrderTotal > 0 ? fullOrderTotal : totalToCollect,
       toCollectAmount: totalToCollect,
@@ -765,16 +772,19 @@ async function linkGeneratedDispatch(code:string,date:string,carrier:string,sett
 async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
   // Never rely on a settlement id supplied by the browser: the preview may be stale.
   // Resolve every selected route again before making any writes.
-  items.forEach(item=>deliveredSourceOnly(item.source));
+  const normalizedItems = items.map(item => ({
+    ...item,
+    source: normalizeSettlementSource(item.source, "entregados"),
+  }));
   const previews = new Map<string, Awaited<ReturnType<typeof getEntregandoPreview>>[number]>();
-  const sourceDates = new Set(items.map(item => `${"entregados"}|${item.deliveryDate}`));
+  const sourceDates = new Set(normalizedItems.map(item => `${item.source}|${item.deliveryDate}`));
   for (const sourceDate of sourceDates) {
     const [source, deliveryDate] = sourceDate.split("|") as ["entregando" | "entregados", string];
     const fresh = await getEntregandoPreview(source, deliveryDate);
     fresh.forEach(group => previews.set(`${sourceDate}|${group.key}`, group));
   }
-  for (const item of items) {
-    const source = "entregados";
+  for (const item of normalizedItems) {
+    const source = item.source;
     const fresh = previews.get(`${source}|${item.deliveryDate}|${item.key}`);
     if (!fresh) throw new Error(`El recorrido de ${item.carrierName || "la selección"} cambió en la planilla. Volvé a leerla.`);
     if (fresh.matchingIssue) throw new Error(fresh.matchingIssue);
@@ -815,8 +825,8 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
   let updatedCount = 0;
   let linkedCount = 0;
 
-  for (const item of items) {
-    const source = "entregados";
+  for (const item of normalizedItems) {
+    const source = item.source;
     const selectedOrders: Awaited<ReturnType<typeof getEntregandoPreview>>[number]["orders"] = item.orders;
     const grossDeliveriesTotal = settlementOrdersTotal(selectedOrders);
     let matchedCarrier = item.carrierId ? carriersList.find(c => c.id === item.carrierId) || null : null;
@@ -1223,8 +1233,17 @@ export async function POST(request: Request) {
     if (body.action === "confirm-entregados" || body.action === "confirm-entregando") {
       const items = Array.isArray(body.items) ? body.items : [];
       if (items.length === 0) return NextResponse.json({ error: "No se seleccionaron recorridos para crear." }, { status: 400 });
-      if(items.some(item=>item.source && item.source!=="entregados") || (body.action==="confirm-entregando" && items.some(item=>item.source!=="entregados")))return NextResponse.json({error:"Entregando ya no se importa. Usá Entregados."},{status:400});
-      const result = await confirmEntregandoItems(actor, items);
+      const defaultSource = body.action === "confirm-entregando" ? "entregando" : "entregados";
+      let normalizedItems: any[];
+      try {
+        normalizedItems = items.map(item => ({
+          ...item,
+          source: normalizeSettlementSource(item.source, defaultSource),
+        }));
+      } catch (sourceError) {
+        return NextResponse.json({ error: readableError(sourceError) }, { status: 400 });
+      }
+      const result = await confirmEntregandoItems(actor, normalizedItems);
       return NextResponse.json({ success: true, ...result });
     }
     if (body.action === "update-delivery-status") {

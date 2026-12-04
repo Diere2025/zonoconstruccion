@@ -1,9 +1,15 @@
 export type DispatchOption={code:string;delivery_date:string;carrier_name:string};
-export function deliveredSourceOnly(source:unknown){if(source&&source!=='entregados')throw new Error('Las rendiciones se generan desde Entregados. Entregando ya no se importa.');}
+export type SettlementSheetSource='entregados'|'entregando';
+export function normalizeSettlementSource(source:unknown,fallback:SettlementSheetSource='entregados'):SettlementSheetSource{
+ if(source===undefined||source===null||source==='')return fallback;
+ if(source==='entregados'||source==='entregando')return source;
+ throw new Error('Origen de hoja inválido. Usá Entregados o Entregando.');
+}
+export function deliveredSourceOnly(source:unknown){normalizeSettlementSource(source);}
 export function assignedDispatchCode(sourceCode:string,existingCode:string,requested:unknown,options:DispatchOption[],known?:DispatchOption|null,date?:string):string{
  const code=String(sourceCode||existingCode||requested||'').trim().toUpperCase();
  if(!/^LOG_REC_\d+[A-Z]?$/.test(code))throw new Error('Asigná un código de logística válido antes de generar la rendición.');
- if((sourceCode||existingCode)&&requested&&String(requested).trim().toUpperCase()!==code)throw new Error('La logística cambió. Volvé a leer Entregados.');
+ if((sourceCode||existingCode)&&requested&&String(requested).trim().toUpperCase()!==code)throw new Error('La logística cambió. Volvé a leer la hoja.');
  if(known&&known.delivery_date!==date)throw new Error('La logística seleccionada pertenece a otra fecha.');
  if(known&&!options.some(o=>o.code===code)&&!sourceCode&&!existingCode)throw new Error('La logística seleccionada no corresponde al fletero de este recorrido.');
  return code;

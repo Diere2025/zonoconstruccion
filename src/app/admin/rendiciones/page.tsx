@@ -570,12 +570,12 @@ function RendicionesContent() {
     }
   };
 
-  const loadSheetPreview = async (source: "entregados", date = "") => {
+  const loadSheetPreview = async (source: "entregando" | "entregados", date = "") => {
     setEntregandoLoading(true);
     setError("");
     try {
-      const query = new URLSearchParams({ action: "preview-entregados", source });
-      if (source === "entregados") query.set("date", date);
+      const query = new URLSearchParams({ action: source === "entregados" ? "preview-entregados" : "preview-entregando", source });
+      if (source === "entregados" || date) query.set("date", date);
       const payload = await authenticatedFetch(`/api/admin/rendiciones?${query}`);
       const preview: EntregandoPreviewItem[] = (payload.preview || []).map((item: EntregandoPreviewItem) => ({
         ...item,
@@ -594,18 +594,21 @@ function RendicionesContent() {
     }
   };
 
-  const openEntregandoModal = (source: "entregados") => {
+  const openEntregandoModal = (source: "entregando" | "entregados") => {
     setEntregandoModalOpen(true);
     setPreviewSource(source);
-    if (source === "entregados") {
-      setDeliveredDate(defaultDeliveredDate());
-      setDeliveredDateIsDefault(true);
-      setDeliveredDateHint(defaultDeliveredDateHint());
-    }
     setEntregandoPreview([]);
     setSelectedEntregandoKeys({});
     setError("");
-    void loadSheetPreview("entregados",defaultDeliveredDate());
+    if (source === "entregados") {
+      const defaultDate = defaultDeliveredDate();
+      setDeliveredDate(defaultDate);
+      setDeliveredDateIsDefault(true);
+      setDeliveredDateHint(defaultDeliveredDateHint());
+      void loadSheetPreview("entregados", defaultDate);
+    } else {
+      void loadSheetPreview("entregando");
+    }
   };
 
   const confirmEntregando = async () => {
@@ -622,9 +625,10 @@ function RendicionesContent() {
       const payload = await authenticatedFetch("/api/admin/rendiciones", {
         method: "POST",
         body: JSON.stringify({
-          action: "confirm-entregados",
+          action: previewSource === "entregados" ? "confirm-entregados" : "confirm-entregando",
           items: selectedItems.map(item => ({
             ...item,
+            source: item.source || previewSource,
             changeFund: item.changeFund || 0,
           })),
         }),
@@ -2174,6 +2178,13 @@ function RendicionesContent() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                onClick={() => openEntregandoModal("entregando")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 transition-colors"
+              >
+                <Truck className="h-3.5 w-3.5" /> Leer Entregando
+              </button>
+              <button
+                type="button"
                 onClick={() => openEntregandoModal("entregados")}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 transition-colors"
               >
@@ -2408,7 +2419,7 @@ function RendicionesContent() {
                           type="button"
                           onClick={() => {
                             const all: Record<string, boolean> = {};
-                            entregandoPreview.forEach(item => { all[item.key] = !item.matchingIssue && (item.existingStatus !== "confirmed" || !item.existingRouteSheetId || item.requiresDispatchLink===true); });
+                            entregandoPreview.forEach(item => { all[item.key] = !item.matchingIssue && (item.existingStatus !== "confirmed" || (previewSource === "entregados" && (!item.existingRouteSheetId || item.requiresDispatchLink===true))); });
                             setSelectedEntregandoKeys(all);
                           }}
                           className="text-blue-600 hover:underline"
