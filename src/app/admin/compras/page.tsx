@@ -5866,14 +5866,14 @@ export default function ComprasAdminPage() {
       {/* MODAL CONTRASTE Y SINCRONIZACIÓN BIDIRECCIONAL CON PLANILLA OC / DR */}
       {sheetSyncModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-4xl shadow-2xl p-6 space-y-5 my-8 animate-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-3xl w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-5 my-8 animate-in zoom-in-95 duration-150">
             <div className="flex justify-between items-start border-b pb-4 gap-3">
               <div>
                 <h3 className="text-lg font-black text-slate-900">
                   Sincronizar órdenes de compra y recepciones
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Compara las órdenes y los remitos de Zono y de Aquafort (insumos y plástico) desde el <strong>{formatDateDDMMYYYY(sheetSyncSinceDate)}</strong>. Las exportaciones del ERP se envían a Zono.
+                  Compara las órdenes y los remitos de Zono y de Aquafort (insumos y plástico) desde el <strong>{/^\d{4}-\d{2}-\d{2}$/.test(sheetSyncSinceDate) ? sheetSyncSinceDate.split("-").reverse().join("/") : formatDateDDMMYYYY(sheetSyncSinceDate)}</strong>. Las exportaciones del ERP se envían a Zono.
                   Al sincronizar, también actualiza el stock físico desde la planilla maestra y recalcula las reservas.
                 </p>
               </div>
@@ -5937,7 +5937,7 @@ export default function ComprasAdminPage() {
                 {sheetSyncSummary.review?.length > 0 && (
                   <details className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs">
                     <summary className="cursor-pointer font-bold">Registros para revisar ({sheetSyncSummary.review.length})</summary>
-                    <ul className="mt-2 space-y-1">{sheetSyncSummary.review.map((message: string) => <li key={message}>{message}</li>)}</ul>
+                    <ul className="mt-2 space-y-1 max-h-56 overflow-y-auto pr-2">{sheetSyncSummary.review.map((message: string) => <li key={message}>{message}</li>)}</ul>
                   </details>
                 )}
                 {sheetSyncSummary.stockSync && (
