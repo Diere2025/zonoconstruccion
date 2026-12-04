@@ -2,7 +2,7 @@ export const operationLabels = {
   general: 'Movimiento general', supplier_payment: 'Pago a proveedor', customer_collection: 'Cobro de cliente',
   payroll_payment: 'Pago al personal', operating_expense: 'Gasto o servicio', tax_payment: 'Impuesto o carga',
   internal_transfer: 'Transferencia entre cuentas',
-  custody_fund: 'Fondo a rendir', currency_exchange: 'Cambio de moneda', financing: 'Préstamo o financiación',
+  custody_fund: 'Fondo a rendir', currency_exchange: 'Compra / Venta de Moneda Extranjera', financing: 'Préstamo o financiación',
   partner_equity: 'Aporte o retiro de socio', asset_trade: 'Compra o venta de bien', cash_count: 'Apertura, arqueo o ajuste',
 } as const;
 export type OperationType = keyof typeof operationLabels;

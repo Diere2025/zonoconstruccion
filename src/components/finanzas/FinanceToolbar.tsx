@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, ChevronDown, Download, PlusCircle, RefreshCw, Search, SlidersHorizontal, Users } from "lucide-react";
 import { financialAccountLabel } from "@/lib/financialAccountLabels";
 
-export type QuickMovement = "general" | "eventuales" | "proveedor" | "gasto" | "adelanto" | "cobro" | "sueldo" | "impuesto";
+export type QuickMovement = "general" | "eventuales" | "proveedor" | "gasto" | "adelanto" | "cobro" | "sueldo" | "impuesto" | "cambio_moneda";
 export type OptionalFinanceColumn = "subcategory" | "efe" | "notes";
 
 interface Props {
@@ -58,7 +58,8 @@ const extraMovements = [
   { kind: "proveedor", label: "Pago a proveedor" },
   { kind: "gasto", label: "Gasto operativo" },
   {kind:"cobro",label:"Cobro de cliente"},
-  {kind:"impuesto",label:"Pago de impuesto"}
+  {kind:"impuesto",label:"Pago de impuesto"},
+  {kind:"cambio_moneda",label:"Compra / Venta de Moneda Extranjera"}
 ] as const;
 
 export function visibleMovementCount(available: number, widths: number[]) {

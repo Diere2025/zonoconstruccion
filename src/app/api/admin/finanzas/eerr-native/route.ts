@@ -4,7 +4,7 @@ import {costDatabase} from '@/lib/costs/server';
 import {GET as marginReport} from '../../rentabilidad-diaria/route';
 import {partnerAssignments} from '@/lib/financialOperations/partnerReporting';
 import {readBatches} from '@/lib/financialOperations/readBatches';
-import {buildReport,displayDate,localToday,localYesterday,period,validateProvisions,type Movement,type Sale} from '@/lib/eerrNative/model';
+import {buildReport,displayDate,localToday,localYesterday,period,validateProvisions,type CurrencyExchangeResult,type Movement,type Sale} from '@/lib/eerrNative/model';
 import {validateExchangeReview,type ExchangeReview} from '@/lib/eerrNative/exchanges';
 import {metaCostStart} from '@/lib/eerrNative/advertising';
 import {readAdvertising} from '@/lib/eerrNative/advertisingServer';
@@ -44,7 +44,27 @@ export async function GET(request:Request){
     for(const {order_id,...review} of data) reviews.set(order_id,review as ExchangeReview);
   });
   const provisions=validateProvisions(config.data?.provisions||{});
-  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising);
+  const exchangeResults:CurrencyExchangeResult[]=[];
+  for(let offset=0;;offset+=500){
+    const fxOps=await db.from('financial_operations').select('id,detail').eq('operation_type','currency_exchange').eq('status','posted').order('id').range(offset,offset+499);
+    if(fxOps.error)break;
+    for(const op of fxOps.data||[]){
+      const input=(op.detail as {input?:Record<string,unknown>}|null)?.input;
+      const day=typeof input?.effective_date==='string'?input.effective_date:'';
+      const diff=Number(input?.exchange_difference_ars||0);
+      if(!day||day<p.start||day>p.cutoff||!Number.isFinite(diff)||diff===0)continue;
+      exchangeResults.push({
+        id:op.id,
+        day,
+        code:`FX-${op.id.slice(0,8).toUpperCase()}`,
+        concept:typeof input?.concept==='string'&&input.concept?input.concept:'Compra / Venta de Moneda Extranjera',
+        amountArs:diff,
+        category:typeof input?.exchange_difference_category==='string'&&input.exchange_difference_category?input.exchange_difference_category:undefined,
+      });
+    }
+    if((fxOps.data||[]).length<500)break;
+  }
+  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults);
   const allExclusions=(margin.exclusions||[]) as {code:string;reason:string;scope:string;affectsResult?:boolean}[];
   const exclusions=allExclusions.filter(e=>e.affectsResult!==false);
   const omittedOrders=allExclusions.filter(e=>e.affectsResult===false);

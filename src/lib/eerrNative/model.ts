@@ -47,8 +47,9 @@ export function validateProvisions(value:unknown):Provisions {
  return out;
 }
 const cents=(x:number)=>{if(!Number.isFinite(x))throw new Error('Importe inválido en la fuente.');return Math.round(x*100);};
-const excluded=new Set(['Recaudación','Cobranza','Proveedores','Proveedores (Deuda)','Movimiento de cuentas','Fondos a rendir','Extracciones','Socios','1.Inicial Caja','Compra de dólares','Compra de maquinaria','Compra de rodado','Compra de muebles y equipos','Deuda Bancaria','Deuda bancaria']);
-export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising) {
+const excluded=new Set(['Recaudación','Cobranza','Proveedores','Proveedores (Deuda)','Movimiento de cuentas','Fondos a rendir','Extracciones','Socios','1.Inicial Caja','Compra de dólares','Cambio de moneda','Ajustes de saldo','Compra de maquinaria','Compra de rodado','Compra de muebles y equipos','Deuda Bancaria','Deuda bancaria']);
+export type CurrencyExchangeResult = { id: string; day: string; code: string; concept: string; amountArs: number; category?: string };
+export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[]) {
  const p=period(month,latestDay,until),daily=new Map(p.days.map(day=>[day,{day,revenue:0,cardSurcharges:0,cmv:0,expenses:0,otherIncome:0,missingCosts:0}]));
  const entries:{day:string;kind:string;category:string;amount:number;reference:string;source:string;note:string}[]=[];
  const issues:{reference:string;reason:string}[]=[],excludedMovements:ExcludedMovement[]=[];
@@ -175,6 +176,21 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
   entries.push({day:charge.day,kind:'expense',category,amount:charge.amountArs,reference:charge.reference,
    source:'Consumo de Redot',note:charge.detail});
  }
+ const fxDiffCategory = 'Diferencia de cambio / Resultado por tenencia';
+ for (const fx of exchangeResults) {
+  const d = daily.get(fx.day);
+  if (!d || !Number.isFinite(fx.amountArs) || fx.amountArs === 0) continue;
+  const amount = cents(Math.abs(fx.amountArs));
+  if (!amount) continue;
+  const category = fx.category || fxDiffCategory;
+  if (fx.amountArs > 0) {
+   d.otherIncome += amount;
+   entries.push({day:fx.day,kind:'other-income',category,amount:amount/100,reference:fx.code,source:'Compra / Venta de Moneda Extranjera',note:fx.concept});
+  } else {
+   d.expenses += amount;
+   entries.push({day:fx.day,kind:'expense',category,amount:amount/100,reference:fx.code,source:'Compra / Venta de Moneda Extranjera',note:fx.concept});
+  }
+ }
  const workingDays = period(month, p.end).days.filter(day => new Date(day + 'T00:00:00Z').getUTCDay() !== 0);
  const workingDaysThroughCutoff = workingDays.filter(day => day <= p.cutoff);
  for(const [category,v] of Object.entries(provisions)){
@@ -193,7 +209,8 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  const missing=days.reduce((n,d)=>n+d.missingCosts,0),hasIssues=missing>0||issues.length>0;
  const identifiedBalance=(sum('revenue')+sum('otherIncome')-sum('cmv')-sum('expenses'))/100;
  const totals={revenue:sum('revenue')/100,cmv:sum('cmv')/100,expenses:sum('expenses')/100,otherIncome:sum('otherIncome')/100,result:hasIssues?null:identifiedBalance,identifiedBalance};
- const groups=[...expenseCategories,tiktokCategory].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
+ const hasFxLoss = entries.some(e => e.kind === 'expense' && e.category === fxDiffCategory);
+ const groups=[...expenseCategories,tiktokCategory,...(hasFxLoss?[fxDiffCategory]:[])].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:category===fxDiffCategory?'Diferencia de cambio':category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
  return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:['Resultado gerencial provisional: los gastos sin precarga se imputan por fecha de caja, no por devengamiento.','El CMV usa materiales/compra actuales; no es un costo histórico cerrado. Sus fuentes sincronizadas aún pueden depender de planillas.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
 }
 

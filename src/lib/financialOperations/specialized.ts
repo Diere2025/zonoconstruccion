@@ -3,7 +3,7 @@ import type {OperationType} from './types';
 export const specialTypes=['custody_fund','currency_exchange','financing','partner_equity','asset_trade','cash_count'] as const;
 export type SpecialType=typeof specialTypes[number];
 export const isSpecialType=(type:OperationType|string):type is SpecialType=>(specialTypes as readonly string[]).includes(type);
-export type SpecialInput={operation_type:SpecialType;action:string;effective_date:string;account_id:string;payment_method_id:string;amount:string;concept:string;notes?:string;destination_account_id?:string;destination_amount?:string;fee?:string;fee_account_id?:string;counterparty?:string;reference?:string;asset_name?:string;purpose?:string;resource_id?:string;cutoff?:string;counted?:string;confirm?:boolean;personal_paid?:boolean;document_not_registered?:boolean;voucher_ids?:string[];auto_custody?:boolean;reimbursement_mode?:'cash'|'compensation';reimbursement_category?:string};
+export type SpecialInput={operation_type:SpecialType;action:string;effective_date:string;account_id:string;payment_method_id:string;amount:string;concept:string;notes?:string;destination_account_id?:string;destination_amount?:string;exchange_rate?:string;reference_rate?:string;exchange_difference_ars?:string;exchange_difference_category?:string;fee?:string;fee_account_id?:string;counterparty?:string;reference?:string;asset_name?:string;purpose?:string;resource_id?:string;cutoff?:string;counted?:string;confirm?:boolean;personal_paid?:boolean;document_not_registered?:boolean;voucher_ids?:string[];auto_custody?:boolean;reimbursement_mode?:'cash'|'compensation';reimbursement_category?:string};
 export type Account={id:string;name:string;currency:string;is_active:boolean;type?:string;is_custody?:boolean};
 export type PartnerWithdrawal={id:string;effective_date:string;counterparty:string;reference:string;currency:string;amount:string;remaining:string};
 export type Fund={id:string;custodian:string;purpose:string;account_id:string;currency:string;balance:string;pending:string;version:number;status:string};
@@ -11,9 +11,47 @@ export type Loan={id:string;counterparty:string;reference:string;currency:string
 export type Count={id:string;account_id:string;cutoff:string;expected:string;counted:string;fingerprint:string;status:string;version:number};
 export type Resources={accounts:Account[];funds:Fund[];loans:Loan[];counts:Count[]};
 export type SpecialLine={account_id:string;direction:'ingreso'|'egreso';amount:string;category:string;line:string};
-export type SpecialPlan={lines:SpecialLine[];fund?:{id?:string;version?:number;create?:{custodian:string;purpose:string;account_id:string;currency:string;auto_account?:boolean;name?:string};balance_delta:string;pending_delta:string;close?:boolean};loan?:{id?:string;version?:number;create?:{counterparty:string;reference:string;currency:string;side:string};capital_delta:string};count?:{id?:string;version?:number;account_id:string;cutoff:string;expected:string;counted:string;fingerprint:string;status:string;opening?:boolean}};
+export const EXCHANGE_DIFFERENCE_CATEGORY='Diferencia de cambio / Resultado por tenencia';
+export type ExchangeSummary={operation:'buy_fx'|'sell_fx';ars_amount:string;fx_amount:string;fx_currency:string;effective_rate:string;reference_rate?:string;difference_ars?:string;result_kind?:'gain'|'loss'|'neutral';category?:string};
+export type SpecialPlan={lines:SpecialLine[];exchange?:ExchangeSummary;fund?:{id?:string;version?:number;create?:{custodian:string;purpose:string;account_id:string;currency:string;auto_account?:boolean;name?:string};balance_delta:string;pending_delta:string;close?:boolean};loan?:{id?:string;version?:number;create?:{counterparty:string;reference:string;currency:string;side:string};capital_delta:string};count?:{id?:string;version?:number;account_id:string;cutoff:string;expected:string;counted:string;fingerprint:string;status:string;opening?:boolean}};
 export function decimal(cents:number){return (cents/100).toFixed(2);}
 function nonnegative(v:unknown){if(/^(?:0)(?:\.0{1,2})?$/.test(String(v)))return 0;return moneyValue(v);}
+function positiveRate(v:unknown){
+ const raw=String(v??'').trim();
+ if(!raw)return null;
+ if(!/^\d+(?:\.\d{1,4})?$/.test(raw))throw new OperationError('Indicá una cotización válida (positiva, hasta 4 decimales).');
+ const num=Number(raw);
+ if(!Number.isFinite(num)||num<=0||num>=1e9)throw new OperationError('Cotización fuera de rango.');
+ return num;
+}
+export function computeCurrencyExchangeSummary(params:{action:string;sourceCurrency:string;destinationCurrency:string;amountCents:number;destinationCents:number;referenceRate?:string}):ExchangeSummary{
+ if(!['buy_fx','sell_fx','exchange'].includes(params.action))throw new OperationError('Acción de cambio inválida.');
+ if(params.sourceCurrency===params.destinationCurrency)throw new OperationError('El cambio requiere dos monedas distintas.');
+ if(params.action==='buy_fx'&&(params.sourceCurrency!=='ARS'||params.destinationCurrency==='ARS'))throw new OperationError('Para comprar moneda extranjera elegí una cuenta origen en ARS y destino en moneda extranjera.');
+ if(params.action==='sell_fx'&&(params.sourceCurrency==='ARS'||params.destinationCurrency!=='ARS'))throw new OperationError('Para vender moneda extranjera elegí una cuenta origen en moneda extranjera y destino en ARS.');
+ const operation:'buy_fx'|'sell_fx'=params.action==='buy_fx'?'buy_fx':params.action==='sell_fx'?'sell_fx':params.sourceCurrency==='ARS'?'buy_fx':'sell_fx';
+ const arsCents=operation==='buy_fx'?params.amountCents:params.destinationCents;
+ const fxCents=operation==='buy_fx'?params.destinationCents:params.amountCents;
+ const fxCurrency=operation==='buy_fx'?params.destinationCurrency:params.sourceCurrency;
+ const effectiveRate=arsCents/fxCents;
+ const summary:ExchangeSummary={
+  operation,
+  ars_amount:decimal(arsCents),
+  fx_amount:decimal(fxCents),
+  fx_currency:fxCurrency,
+  effective_rate:Number(effectiveRate.toFixed(4)).toString(),
+ };
+ const ref=positiveRate(params.referenceRate);
+ if(ref!==null){
+  const refArsCents=Math.round(ref*fxCents);
+  const diffCents=operation==='buy_fx'?refArsCents-arsCents:arsCents-refArsCents;
+  summary.reference_rate=Number(ref.toFixed(4)).toString();
+  summary.difference_ars=decimal(diffCents);
+  summary.result_kind=diffCents>0?'gain':diffCents<0?'loss':'neutral';
+  summary.category=EXCHANGE_DIFFERENCE_CATEGORY;
+ }
+ return summary;
+}
 export function buildSpecialPlan(p:SpecialInput,r:Resources,cut?:{balance:string;fingerprint:string;has_history:boolean}):SpecialPlan{
  if(!isSpecialType(p.operation_type))throw new OperationError('Tipo específico inválido.');
  if(!/^\d{4}-\d{2}-\d{2}$/.test(p.effective_date)||new Date(p.effective_date).toISOString().slice(0,10)!==p.effective_date)throw new OperationError('Fecha inválida.');
@@ -42,9 +80,9 @@ export function buildSpecialPlan(p:SpecialInput,r:Resources,cut?:{balance:string
  const line=(id:string,direction:'ingreso'|'egreso',cents:number,category:string,name:string)=>{if(cents>0)plan.lines.push({account_id:id,direction,amount:decimal(cents),category,line:name});};
  const identified=()=>{if(!p.counterparty?.trim()||!p.reference?.trim())throw new OperationError('Identificá contraparte y referencia.');};
  if(p.operation_type==='currency_exchange'){
-  if(p.action!=='exchange')throw new OperationError('Acción de cambio inválida.');
   const dest=account(p.destination_account_id),amount=moneyValue(p.amount),received=moneyValue(p.destination_amount);
   if(a.currency===dest.currency||a.id===dest.id)throw new OperationError('El cambio requiere dos monedas distintas.');
+  plan.exchange=computeCurrencyExchangeSummary({action:p.action,sourceCurrency:a.currency,destinationCurrency:dest.currency,amountCents:amount,destinationCents:received,referenceRate:p.reference_rate});
   line(a.id,'egreso',amount,'Cambio de moneda','source');line(dest.id,'ingreso',received,'Cambio de moneda','destination');
   const fee=nonnegative(p.fee||'0');if(fee)line(account(p.fee_account_id).id,'egreso',fee,'Comisiones','fee');
  }else if(p.operation_type==='partner_equity'){

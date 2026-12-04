@@ -1202,7 +1202,7 @@ function FinanceWorkspace() {
   const openQuickMovement = (kind: QuickMovement) => {
     if(operationsAvailable===false && !localInspection)return;
     if(kind==='general'){setOperationEditor({kind:'general',compact:true});return;}
-    const kinds:Record<QuickMovement,OperationType>={general:'general',eventuales:'payroll_payment',proveedor:'supplier_payment',gasto:'operating_expense',adelanto:'payroll_payment',cobro:'customer_collection',sueldo:'payroll_payment',impuesto:'tax_payment'};
+    const kinds:Record<QuickMovement,OperationType>={general:'general',eventuales:'payroll_payment',proveedor:'supplier_payment',gasto:'operating_expense',adelanto:'payroll_payment',cobro:'customer_collection',sueldo:'payroll_payment',impuesto:'tax_payment',cambio_moneda:'currency_exchange'};
     setOperationEditor({kind:kinds[kind],payrollKind:kind==='eventuales'?'temporary':kind==='adelanto'?'advance':undefined});
   };
   useEffect(() => {

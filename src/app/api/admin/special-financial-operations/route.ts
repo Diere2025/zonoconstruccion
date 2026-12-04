@@ -38,7 +38,7 @@ export async function GET(request:Request){try{
   if(!isUuid(id))throw new OperationError('Operación inválida.');
   const r=await db.from('financial_operations').select('id,operation_type,detail,version,status').eq('id',id).single();if(r.error)throw r.error;return json({operation:r.data});
  }
- try{const r=await resources(db);const ops=await db.from('financial_operations').select('id,operation_type,detail,version,status').in('operation_type',['custody_fund','currency_exchange','financing','partner_equity','asset_trade','cash_count']).order('created_at',{ascending:false}).order('id').limit(100);if(ops.error)throw ops.error;const permission=actor?await db.rpc('can_manage_financial_operations',{p_user_id:actor}):{data:false,error:null};if(permission.error)throw permission.error;return json({available:true,can_write:Boolean(permission.data),...r,operations:ops.data});}catch(e){const error=e as {code:string;message:string};if(['42P01','PGRST205'].includes(error.code)&&/financial_(custody_funds|financing|cash_counts)/.test(error.message))return json({available:false,funds:[],loans:[],counts:[],operations:[]});throw e;}
+ try{const r=await resources(db);const [ops,usdSetting]=await Promise.all([db.from('financial_operations').select('id,operation_type,detail,version,status').in('operation_type',['custody_fund','currency_exchange','financing','partner_equity','asset_trade','cash_count']).order('created_at',{ascending:false}).order('id').limit(100),db.from('site_settings').select('value').eq('id','usd_exchange_rate').maybeSingle()]);if(ops.error)throw ops.error;const permission=actor?await db.rpc('can_manage_financial_operations',{p_user_id:actor}):{data:false,error:null};if(permission.error)throw permission.error;return json({available:true,can_write:Boolean(permission.data),...r,operations:ops.data,usd_exchange_rate:usdSetting.data?.value||null});}catch(e){const error=e as {code:string;message:string};if(['42P01','PGRST205'].includes(error.code)&&/financial_(custody_funds|financing|cash_counts)/.test(error.message))return json({available:false,funds:[],loans:[],counts:[],operations:[]});throw e;}
 }catch(e){return fail(e);}}
 function canonical(v:unknown):string {if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';if(v&&typeof v==='object')return '{'+Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+canonical(x)).join(',')+'}';return JSON.stringify(v);}
 export async function POST(request:Request){try{
@@ -59,6 +59,7 @@ export async function POST(request:Request){try{
   const result=await db.rpc('financial_account_cut',{p_account:input.account_id,p_cutoff:cutoff});if(result.error)throw result.error;cut=result.data;
  }
  const plan=buildSpecialPlan(input,r,cut);
+ const persistedInput:SpecialInput=plan.exchange?{...input,exchange_rate:plan.exchange.effective_rate,reference_rate:plan.exchange.reference_rate,exchange_difference_ars:plan.exchange.difference_ars,exchange_difference_category:plan.exchange.category}:input;
  if(input.operation_type==='partner_equity'&&input.action==='reimbursement'){
   const result=await db.rpc('persist_partner_reimbursement',{p_actor:actor,p_key:body.key,p_input:input});
   if(result.error)throw result.error;
@@ -68,5 +69,5 @@ export async function POST(request:Request){try{
   const purchase=await db.from('supplier_purchases').select('id').eq('invoice_number',input.reference!.trim()).limit(1);if(purchase.error)throw purchase.error;
   if(purchase.data?.length)throw new OperationError('Ese documento ya está registrado en Compras. Usá Pago a proveedor para cancelarlo.');
  }
- const result=await db.rpc('persist_special_financial_operation',{p_actor:actor,p_key:body.key,p_input:input,p_plan:plan});if(result.error)throw result.error;return json({result:result.data});
+ const result=await db.rpc('persist_special_financial_operation',{p_actor:actor,p_key:body.key,p_input:persistedInput,p_plan:plan});if(result.error)throw result.error;return json({result:result.data});
 }catch(e){return fail(e);}}
