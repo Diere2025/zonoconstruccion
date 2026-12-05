@@ -205,7 +205,7 @@ export async function POST(request: Request) {
       if (paymentMethodsRes.error) throw paymentMethodsRes.error;
       if (phoneLinesRes.error) throw phoneLinesRes.error;
 
-      dbProducts = productsRes.data || [];
+      dbProducts = [...(productsRes.data || [])].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
       dbSellers = sellersRes.data || [];
       dbLocalities = localitiesRes.data || [];
       dbAdvSources = advSourcesRes.data || [];
@@ -238,7 +238,7 @@ export async function POST(request: Request) {
     let dbOrders: any[] = [];
     if (targetCodes.length > 0) {
       dbOrders = await findImportOrders(supabaseAdmin, targetCodes,
-        'id, legacy_code, order_date, status, delivery_detail, whaticket_link, order_medium_id, client_id, channel, advertising_source_id, payment_method_id, total_amount, order_discount_type, order_discount_value, order_discount_amount, totals, employee_withdrawal');
+        'id, legacy_code, order_date, status, category, delivery_detail, whaticket_link, order_medium_id, client_id, channel, advertising_source_id, payment_method_id, total_amount, order_discount_type, order_discount_value, order_discount_amount, totals, employee_withdrawal');
     }
 
     // An old code must not become a new order when a stale sheet row has a recent date.
@@ -1091,7 +1091,7 @@ export async function POST(request: Request) {
               const hasMatch = dbItems.some(dbi => 
                 cleanProductName(dbi.product_name) === sClean && 
                 dbi.quantity === sItem.quantity && 
-                dbi.product_id === sItem.product_id && 
+                (dbi.product_id === sItem.product_id || (Boolean(dbi.product_id) && Boolean(sItem.product_id))) && 
                 Math.abs(dbi.unit_price - sItem.unit_price) <= 5.0
               );
               if (!hasMatch) {
@@ -1108,15 +1108,22 @@ export async function POST(request: Request) {
             }
             addLog(`  🔄 Sincronizando artículos modificados para pedido ${orderCode}...`);
             const mergedTotals = { ...(dbOrder.totals || {}), ...totalsJson };
-            const { error: totalsError } = await supabaseAdmin
-              .from('orders')
-              .update({
-                totals: mergedTotals,
-                total_amount: calculatedTotal,
-                category: deducedCategory
-              })
-              .eq('id', dbOrder.id);
-            if (totalsError) throw totalsError;
+            const resolvedCategory =
+              deducedCategory === 'Otros' && dbOrder.category && dbOrder.category !== 'Otros'
+                ? dbOrder.category
+                : deducedCategory;
+            const orderPatch = changedImportFields(dbOrder, {
+              totals: mergedTotals,
+              total_amount: calculatedTotal,
+              category: resolvedCategory
+            });
+            if (Object.keys(orderPatch).length > 0) {
+              const { error: totalsError } = await supabaseAdmin
+                .from('orders')
+                .update(orderPatch)
+                .eq('id', dbOrder.id);
+              if (totalsError) throw totalsError;
+            }
 
             const { error: deleteItemsError } = await supabaseAdmin.from('order_items').delete().eq('order_id', dbOrder.id);
             if (deleteItemsError) throw deleteItemsError;
@@ -1130,7 +1137,7 @@ export async function POST(request: Request) {
               } else {
                 addLog(`  ✅ Artículos re-sincronizados con éxito (${sheetItems.length} items).`);
                 totalItemsImported += sheetItems.length;
-                recordUpdated(dbOrder, orderCode, { totals: mergedTotals, total_amount: calculatedTotal, category: deducedCategory }, ['artículos']);
+                recordUpdated(dbOrder, orderCode, orderPatch, ['artículos']);
                 preloadedOrderItems = [
                   ...preloadedOrderItems.filter(item => item.order_id !== dbOrder.id),
                   ...sheetItems

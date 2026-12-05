@@ -89,4 +89,15 @@ test('al actualizar artículos conserva payments_breakdown dentro de totals para
   const response = await route.POST({ json: async () => ({ sheetName: 'Central/Ruteo', rows: [row], skipCAMB: true, defaultChannel: 'mostrador_minorista', isCentralSheet: true }) });
   assert.equal(response.status, 200, JSON.stringify(response.body));
   assert.deepEqual(order.totals.payments_breakdown, breakdown);
+  assert.ok(!response.body.updatedOrders[0].changes.some(c => c.includes('$2.029.320 → $2.029.320')), 'no debe informar importe total sin cambios');
+});
+
+test('no re-actualiza artículos cuando dos productos comparten nombre normalizado ni pisa una categoría específica con Otros', async () => {
+  const f = fixture();
+  f.order.category = 'MIAMI GL';
+  f.order.total_amount = '100.00';
+  f.row[28] = '100'; f.row[29] = '100'; f.row[25] = '0'; f.row[34] = ''; f.row[35] = ''; f.row[36] = '';
+  const r = await f.run();
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(f.order.category, 'MIAMI GL');
 });
