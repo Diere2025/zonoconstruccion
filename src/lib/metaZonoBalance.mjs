@@ -1,5 +1,6 @@
-import { readRechargeDemand } from './metaRecharge.mjs';
-export { rechargeNotice } from './metaRecharge.mjs';
+import { calculateRechargePlan, formatExactPesos, formatPesos, readRechargeDemand } from './metaRecharge.mjs';
+export { calculateRechargePlan, rechargeNotice } from './metaRecharge.mjs';
+
 export const zonoAccounts = [
   { id: 'act_2361501517627802', name: '1-ZONO' },
   { id: 'act_942497128185607', name: '2-ZONO' },
@@ -7,11 +8,38 @@ export const zonoAccounts = [
 
 export const activityFields = 'activities.limit(100){event_time,event_type,extra_data}';
 export const metaHistoryLimit = 10;
+const timeZone = 'America/Argentina/Buenos_Aires';
+
 export const metaActivityDateFormat = new Intl.DateTimeFormat('es-AR', {
-  timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', year: 'numeric',
+  timeZone, day: '2-digit', month: '2-digit', year: 'numeric',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
-const pesoFormat = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', currencyDisplay: 'code' });
+
+function dateParts(date) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone, day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = type => parts.find(p => p.type === type)?.value || '';
+  return { day: get('day'), month: get('month'), year: get('year'), hour: get('hour'), minute: get('minute') };
+}
+
+export function formatShortDateTime(date) {
+  const { day, month, hour, minute } = dateParts(date);
+  return `${day}/${month} ${hour}:${minute}`;
+}
+
+export function formatFullDateTime(date) {
+  const { day, month, year, hour, minute } = dateParts(date);
+  return `${day}/${month}/${year} ${hour}:${minute}`;
+}
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 /** @param {Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>} activities */
 function creditedPayments(activities) {
@@ -32,16 +60,11 @@ function creditedPayments(activities) {
   return payments.sort((a, b) => b.timestamp - a.timestamp);
 }
 
-/** @param {{timestamp: number, amount: number}} payment */
-function formatPayment(payment) {
-  return `${metaActivityDateFormat.format(new Date(payment.timestamp))} — +${pesoFormat.format(payment.amount)}`;
-}
-
 /**
  * @param {{id: string, name: string}} accountConfig
- * @param {{token: string, showHistory?: boolean, fetcher?: typeof fetch, now?: Date, onPlan?: (plan: { name: string, available: number, demand: number }) => void, onActivities?: (activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
+ * @param {{token: string, showHistory?: boolean, fetcher?: typeof fetch, now?: Date, onActivities?: (activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
  */
-export async function getZonoAccountReply({ id, name }, { token, showHistory = false, fetcher = fetch, now = new Date(), onPlan, onActivities }) {
+export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistory = false, fetcher = fetch, now = new Date(), onActivities }) {
   const url = new URL(`https://graph.facebook.com/v24.0/${id}`);
   url.searchParams.set('fields', `id,currency,balance,amount_spent,spend_cap,is_prepay_account,${activityFields}`);
   const response = await fetcher(url, {
@@ -57,31 +80,136 @@ export async function getZonoAccountReply({ id, name }, { token, showHistory = f
     try { await onActivities(rawActivities); } catch { /* best-effort persistence */ }
   }
 
-  const heading = `Cuenta Meta ${name} · ARS`;
   const payments = creditedPayments(rawActivities);
-  if (showHistory) {
-    const rows = payments.slice(0, metaHistoryLimit).map(payment => `• ${formatPayment(payment)}`);
-    const history = rows.length ? rows.join('\n') : 'Sin acreditaciones en la actividad reciente de Meta.';
-    return `${heading}\nPagos acreditados recientes\n${history}`;
+  const pendingBalance = !account.is_prepay_account && /^\d+$/.test(String(account.balance))
+    ? Number(account.balance) / 100
+    : null;
+  const available = /^\d+$/.test(String(account.spend_cap)) && Number(account.spend_cap) > 0 && /^\d+$/.test(String(account.amount_spent))
+    ? Math.max(0, Number(account.spend_cap) - Number(account.amount_spent)) / 100
+    : null;
+
+  let demand = null;
+  if (!showHistory && available !== null) {
+    try {
+      demand = await readRechargeDemand(id, token, fetcher, now);
+    } catch {
+      demand = null;
+    }
   }
 
-  const lines = [heading];
-  if (!account.is_prepay_account && /^\d+$/.test(String(account.balance))) {
-    lines.push(`Importe pendiente de pago: ${pesoFormat.format(Number(account.balance) / 100)}.`);
+  return { id, name, available, pendingBalance, demand, payments };
+}
+
+/**
+ * @param {{token: string, showHistory?: boolean, fetcher?: typeof fetch, now?: Date, includeTimestamp?: boolean, onActivities?: (account: {id: string, name: string}, activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
+ */
+export async function buildZonoTelegramReport({ token, showHistory = false, fetcher = fetch, now = new Date(), includeTimestamp = false, onActivities }) {
+  const settled = await Promise.allSettled(
+    zonoAccounts.map(account => fetchZonoAccountSnapshot(account, {
+      token,
+      showHistory,
+      fetcher,
+      now,
+      onActivities: onActivities ? raw => onActivities(account, raw) : undefined,
+    }))
+  );
+
+  if (settled.every(result => result.status === 'rejected')) {
+    throw settled[0].reason;
   }
-  if (/^\d+$/.test(String(account.spend_cap)) && Number(account.spend_cap) > 0 && /^\d+$/.test(String(account.amount_spent))) {
-    const remaining = Math.max(0, Number(account.spend_cap) - Number(account.amount_spent)) / 100;
-    if (onPlan) {
-      try {
-        const demand = await readRechargeDemand(id, token, fetcher, now);
-        onPlan({ name, available: remaining, demand });
-      } catch {
-        // The balance remains useful even when budget data is unavailable.
+
+  const snapshots = settled.map((result, index) => (
+    result.status === 'fulfilled'
+      ? { ok: true, data: result.value }
+      : { ok: false, name: zonoAccounts[index].name }
+  ));
+
+  if (showHistory) {
+    const sections = ['📋 <b>Últimas cargas Meta (ARS)</b>'];
+    for (const item of snapshots) {
+      if (!item.ok) {
+        sections.push(`<b>${escapeHtml(item.name)}</b>\n• Historial sin confirmar.`);
+        continue;
       }
+      const rows = item.data.payments
+        .slice(0, metaHistoryLimit)
+        .map(p => `• ${formatFullDateTime(new Date(p.timestamp))} — <b>+${formatExactPesos(p.amount)}</b>`);
+      sections.push(`<b>${escapeHtml(item.data.name)}</b>\n${rows.length ? rows.join('\n') : '• Sin acreditaciones recientes.'}`);
     }
-    lines.push(`Disponible hasta el límite de gasto: ${pesoFormat.format(remaining)}.`);
+    return { text: sections.join('\n\n'), urgent: false, parseMode: 'HTML' };
   }
-  if (lines.length === 1) lines.push('Saldo sin confirmar.');
-  if (payments[0]) lines.push(`Último pago acreditado: ${formatPayment(payments[0])}.`);
-  return lines.join('\n');
+
+  const planInputs = snapshots.map(item => (
+    item.ok && item.data.available !== null && item.data.demand !== null
+      ? { name: item.data.name, available: item.data.available, demand: item.data.demand }
+      : undefined
+  ));
+  const plan = calculateRechargePlan(planInputs, now);
+  const loadByName = new Map(plan.ready ? plan.items.map(item => [item.name, item.load]) : []);
+
+  let header = '📊 <b>Saldo Meta (ARS)</b>';
+  if (plan.ready) {
+    if (plan.net === 0) {
+      header = plan.isSunday
+        ? '✅ <b>Saldo Meta · Sin recarga para el lunes</b>'
+        : '✅ <b>Saldo Meta · Sin recarga hoy</b>';
+    } else if (plan.urgent) {
+      header = `🚨 <b>Saldo Meta bajo · Transferir ${formatPesos(plan.total)}</b>`;
+    } else {
+      header = `💳 <b>Saldo Meta · Transferir ${formatPesos(plan.total)}</b>`;
+    }
+  }
+
+  const blocks = [header];
+  for (const item of snapshots) {
+    if (!item.ok) {
+      blocks.push(`<b>${escapeHtml(item.name)}</b>\n• Saldo sin confirmar.`);
+      continue;
+    }
+    const { name, available, pendingBalance, demand, payments } = item.data;
+    const lines = [`<b>${escapeHtml(name)}</b>`];
+    if (pendingBalance !== null) {
+      lines.push(`• Pendiente de pago: ${formatPesos(pendingBalance)}`);
+    }
+    if (available !== null) {
+      const demandPart = demand !== null ? ` · Previsto: ${formatPesos(demand)}` : '';
+      lines.push(`• Disponible: <b>${formatPesos(available)}</b>${demandPart}`);
+    } else if (pendingBalance === null) {
+      lines.push('• Saldo sin confirmar.');
+    }
+    if (plan.ready && plan.net > 0) {
+      const load = loadByName.get(name) || 0;
+      lines.push(`• Cargar: ${load > 0 ? `<b>${formatPesos(load)}</b>` : '$0'}`);
+    }
+    if (payments[0]) {
+      lines.push(`• Último pago: ${formatShortDateTime(new Date(payments[0].timestamp))} (+${formatExactPesos(payments[0].amount)})`);
+    }
+    blocks.push(lines.join('\n'));
+  }
+
+  if (!plan.ready) {
+    blocks.push('⚠️ Carga recomendada pendiente de cálculo.');
+  } else if (plan.net === 0) {
+    blocks.push(plan.isSunday
+      ? '<i>Cubre el lunes con presupuestos vigentes.</i>'
+      : '<i>Cubre hoy y mañana con presupuestos vigentes.</i>');
+  } else {
+    const coverage = plan.isSunday ? 'cubre el lunes' : 'cubre hoy y mañana';
+    const summary = [
+      `<b>Transferencia ${plan.isSunday ? 'lunes' : 'hoy'}</b> <i>(${coverage})</i>`,
+      `• Neto Meta: ${formatPesos(plan.net)} + fee 5%: ${formatPesos(plan.fee)}`,
+      `• Total a transferir: <b>${formatPesos(plan.total)}</b>`,
+    ];
+    if (plan.short > 0) {
+      summary.push(`• ⚠️ Faltante por tope diario: <b>${formatPesos(plan.short)}</b>`);
+    }
+    blocks.push(summary.join('\n'));
+  }
+
+  const footer = includeTimestamp
+    ? `Actualizado: ${formatFullDateTime(now)} · /cargas`
+    : 'Historial: /cargas';
+  blocks.push(footer);
+
+  return { text: blocks.join('\n\n'), urgent: Boolean(plan.urgent), parseMode: 'HTML' };
 }

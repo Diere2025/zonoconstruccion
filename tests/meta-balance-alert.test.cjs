@@ -4,159 +4,205 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
-const { formatMessage, latestSpendLimitIncrease } = require('../scripts/send-meta-balance-alert.cjs');
 const zonoBalance = require('../src/lib/metaZonoBalance.mjs');
-const { rechargeNotice, readRechargeDemand } = require('../src/lib/metaRecharge.mjs');
+const { calculateRechargePlan, rechargeNotice, readRechargeDemand } = require('../src/lib/metaRecharge.mjs');
 
 test('fee is paid on top and net loads respect each local day limit', () => {
-  const plans = [{name:'1-ZONO', available:0, demand:620000}, {name:'2-ZONO', available:2000, demand:632000}];
+  const plans = [{ name: '1-ZONO', available: 0, demand: 620000 }, { name: '2-ZONO', available: 2000, demand: 632000 }];
   const friday = new Date('2026-11-28T01:30:00Z');
-  assert.match(rechargeNotice(plans, friday), /1\.250\.000 \+ fee 5% \$62\.500 = transferir \$1\.312\.500/);
-  const large = plans.map(p => ({...p, demand:900000}));
-  assert.match(rechargeNotice(large, friday), /transferir \$1\.344\.000/);
-  assert.match(rechargeNotice(large, new Date('2026-11-28T12:00:00Z')), /transferir \$997\.500/);
-  assert.match(rechargeNotice(plans.map(p=>({...p, available:p.demand})), friday), /transferir \$0/);
+  assert.match(rechargeNotice(plans, friday), /\$1\.250\.000 \+ fee 5%: \$62\.500/);
+  assert.match(rechargeNotice(plans, friday), /Total a transferir: <b>\$1\.312\.500<\/b>/);
+
+  const large = plans.map(p => ({ ...p, demand: 900000 }));
+  assert.match(rechargeNotice(large, friday), /Total a transferir: <b>\$1\.344\.000<\/b>/);
+  assert.match(rechargeNotice(large, friday), /Faltante por tope diario/);
+  assert.match(rechargeNotice(large, new Date('2026-11-28T12:00:00Z')), /Total a transferir: <b>\$997\.500<\/b>/);
+  assert.match(rechargeNotice(plans.map(p => ({ ...p, available: p.demand })), friday), /Sin recarga necesaria/);
   assert.match(rechargeNotice([plans[0], undefined], friday), /pendiente de cálculo/);
+
+  const covered = calculateRechargePlan(plans.map(p => ({ ...p, available: p.demand })), friday);
+  assert.equal(covered.ready, true);
+  assert.equal(covered.net, 0);
+  assert.equal(covered.urgent, false);
 });
 
 test('budget forecast counts shared campaigns once and includes scheduled starts and ends', async () => {
-  const campaign = {id:'c', effective_status:'ACTIVE', daily_budget:'24000000'};
+  const campaign = { id: 'c', effective_status: 'ACTIVE', daily_budget: '24000000' };
   const start_time = '2026-11-28T05:30:00-03:00';
-  const sets = [{id:'a',status:'ACTIVE',campaign,start_time}, {id:'b',status:'ACTIVE',campaign,start_time},
-    {id:'old',status:'ACTIVE',campaign:{id:'oldc',effective_status:'ACTIVE'},daily_budget:'12000000',end_time:'2026-11-27T23:30:00-03:00'},
-    {id:'paused',status:'PAUSED',campaign}];
-  const fetcher = async url => Response.json({data:url.pathname.endsWith('/adsets') ? sets : [{adset_id:'old',campaign_id:'oldc',spend:'80000'}]});
-  assert.equal(await readRechargeDemand('act_1','token',fetcher,new Date('2026-11-27T15:00:00Z')),280000);
+  const sets = [
+    { id: 'a', status: 'ACTIVE', campaign, start_time },
+    { id: 'b', status: 'ACTIVE', campaign, start_time },
+    { id: 'old', status: 'ACTIVE', campaign: { id: 'oldc', effective_status: 'ACTIVE' }, daily_budget: '12000000', end_time: '2026-11-27T23:30:00-03:00' },
+    { id: 'paused', status: 'PAUSED', campaign },
+  ];
+  const fetcher = async url => Response.json({
+    data: url.pathname.endsWith('/adsets') ? sets : [{ adset_id: 'old', campaign_id: 'oldc', spend: '80000' }],
+  });
+  assert.equal(await readRechargeDemand('act_1', 'token', fetcher, new Date('2026-11-27T15:00:00Z')), 280000);
 });
 
 const source = fs.readFileSync('src/app/api/telegram/meta-balance-webhook/route.ts', 'utf8');
-const compiled = ts.transpileModule(source + '\nexport { latestSpendLimitIncrease };', {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
 function loadWebhook(context = {}) {
   const exports = {};
   vm.runInNewContext(compiled, {
     exports, Date, Intl, Number, URL, AbortSignal,
-    console: { log() {}, error() {} },
+    console: { log() {}, error() {}, warn() {} },
     require: module => module === '@/lib/metaZonoBalance.mjs' ? zonoBalance : ({
       NextResponse: { json: (body, options) => Response.json(body, options) },
       captureSupportTelegramGroup: async () => false,
     }),
-    ...context
+    ...context,
   });
   return exports;
 }
 
-const exportsForTest = loadWebhook();
-
-const activity = (time, old_value, new_value) => ({
-  event_time: time, event_type: 'ad_account_update_spend_limit',
-  extra_data: JSON.stringify({ type: 'payment_amount', old_value, new_value })
-});
-const history = [activity('2026-10-15T02:39:50+0000', 4215909, 4291909)];
-
-for (const [name, format] of Object.entries({ scheduled: latestSpendLimitIncrease, webhook: exportsForTest.latestSpendLimitIncrease })) {
-  test(`${name}: stale history does not claim the previous increase is the latest`, () => {
-    const result = format(history, '4366909');
-    assert.match(result, /historial de Meta todavía no refleja el límite actual/);
-    assert.doesNotMatch(result, /760|14\/10/);
-  });
-  test(`${name}: matching history uses Argentine calendar date and 24-hour time`, () => {
-    const result = format(history, '4291909');
-    assert.match(result, /14\/10\/2026, 23:39/);
-    assert.match(result, /760,00/);
-  });
-  test(`${name}: newly published increase supersedes the previous event`, () => {
-    const result = format([...history, activity('2026-10-16T02:00:00+0000', 4291909, 4366909)], '4366909');
-    assert.match(result, /15\/10\/2026, 23:00/);
-    assert.match(result, /750,00/);
-  });
-}
-
-test('available balance includes the current limit even while history lags', () => {
-  const result = formatMessage({ name: 'S731.04', currency: 'USD', spend_cap: '4366909', amount_spent: '4232119', activities: { data: history } });
-  assert.equal(result.remaining.toFixed(2), '1347.90');
-  assert.match(result.text, /1\.347,90/);
-  assert.match(result.text, /no se puede confirmar el último aumento/);
-});
-
-test('Telegram /cargas replies with up to ten recent increases in the configured group', async () => {
+test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean HTML', async () => {
   const chatId = '-123';
-  const increases = Array.from({ length: 12 }, (_, index) =>
-    activity(`2026-10-${String(index + 10).padStart(2, '0')}T02:00:00+0000`, 10000, 20000 + index * 100));
   const messages = [];
   let metaQueries = 0;
-  let zonoAccount = { id: 'act_2361501517627802', currency: 'ARS', is_prepay_account: true,
-    balance: '0', amount_spent: '20519027', spend_cap: '40519027', activities: { data: [
-      { event_type: 'funding_event_failed', event_time: '2026-11-25T01:00:00Z', extra_data: '{"amount":5000000,"currency":"ARS"}' },
-      { event_type: 'funding_event_successful', event_time: '2026-11-25T00:08:45+0000', extra_data: '{"amount":20000000,"currency":"ARS"}' }
-    ] } };
-  const secondZonoAccount = { id: 'act_942497128185607', currency: 'ARS', is_prepay_account: true,
-    balance: '0', spend_cap: '710608901', amount_spent: '655608987', activities: { data: [
-      { event_type: 'funding_event_successful', event_time: '2026-11-25T02:00:00Z', extra_data: '{"amount":54949400,"currency":"ARS"}' }
-    ] } };
+  let zonoAccount = {
+    id: 'act_2361501517627802', currency: 'ARS', is_prepay_account: true,
+    balance: '0', amount_spent: '20519027', spend_cap: '99077739',
+    activities: {
+      data: [
+        { event_type: 'funding_event_failed', event_time: '2026-11-25T01:00:00Z', extra_data: '{"amount":5000000,"currency":"ARS"}' },
+        { event_type: 'funding_event_successful', event_time: '2026-11-25T00:08:45+0000', extra_data: '{"amount":20000000,"currency":"ARS"}' },
+      ],
+    },
+  };
+  const secondZonoAccount = {
+    id: 'act_942497128185607', currency: 'ARS', is_prepay_account: true,
+    balance: '0', spend_cap: '710608901', amount_spent: '655608987',
+    activities: {
+      data: [
+        { event_type: 'funding_event_successful', event_time: '2026-11-25T02:00:00Z', extra_data: '{"amount":54949400,"currency":"ARS"}' },
+      ],
+    },
+  };
+  const adsetsByAccount = {
+    act_2361501517627802: [{ id: 's1', status: 'ACTIVE', campaign: { id: 'c1', effective_status: 'ACTIVE', daily_budget: '15000000' } }],
+    act_942497128185607: [{ id: 's2', status: 'ACTIVE', campaign: { id: 'c2', effective_status: 'ACTIVE', daily_budget: '20000000' } }],
+  };
+
   const { POST } = loadWebhook({
-    process: { env: {
-      META_ACCESS_TOKEN: 'meta-token', META_ZONO_ACCESS_TOKEN: 'zono-token', LOGISTICS_TELEGRAM_BOT_TOKEN: 'bot-token',
-      META_BALANCE_TELEGRAM_CHAT_ID: chatId, META_BALANCE_WEBHOOK_SECRET: 'secret',
-      TELEGRAM_EXISTING_WEBHOOK_URL: 'https://example.invalid/forward'
-    } },
+    process: {
+      env: {
+        META_ZONO_ACCESS_TOKEN: 'zono-token',
+        LOGISTICS_TELEGRAM_BOT_TOKEN: 'bot-token',
+        META_BALANCE_TELEGRAM_CHAT_ID: chatId,
+        META_BALANCE_WEBHOOK_SECRET: 'secret',
+        TELEGRAM_EXISTING_WEBHOOK_URL: 'https://example.invalid/forward',
+      },
+    },
     fetch: async (url, options) => {
-      if (new URL(url).hostname === 'graph.facebook.com') {
+      const parsed = new URL(url);
+      if (parsed.hostname === 'graph.facebook.com') {
         metaQueries++;
-        if (new URL(url).pathname.endsWith('/act_2361501517627802')) {
-          assert.equal(options.headers.Authorization, 'Bearer zono-token');
+        assert.doesNotMatch(parsed.pathname, /act_1077861488005193/);
+        assert.equal(options.headers.Authorization, 'Bearer zono-token');
+        if (parsed.pathname.endsWith('/adsets')) {
+          const accId = parsed.pathname.split('/')[2];
+          return Response.json({ data: adsetsByAccount[accId] || [] });
+        }
+        if (parsed.pathname.endsWith('/insights')) {
+          return Response.json({ data: [] });
+        }
+        if (parsed.pathname.endsWith('/act_2361501517627802')) {
           return zonoAccount ? Response.json(zonoAccount) : Response.json({ error: { code: 190 } }, { status: 401 });
         }
-        if (new URL(url).pathname.endsWith('/act_942497128185607')) {
-          assert.equal(options.headers.Authorization, 'Bearer zono-token');
+        if (parsed.pathname.endsWith('/act_942497128185607')) {
           return Response.json(secondZonoAccount);
         }
-        return Response.json({ id: 'act_1077861488005193', name: 'S731.04', currency: 'USD',
-          spend_cap: '4366909', amount_spent: '4232119', is_prepay_account: false,
-          activities: { data: [activity('2026-10-23T00:00:00Z', 20000, 10000), ...increases] } });
+        throw new Error(`Unexpected Meta URL: ${url}`);
       }
-      if (new URL(url).hostname === 'api.telegram.org') messages.push(JSON.parse(options.body));
+      if (parsed.hostname === 'api.telegram.org') messages.push(JSON.parse(options.body));
       return Response.json({ ok: true });
-    }
+    },
   });
+
   const send = (text, id = chatId, secret = 'secret') => POST(new Request('https://example.invalid/webhook', {
     method: 'POST', headers: { 'x-telegram-bot-api-secret-token': secret },
-    body: JSON.stringify({ message: { text, chat: { id }, message_id: 45 } })
+    body: JSON.stringify({ message: { text, chat: { id }, message_id: 45 } }),
   }));
 
   assert.equal((await send('/cargas', chatId, 'invalid')).status, 401);
   assert.equal((await send('/cargas', '-456')).status, 200);
   assert.equal(metaQueries, 0);
   assert.equal(messages.length, 0);
+
+  // /cargas
   assert.equal((await send('/cargas@ModificacionesZono_Bot')).status, 200);
   assert.equal(messages[0].reply_to_message_id, 45);
-  const rows = messages[0].text.split('Cuenta Meta 1-ZONO')[0].split('\n').filter(line => line.startsWith('•'));
-  assert.equal(rows.length, 10);
-  assert.match(rows[0], /20\/10\/2026, 23:00.*111,00/);
-  assert.match(rows[9], /11\/10\/2026, 23:00.*102,00/);
-  assert.equal(metaQueries, 3);
-  assert.match(messages[0].text, /Pagos acreditados recientes\n• 24\/11\/2026, 21:08.*ARS\s+200\.000,00/);
-  assert.match(messages[0].text, /2-ZONO · ARS\nPagos acreditados recientes\n• 24\/11\/2026, 23:00.*ARS\s+549\.494,00/);
-  assert.doesNotMatch(messages[0].text, /50\.000,00/);
+  assert.equal(messages[0].parse_mode, 'HTML');
+  assert.equal(metaQueries, 2);
+  assert.doesNotMatch(messages[0].text, /S731\.04/);
+  assert.match(messages[0].text, /Últimas cargas Meta \(ARS\)/);
+  assert.match(messages[0].text, /<b>1-ZONO<\/b>\n• 24\/11\/2026 21:08 — <b>\+\$200\.000<\/b>/);
+  assert.match(messages[0].text, /<b>2-ZONO<\/b>\n• 24\/11\/2026 23:00 — <b>\+\$549\.494<\/b>/);
+  assert.doesNotMatch(messages[0].text, /50\.000/);
 
+  // /saldo covered (no recharge needed)
   assert.equal((await send('/saldo')).status, 200);
-  assert.match(messages[1].text, /1\.347,90/);
-  assert.match(messages[1].text, /Historial reciente con \/cargas/);
-  assert.match(messages[1].text, /1-ZONO · ARS/);
-  assert.match(messages[1].text, /Disponible hasta el límite de gasto: ARS\s+200\.000,00/);
-  assert.match(messages[1].text, /Último pago acreditado: 24\/11\/2026, 21:08.*ARS\s+200\.000,00/);
-  assert.match(messages[1].text, /2-ZONO · ARS\nDisponible hasta el límite de gasto: ARS\s+549\.999,14/);
+  assert.equal(messages[1].parse_mode, 'HTML');
+  assert.doesNotMatch(messages[1].text, /S731\.04/);
+  assert.doesNotMatch(messages[1].text, /SALDO PUBLICITARIO BAJO/);
+  assert.match(messages[1].text, /✅ <b>Saldo Meta · Sin recarga/);
+  assert.match(messages[1].text, /<b>1-ZONO<\/b>\n• Disponible: <b>\$785\.587<\/b> · Previsto:/);
+  assert.match(messages[1].text, /Último pago: 24\/11 21:08 \(\+\$200\.000\)/);
+  assert.match(messages[1].text, /<b>2-ZONO<\/b>\n• Disponible: <b>\$549\.999<\/b> · Previsto:/);
+  assert.match(messages[1].text, /Historial: \/cargas/);
 
+  // /saldo with spend_cap = 0
   zonoAccount = { ...zonoAccount, is_prepay_account: true, spend_cap: '0' };
   assert.equal((await send('/saldo')).status, 200);
-  assert.match(messages[2].text, /Saldo sin confirmar/);
-  assert.doesNotMatch(messages[2].text, /Importe pendiente de pago/);
+  assert.match(messages[2].text, /<b>1-ZONO<\/b>\n• Saldo sin confirmar\./);
+  assert.match(messages[2].text, /Carga recomendada pendiente de cálculo/);
+  assert.doesNotMatch(messages[2].text, /Pendiente de pago/);
 
+  // /saldo with 1-ZONO API failure
   zonoAccount = null;
   assert.equal((await send('/saldo')).status, 200);
-  assert.match(messages[3].text, /1\.347,90/);
-  assert.match(messages[3].text, /1-ZONO · ARS\nSaldo sin confirmar/);
-  assert.match(messages[3].text, /2-ZONO · ARS\nDisponible hasta el límite de gasto: ARS\s+549\.999,14/);
+  assert.match(messages[3].text, /<b>1-ZONO<\/b>\n• Saldo sin confirmar\./);
+  assert.match(messages[3].text, /<b>2-ZONO<\/b>\n• Disponible: <b>\$549\.999<\/b>/);
+});
+
+test('buildZonoTelegramReport formats recharge-needed and urgent alerts with timestamp', async () => {
+  const fetcher = async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/adsets')) {
+      return Response.json({
+        data: [{ id: 's1', status: 'ACTIVE', campaign: { id: 'c1', effective_status: 'ACTIVE', daily_budget: '40000000' } }],
+      });
+    }
+    if (parsed.pathname.endsWith('/insights')) return Response.json({ data: [] });
+    if (parsed.pathname.endsWith('/act_2361501517627802')) {
+      return Response.json({
+        id: 'act_2361501517627802', currency: 'ARS', is_prepay_account: true,
+        balance: '0', spend_cap: '10000000', amount_spent: '0', activities: { data: [] },
+      });
+    }
+    return Response.json({
+      id: 'act_942497128185607', currency: 'ARS', is_prepay_account: true,
+      balance: '0', spend_cap: '50000000', amount_spent: '0', activities: { data: [] },
+    });
+  };
+  const report = await zonoBalance.buildZonoTelegramReport({
+    token: 't',
+    fetcher,
+    now: new Date('2026-12-05T13:00:00Z'), // Saturday 10:00 AR
+    includeTimestamp: true,
+  });
+  assert.equal(report.parseMode, 'HTML');
+  assert.equal(report.urgent, true);
+  assert.match(report.text, /^🚨 <b>Saldo Meta bajo · Transferir \$997\.500<\/b>/);
+  assert.match(report.text, /• Cargar: <b>\$680\.000<\/b>/);
+  assert.match(report.text, /• Cargar: <b>\$270\.000<\/b>/);
+  assert.match(report.text, /Neto Meta: \$950\.000 \+ fee 5%: \$47\.500/);
+  assert.match(report.text, /Total a transferir: <b>\$997\.500<\/b>/);
+  assert.match(report.text, /Faltante por tope diario: <b>\$50\.000<\/b>/);
+  assert.match(report.text, /Actualizado: 05\/12\/2026 10:00 · \/cargas$/);
 });

@@ -1,6 +1,10 @@
 const step = 10000;
 const grossStep = 10500;
-const money = amount => '$' + Math.round(amount).toLocaleString('es-AR');
+export const formatPesos = amount => '$' + Math.round(amount).toLocaleString('es-AR');
+export const formatExactPesos = amount => {
+  if (Math.abs(amount - Math.round(amount)) < 0.005) return formatPesos(amount);
+  return '$' + amount.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
 const timeZone = 'America/Argentina/Buenos_Aires';
 
 async function readPages(account, edge, params, token, fetcher) {
@@ -20,17 +24,17 @@ async function readPages(account, edge, params, token, fetcher) {
 }
 
 export async function readRechargeDemand(id, token, fetcher, now) {
-  const day = new Intl.DateTimeFormat('en-CA', {timeZone, year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   const midnight = Date.parse(day + 'T00:00:00-03:00');
   const dayMs = 86400000;
   const [sets, spend] = await Promise.all([
-    readPages(id, 'adsets', { fields:'id,status,start_time,end_time,daily_budget,campaign{id,effective_status,daily_budget}' }, token, fetcher),
-    readPages(id, 'insights', { fields:'campaign_id,adset_id,spend',level:'adset',time_range:JSON.stringify({since:day,until:day}) }, token, fetcher),
+    readPages(id, 'adsets', { fields: 'id,status,start_time,end_time,daily_budget,campaign{id,effective_status,daily_budget}' }, token, fetcher),
+    readPages(id, 'insights', { fields: 'campaign_id,adset_id,spend', level: 'adset', time_range: JSON.stringify({ since: day, until: day }) }, token, fetcher),
   ]);
   const weekday = new Date(midnight).getUTCDay();
   // On Sunday the next transfer is Monday. Otherwise reserve today's remainder and tomorrow.
   const budgets = [];
-  for (const offset of (weekday === 0 ? [1] : [0,1])) {
+  for (const offset of (weekday === 0 ? [1] : [0, 1])) {
     const from = offset ? midnight + dayMs : now.getTime();
     const until = midnight + (offset + 1) * dayMs;
     const pools = new Map();
@@ -45,40 +49,66 @@ export async function readRechargeDemand(id, token, fetcher, now) {
       pools.set(key, { daily, shared });
     }
     let demand = 0;
-    for (const [id, pool] of pools) {
-      const used = offset ? 0 : spend.filter(row => (pool.shared ? row.campaign_id : row.adset_id) === id)
+    for (const [poolId, pool] of pools) {
+      const used = offset ? 0 : spend.filter(row => (pool.shared ? row.campaign_id : row.adset_id) === poolId)
         .reduce((sum, row) => sum + Number(row.spend), 0);
       if (!Number.isFinite(used)) throw Error('Gasto sin confirmar');
-      demand += Math.max(0,pool.daily - used);
+      demand += Math.max(0, pool.daily - used);
     }
     budgets.push(demand);
   }
-  return budgets.reduce((a,b)=>a+b,0);
+  return budgets.reduce((a, b) => a + b, 0);
 }
 
-export function rechargeNotice(accounts, now = new Date()) {
+export function calculateRechargePlan(accounts, now = new Date()) {
   if (accounts.length !== 2 || accounts.some(a => !a || !Number.isFinite(a.available) || !Number.isFinite(a.demand))) {
-    return 'Próxima carga en pesos pendiente de cálculo. Falta confirmar el saldo, el gasto o el presupuesto diario de las dos cuentas.';
+    return { ready: false, urgent: false };
   }
-  const weekday = new Intl.DateTimeFormat('en-US',{timeZone,weekday:'short'}).format(now);
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(now);
+  const isSunday = weekday === 'Sun';
   const cap = weekday === 'Sat' ? 1000000 : 1350000;
-  const units = [0,0];
+  const units = [0, 0];
   for (let n = 0; n < Math.floor(cap / grossStep); n++) {
     let chosen = -1;
     let lowest = 1;
-    accounts.forEach(({available,demand}, i) => {
-      const coverage = demand > 0 ? (available + units[i]*step) / demand : Infinity;
+    accounts.forEach(({ available, demand }, i) => {
+      const coverage = demand > 0 ? (available + units[i] * step) / demand : Infinity;
       if (coverage < lowest) { lowest = coverage; chosen = i; }
     });
     if (chosen < 0) break;
     units[chosen]++;
   }
-  const net = (units[0]+units[1])*step;
-  const lines = [weekday === 'Sun' ? '💳 Carga recomendada para el lunes' : '💳 Carga recomendada para hoy',
-    weekday === 'Sun' ? 'Cobertura estimada del lunes.' : 'Cobertura estimada del resto de hoy y mañana con los presupuestos vigentes.'];
-  accounts.forEach(({name,demand,available},i) => lines.push(name + ' · gasto previsto ' + money(demand) + ' · saldo ' + money(available) + ' · cargar ' + money(units[i]*step)));
-  lines.push('Neto Meta ' + money(net) + ' + fee 5% ' + money(net/20) + ' = transferir ' + money(net + net/20));
-  const short = accounts.reduce((sum,a,i)=>sum+Math.max(0,a.demand-a.available-units[i]*step),0);
-  if (short > 0) lines.push('Faltante estimado por el tope de carga: ' + money(short));
+  const items = accounts.map((account, i) => ({
+    name: account.name,
+    available: account.available,
+    demand: account.demand,
+    load: units[i] * step,
+  }));
+  const net = (units[0] + units[1]) * step;
+  const fee = net / 20;
+  const total = net + fee;
+  const short = items.reduce((sum, item) => sum + Math.max(0, item.demand - item.available - item.load), 0);
+  const urgent = short > 0 || items.some(item => item.demand > 0 && (item.available <= 0 || item.available < item.demand * 0.35));
+  return { ready: true, isSunday, cap, items, net, fee, total, short, urgent };
+}
+
+export function rechargeNotice(accounts, now = new Date()) {
+  const plan = calculateRechargePlan(accounts, now);
+  if (!plan.ready) {
+    return '⚠️ Carga recomendada pendiente de cálculo (falta confirmar saldo o presupuesto).';
+  }
+  const target = plan.isSunday ? 'el lunes' : 'hoy';
+  const coverage = plan.isSunday ? 'cubre el lunes' : 'cubre hoy y mañana';
+  if (plan.net === 0) {
+    return `✅ Sin recarga necesaria para ${target} (${coverage}).`;
+  }
+  const lines = [
+    `<b>Transferencia ${plan.isSunday ? 'lunes' : 'hoy'}</b> <i>(${coverage})</i>`,
+    `• Neto Meta: ${formatPesos(plan.net)} + fee 5%: ${formatPesos(plan.fee)}`,
+    `• Total a transferir: <b>${formatPesos(plan.total)}</b>`,
+  ];
+  if (plan.short > 0) {
+    lines.push(`• ⚠️ Faltante por tope diario: <b>${formatPesos(plan.short)}</b>`);
+  }
   return lines.join('\n');
 }
