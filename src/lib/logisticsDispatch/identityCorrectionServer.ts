@@ -7,14 +7,16 @@ type CorrectionBody={dispatchId:string;version:number;deliveryDate:string;carrie
 type State={deliveries:Array<{order_id:string}>;attempts:Array<{order_code:string}>;settlements:Array<{id:string;code:string;status:string}>;payments:Array<{id:string;movement_code:string;amount:string|number;currency:string}>};
 const fail=(message:string,status=400)=>Object.assign(new Error(message),{status});
 export async function projectCorrectedDeliveredRows(db:SupabaseClient,values:string[][]){
- const codes=[...new Set(values.map(row=>String(row[92]||'').trim().toUpperCase()).filter(code=>/^LOG_REC_\d+[A-Z]?$/.test(code)))];
- if(!codes.length)return values;
+ const codeSet=new Set(values.map(row=>String(row[92]||'').trim().toUpperCase()).filter(code=>/^LOG_REC_\d+[A-Z]?$/.test(code)));
+ if(!codeSet.size)return values;
  const corrections:SourceCorrection[]=[];
- for(let offset=0;offset<codes.length;offset+=100){for(let page=0;;page+=500){
-  const r=await db.from('logistics_dispatch_corrections').select('id,code,delivery_date,carrier_name,source_rows,created_at').in('code',codes.slice(offset,offset+100)).order('created_at').order('id').range(page,page+499);
-  if(r.error)throw r.error;corrections.push(...r.data);if(r.data.length<500)break;
- }}
- return correctedDeliveredRows(values,corrections.sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id)));
+ for(let page=0;;page+=500){
+  const r=await db.from('logistics_dispatch_corrections').select('id,code,delivery_date,carrier_name,source_rows,created_at').order('created_at').order('id').range(page,page+499);
+  if(r.error)throw r.error;
+  for(const row of r.data)if(codeSet.has(String(row.code||'').trim().toUpperCase()))corrections.push(row);
+  if(r.data.length<500)break;
+ }
+ return correctedDeliveredRows(values,corrections);
 }
 export async function dispatchCorrection(db:SupabaseClient,actor:string,body:CorrectionBody,apply=false){
  if(!/^[a-f0-9-]{36}$/i.test(body.dispatchId||'')||!Number.isInteger(body.version)||body.version<1||!validDate(body.deliveryDate)||!/^[a-f0-9-]{36}$/i.test(body.carrierId||'')||typeof body.reason!=='string'||body.reason.trim().length<10||body.reason.length>2000||typeof body.driverName!=='string'||body.driverName.length>160)throw fail('Completá fecha, fletero y motivo de la corrección.');

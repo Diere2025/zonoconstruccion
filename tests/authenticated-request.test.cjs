@@ -66,6 +66,36 @@ test('mutations are not coalesced', async () => {
   assert.equal(calls, 2);
 });
 
+test('upstream HTML is hidden for JSON-wrapped and raw proxy failures', async () => {
+  const html = '<!DOCTYPE html><html><title>522: Connection timed out</title><body>private diagnostics</body></html>';
+  for (const reply of [() => response(500, {error: html}), () => new Response(html, {status: 522})]) {
+    let calls = 0;
+    const request = lib.createAuthenticatedRequester(client(), async () => { calls++; return reply(); });
+    await assert.rejects(request('/list'), error => {
+      assert.match(error.message, /servicio de datos no responde temporalmente/);
+      assert.doesNotMatch(error.message, /DOCTYPE|private diagnostics|<html>/);
+      return true;
+    });
+    assert.equal(calls, 1);
+    await assert.rejects(request('/list'));
+    assert.equal(calls, 2);
+  }
+});
+
+test('network failures are readable and failed writes are never automatically repeated', async () => {
+  let calls = 0;
+  const request = lib.createAuthenticatedRequester(client(), async () => { calls++; throw new TypeError('fetch failed'); });
+  await assert.rejects(request('/save', {method: 'POST'}), /servicio de datos no responde temporalmente/);
+  assert.equal(calls, 1);
+});
+
+test('validation errors remain readable and invalid successful responses do not pass as data', async () => {
+  assert.equal(lib.requestErrorMessage({message: 'Indicá el importe.'}), 'Indicá el importe.');
+  assert.match(lib.requestErrorMessage({message: 'Connection timed out'}), /no responde temporalmente/);
+  const request = lib.createAuthenticatedRequester(client(), async () => new Response('<html>invalid</html>', {status: 200}));
+  await assert.rejects(request('/list'), /respuesta inválida/);
+});
+
 test('multipart uploads let fetch supply the boundary and retain authentication', async () => {
   const form = new FormData(); form.append('files', new Blob(['test'], {type: 'application/pdf'}), 'remito.pdf');
   const request = lib.createAuthenticatedRequester(client(), async (_, options) => {
