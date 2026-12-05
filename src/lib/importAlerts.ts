@@ -9,7 +9,7 @@ export function isImportWarning(message:string) {
 export function importAlertDetails(message:string, context:ImportAlertContext) {
   const warning=message.replace(/^\[[^\]]+\]\s*/, '').replace(/^(?:\s*↳\s*|\s*⚠️?\s*)+/, '').trim().slice(0,2000);
   const code=warning.match(/pedido\s+([A-Z][A-Z0-9_-]*(?:\s*\/\s*[A-Z][A-Z0-9_-]*)?)/i)?.[1] || '';
-  const kind=/fila parcial/i.test(warning)?'Fila parcial de pedido agrupado':/sin artículos válidos/i.test(warning)?'Detalle de artículos incompleto':/❌|error|no se pudo|no pudo|microcorte/i.test(warning)?'Error de importación':'Advertencia de importación';
+  const kind=/fila parcial/i.test(warning)?'Fila parcial de pedido agrupado':/sin artículos válidos/i.test(warning)?'Detalle de artículos incompleto':/statement timeout|tiempo de espera|timed out|57014/i.test(warning)?(/^logística:/i.test(warning)?'Timeout en conciliación de Logística':'Timeout en base de datos'):/^logística:/i.test(warning)?'Error en conciliación de Logística':/^stock:/i.test(warning)?'Error en sincronización de Stock':/^medios de pago:/i.test(warning)?'Error en medios de pago':/❌|error|no se pudo|no pudo|microcorte/i.test(warning)?'Error de importación':'Advertencia de importación';
   let sourceUrl='';
   try {const u=new URL(context.sourceUrl||'');if(u.hostname==='docs.google.com'&&/^\/spreadsheets\/d\/[\w-]+/.test(u.pathname)){sourceUrl='https://docs.google.com'+u.pathname.split('/').slice(0,4).join('/')+'/edit';const gid=u.searchParams.get('gid')||u.hash.match(/gid=(\d+)/)?.[1];if(gid&&/^\d+$/.test(gid))sourceUrl+='#gid='+gid;}}catch{}
   return {warning,kind,code,source:String(context.source||'Importación').replace(/\s*\((?:Lote|Unitario).*$/i,'').slice(0,160),sourceUrl,

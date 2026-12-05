@@ -587,6 +587,39 @@ export async function GET(request: Request) {
   }
 }
 
+function monthlyDateWindows(startIsoDate: string, now = new Date()): Array<{ start: string; end: string | null }> {
+  const match = startIsoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return [{ start: startIsoDate, end: null }];
+  let year = Number(match[1]);
+  let month = Number(match[2]);
+  const endYear = now.getUTCFullYear();
+  const endMonth = now.getUTCMonth() + 1;
+  const windows: Array<{ start: string; end: string | null }> = [];
+  let currentStart = startIsoDate;
+
+  while (year < endYear || (year === endYear && month < endMonth)) {
+    const nextYear = month === 12 ? year + 1 : year;
+    const nextMonth = month === 12 ? 1 : month + 1;
+    const nextStart = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`;
+    windows.push({ start: currentStart, end: nextStart });
+    currentStart = nextStart;
+    year = nextYear;
+    month = nextMonth;
+  }
+  windows.push({ start: currentStart, end: null });
+  return windows;
+}
+
+function formatArDate(isoDate: string): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : isoDate;
+}
+
+function formatArMoney(amount: unknown): string {
+  if (amount == null || Number.isNaN(Number(amount))) return 'sin valor';
+  return '$' + Number(amount).toLocaleString('es-AR', { maximumFractionDigits: 2 });
+}
+
 export async function POST(request: Request) {
   const startedAt = Date.now();
   try {
@@ -599,37 +632,53 @@ export async function POST(request: Request) {
     const stockResult: { status: 'skipped' | 'completed' | 'failed'; error?: string } = { status: 'skipped' };
     console.log("POST: Starting logistics delivered sync...");
     const fetchOrdersAll = async () => {
+      // Partition reads into monthly windows ordered by the indexed date column
+      // so Postgres never scans historical rows with deep OFFSET + ORDER BY id.
       const fetchOrders = async () => {
-        const result: any[] = [];
-        const pageSize = 1000;
-        for (let page = 0; ; page++) {
-          const { data, error } = await supabaseAdmin
-            .from('orders')
-            .select('id, legacy_code, status, total_amount, payment_method_id, customer_name, employee_withdrawal')
-            .gte('order_date', IMPORT_ORDER_START)
-            .not('legacy_code', 'is', null)
-            .order('id', { ascending: true })
-            .range(page * pageSize, (page + 1) * pageSize - 1);
-          if (error) throw error;
-          result.push(...(data || []));
-          if (!data || data.length < pageSize) return result;
-        }
+        const windows = monthlyDateWindows(IMPORT_ORDER_START);
+        const chunks = await mapWithConcurrency(windows, 4, async ({ start, end }) => {
+          const rows: any[] = [];
+          const pageSize = 1000;
+          for (let page = 0; ; page++) {
+            let query = supabaseAdmin
+              .from('orders')
+              .select('id, legacy_code, status, total_amount, payment_method_id, customer_name, employee_withdrawal')
+              .gte('order_date', start)
+              .not('legacy_code', 'is', null)
+              .order('order_date', { ascending: true })
+              .order('id', { ascending: true })
+              .range(page * pageSize, (page + 1) * pageSize - 1);
+            if (end) query = query.lt('order_date', end);
+            const { data, error } = await query;
+            if (error) throw error;
+            rows.push(...(data || []));
+            if (!data || data.length < pageSize) return rows;
+          }
+        });
+        return chunks.flat();
       };
 
       const fetchDeliveries = async () => {
-        const result: any[] = [];
-        const pageSize = 1000;
-        for (let page = 0; ; page++) {
-          const { data, error } = await supabaseAdmin
-            .from('deliveries')
-            .select('order_id, real_delivery_date')
-            .gte('created_at', '2025-12-01')
-            .order('id', { ascending: true })
-            .range(page * pageSize, (page + 1) * pageSize - 1);
-          if (error) throw error;
-          result.push(...(data || []));
-          if (!data || data.length < pageSize) return result;
-        }
+        const windows = monthlyDateWindows('2025-12-01');
+        const chunks = await mapWithConcurrency(windows, 4, async ({ start, end }) => {
+          const rows: any[] = [];
+          const pageSize = 1000;
+          for (let page = 0; ; page++) {
+            let query = supabaseAdmin
+              .from('deliveries')
+              .select('order_id, real_delivery_date')
+              .gte('created_at', start)
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true })
+              .range(page * pageSize, (page + 1) * pageSize - 1);
+            if (end) query = query.lt('created_at', end);
+            const { data, error } = await query;
+            if (error) throw error;
+            rows.push(...(data || []));
+            if (!data || data.length < pageSize) return rows;
+          }
+        });
+        return chunks.flat();
       };
 
       const [orders, deliveries] = await Promise.all([fetchOrders(), fetchDeliveries()]);
@@ -1103,13 +1152,41 @@ export async function POST(request: Request) {
       }
     });
 
+    const updatedOrdersMap = new Map<string, { code: string; changes: Set<string> }>();
+    const addLogisticsChange = (code: string, change: string) => {
+      const entry = updatedOrdersMap.get(code) || { code, changes: new Set<string>() };
+      entry.changes.add(change);
+      updatedOrdersMap.set(code, entry);
+    };
+    const payMethodNameById = new Map<string, string>(payMethods.map(pm => [pm.id, pm.name]));
+
+    for (const update of plannedUpdates) {
+      if (update.dbOrder.status !== update.targetStatus) {
+        addLogisticsChange(update.code, `estado: ${update.dbOrder.status || 'sin valor'} → ${update.targetStatus}`);
+      }
+      if (!update.preserveCommercialData) {
+        const dbTotal = parseFloat(update.dbOrder.total_amount || 0);
+        if (Math.abs(update.sheetTotal - dbTotal) > 1.0) {
+          addLogisticsChange(update.code, `importe total: ${formatArMoney(dbTotal)} → ${formatArMoney(update.sheetTotal)}`);
+        }
+        if (update.finalPaymentId && update.finalPaymentId !== update.dbOrder.payment_method_id) {
+          const prevName = update.dbOrder.payment_method_id ? (payMethodNameById.get(update.dbOrder.payment_method_id) || 'otro') : 'sin valor';
+          const nextName = payMethodNameById.get(update.finalPaymentId) || update.sheetPayment || 'actualizado';
+          addLogisticsChange(update.code, `medio de pago: ${prevName} → ${nextName}`);
+        }
+      }
+      if (update.itemsDiffer && update.sheetItems.length > 0) {
+        addLogisticsChange(update.code, `artículos actualizados (${update.sheetItems.length})`);
+      }
+    }
+
     // La fecha real proviene de la columna B de "🔴 Entregados". Se sincroniza
     // también cuando estado, monto y artículos del pedido no cambiaron.
     const deliveredOrdersWithDates = batchOrders.flatMap(sheetOrder => {
       if (!sheetOrder.realDeliveryDate || sheetOrder.status === 'Cancelado') return [];
       const firstCode = sheetOrder.code.split(/[\/,]/)[0].trim().toUpperCase();
       const dbOrder = dbOrdersMap.get(firstCode);
-      return dbOrder ? [{ orderId: dbOrder.id as string, realDeliveryDate: sheetOrder.realDeliveryDate }] : [];
+      return dbOrder ? [{ orderId: dbOrder.id as string, code: sheetOrder.code, realDeliveryDate: sheetOrder.realDeliveryDate }] : [];
     });
     let syncedDeliveryDatesCount = 0;
     let conflictingDeliveryDatesCount = 0;
@@ -1133,6 +1210,7 @@ export async function POST(request: Request) {
           .eq('order_id', delivery.orderId)
           .is('real_delivery_date', null);
         if (error) throw error;
+        addLogisticsChange(delivery.code, `fecha de entrega real: ${formatArDate(delivery.realDeliveryDate)}`);
       });
       syncedDeliveryDatesCount = datesToSync.length;
     }
@@ -1187,6 +1265,7 @@ export async function POST(request: Request) {
       syncedDeliveryDatesCount,
       conflictingDeliveryDatesCount,
       skippedOrdersCount,
+      updatedOrders: [...updatedOrdersMap.values()].map(entry => ({ code: entry.code, changes: [...entry.changes] })),
       stock: stockResult,
       metrics: { loadMs, planMs, applyMs, totalMs, reusedSources: sourceRead.reused },
       message: done

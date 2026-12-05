@@ -53,8 +53,8 @@ test('variable slices cover every row once despite a failed batch recovered indi
 
 test('page loop recovers a failed large batch and continues without dropping or duplicating rows', async () => {
   const source = fs.readFileSync('src/app/admin/importar-pedidos/page.tsx', 'utf8');
-  const start = source.indexOf('        if (targetRows.length > 0) {');
-  const end = source.indexOf('        if (cancelImportRef.current) break;\n        sheetsDone++', start);
+  const start = source.indexOf('            if (targetRows.length > 0) {');
+  const end = source.indexOf('            if (cancelImportRef.current) {', start);
   assert.ok(start >= 0 && end > start);
   const targetRows = Array.from({length:87}, (_, i) => ['', 'DB' + i]);
   const applied = [];
@@ -66,8 +66,10 @@ test('page loop recovers a failed large batch and continues without dropping or 
     targetRows, sheet:{name:'Test',isCentralSheet:false}, sheets:[{}],
     cancelImportRef:{current:false}, skipENC:false,skipCAMB:false,syncPaymentMethods:false,
     totalImported:0,totalUpdated:0,totalItemsImported:0,sheetsDone:0,stepBase:20,
+    sheetImported:0,sheetUpdated:0,sheetItems:0,sheetProblems:0,sheetHasWarn:false,
     problemCount:0,failedCodes:new Set(),
-    addLog:()=>{},setStats:()=>{},setProgressPercent:()=>{},sanitizeErrorMessage:String,
+    addLog:()=>{},addIssue:()=>{},pushOrderChanges:()=>{},setSheetProgress:()=>{},updateStage:()=>{},
+    setStats:()=>{},setProgressPercent:()=>{},sanitizeErrorMessage:String,
     fetch:async (_, options) => {
       const body = JSON.parse(options.body);
       requests.push(body.rows.length);

@@ -26,11 +26,18 @@ const labels: Record<string, string> = {
   subtotal: 'subtotal', freight: 'flete', payment_surcharges: 'recargo', deposit_amount: 'abonado', pending_balance: 'saldo pendiente'
 };
 const amounts = new Set(['total_amount', 'order_discount_value', 'order_discount_amount', 'subtotal', 'freight', 'payment_surcharges', 'deposit_amount', 'pending_balance']);
+const textTransitions = new Set(['status', 'channel', 'category', 'order_discount_type']);
 export function describeImportChanges(before: Record<string, unknown>, patch: Record<string, unknown>): string[] {
   return Object.entries(patch).flatMap(([key, value]) => {
     if (key === 'totals') return describeImportChanges((before.totals || {}) as Record<string, unknown>, changedImportFields((before.totals || {}) as Record<string, unknown>, value as Record<string, unknown>));
     const label = labels[key] || key;
     const money = (amount: unknown) => amount == null ? 'sin valor' : '$' + Number(amount).toLocaleString('es-AR', {maximumFractionDigits: 2});
-    return [amounts.has(key) ? `${label}: ${money(before[key])} → ${money(value)}` : label];
+    if (amounts.has(key)) return [`${label}: ${money(before[key])} → ${money(value)}`];
+    if (textTransitions.has(key)) {
+      const fromText = before[key] == null || before[key] === '' ? 'sin valor' : String(before[key]);
+      const toText = value == null || value === '' ? 'sin valor' : String(value);
+      return [`${label}: ${fromText} → ${toText}`];
+    }
+    return [label];
   });
 }

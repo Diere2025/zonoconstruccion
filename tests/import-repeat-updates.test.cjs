@@ -32,6 +32,8 @@ test('real payment, discount and contact changes count one order, then next impo
 test('failed payment write is not counted as an updated order',async()=>{const f=fixture();f.order.total_amount='80.00';f.failWrites();const r=await f.run();assert.equal(r.body.totalUpdated,0);assert.match(r.body.warnings.join(';'),/write failed/);});
 test('numeric storage and object key order do not cause false differences',()=>{assert.equal(changes.importValuesEqual({subtotal:'100.00',freight:0},{freight:0,subtotal:100}),true);assert.equal(Object.keys(changes.changedImportFields({total_amount:'85.00'},{total_amount:85})).length,0);assert.equal(changes.importValuesEqual(null,0),false);assert.equal(changes.importValuesEqual(85,85.01),false);});
 
+test('describeImportChanges muestra el antes y después en estado, canal y categoría',()=>{const list=changes.describeImportChanges({status:'Pendiente',channel:'mostrador_minorista',category:'OTRO'},{status:'Entregando',channel:'mayorista',category:'TAN'});assert.deepEqual(list,['estado: Pendiente → Entregando','canal: mostrador_minorista → mayorista','categoría: OTRO → TAN']);});
+
 test('una fila parcial no reemplaza artículos ni importes de un pedido con continuaciones',async()=>{
  const f=fixture();f.order.legacy_code='AQU123 / AQU999';f.order.total_amount='150.00';
  f.order.order_discount_amount='50.00';
