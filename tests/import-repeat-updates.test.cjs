@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript');
-function load(file,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require:n=>{if(n in imports)return imports[n];throw new Error('Unknown import '+n);},Date,Map,Set,Number,String,Math,Object,Array,Promise,console,process:{env:{}}});return exports;}
+function load(file,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require:n=>{if(n in imports)return imports[n];throw new Error('Unknown import '+n);},Date,Map,Set,Number,String,Math,Object,Array,Promise,setTimeout,console,process:{env:{}}});return exports;}
 const changes=load('src/lib/importChanges.ts'),orderSync=load('src/lib/orderSync.ts'),lookup=load('src/lib/importOrderLookup.ts',{'./orderSync':orderSync}),wholesale=load('src/lib/wholesaleOrders.ts');
 function fixture(){
  const row=Array(38).fill('');Object.assign(row,{0:'Pendiente',1:'AQU123',2:'8/10/2026',3:'1/10/2026',4:'8/10/2026',5:'Cliente',11:'WhatsApp',21:'Tarjeta',25:'10',28:'75',29:'85',30:'Tanque',31:'1',32:'100',34:'Descuento Mayorista',35:'1',36:'-25'});
@@ -100,4 +100,60 @@ test('no re-actualiza artículos cuando dos productos comparten nombre normaliza
   const r = await f.run();
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(f.order.category, 'MIAMI GL');
+});
+
+test('reintenta una vez el cambio de estado ante statement timeout transitorio sin generar alerta', async () => {
+  const f = fixture();
+  f.order.status = 'Entregando';
+  f.row[0] = 'Entregado';
+  let statusAttempts = 0;
+  const origRun = f.run;
+  const order = f.order;
+  const row = f.row;
+  const tables = { orders: [order], products: [{ id: 'P', name: 'Tanque', sku: 'T' }], order_items: [{ id: 'I', order_id: 'O', product_name: 'Tanque', quantity: 1, unit_price: '100.00', product_id: 'P' }], order_mediums: [{ id: 'WP', name: 'WhatsApp' }], payment_methods: [{ id: 'PM', name: 'Tarjeta', surcharge_percentage: 10 }] };
+  const alerts = [];
+  const db = {
+    from(table) {
+      let data = [...(tables[table] || [])], patch, operation = 'read', columns;
+      const q = {
+        select(v) { columns = v; return q; }, limit() { return q; },
+        in(k, values) { data = data.filter(r => values.includes(r[k])); return q; },
+        or() { return q; }, eq(k, v) { data = data.filter(r => r[k] === v); return q; },
+        is() { return q; }, neq() { return q; },
+        update(v) { patch = v; operation = 'update'; return q; },
+        delete() { return q; }, insert() { return q; },
+        then(resolve) {
+          if (operation === 'update') {
+            if (table === 'orders' && patch && patch.status === 'Entregado' && statusAttempts === 0) {
+              statusAttempts++;
+              return Promise.resolve({ error: { message: 'canceling statement due to statement timeout' } }).then(resolve);
+            }
+            if (table === 'orders' && patch && patch.status === 'Entregado') statusAttempts++;
+            for (const item of data) Object.assign(item, structuredClone(patch));
+            return Promise.resolve({ error: null }).then(resolve);
+          }
+          const projected = data.map(r => columns ? Object.fromEntries(columns.split(',').map(k => k.trim()).filter(k => k in r).map(k => [k, structuredClone(r[k])])) : structuredClone(r));
+          return Promise.resolve({ data: projected, error: null }).then(resolve);
+        }
+      };
+      return q;
+    }
+  };
+  const route = load('src/app/api/admin/import-sheet/route.ts', {
+    '@/lib/importAlerts': { isImportWarning: m => /⚠|❌|advertencia/i.test(m), reportImportAlerts: async (d, a, c, w) => { alerts.push(w); return { tickets: [], failed: 0 }; } },
+    '@/lib/systemAdminAccess': { authenticateSystemAdministrator: async () => ({ user: { id: 'ADMIN' } }) },
+    'next/server': { NextResponse: { json: (body, opts) => ({ body, status: opts?.status || 200 }) } },
+    '@supabase/supabase-js': { createClient: () => db },
+    '@/lib/orderCategory': load('src/lib/orderCategory.ts'),
+    '@/lib/googleSheets': { normalizePaymentMethodForSheet: v => v, createLogisticsCancellationReasonLookup: () => async () => null },
+    '@/lib/orderSync': orderSync, '@/lib/importOrderLookup': lookup, '@/lib/importChanges': changes,
+    '@/lib/deliveryAttemptSync': { centralDeliveryOutcome: () => null },
+    '@/lib/wholesaleOrders': wholesale, '@/lib/importStatus': { isJazminCentralCancellation: () => false }
+  });
+  const res = await route.POST({ json: async () => ({ sheetName: 'Central', rows: [row], syncPaymentMethods: true, skipCAMB: true, defaultChannel: 'mayorista' }) });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(statusAttempts, 2);
+  assert.equal(order.status, 'Entregado');
+  assert.equal(res.body.warnings.length, 0);
+  assert.equal(alerts.length, 0);
 });

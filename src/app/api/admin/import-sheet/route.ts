@@ -853,10 +853,19 @@ export async function POST(request: Request) {
               addLog(`🔄 Sincronizando Whaticket/Medio para pedido ${orderCode}...`);
             }
             
-            const { error: errUpdate } = await supabaseAdmin
+            let { error: errUpdate } = await supabaseAdmin
               .from('orders')
               .update(fieldsToUpdate)
               .eq('id', dbOrder.id);
+
+            if (errUpdate && /statement timeout|57014/i.test(errUpdate.message || '')) {
+              await new Promise(resolve => setTimeout(resolve, 600));
+              const retryRes = await supabaseAdmin
+                .from('orders')
+                .update(fieldsToUpdate)
+                .eq('id', dbOrder.id);
+              errUpdate = retryRes.error;
+            }
               
             if (errUpdate) {
               addLog(`❌ Error al actualizar estado del pedido ${orderCode}: ${errUpdate.message}`);
