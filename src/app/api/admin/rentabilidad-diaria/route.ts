@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireFinanceAdmin } from '@/lib/financeAdminAccess';
-import { costDatabase, readCosts } from '@/lib/costs/server';
-import { date, today } from '@/lib/costs/model';
-import { dailyTotals, deliveryDates, isEncomiendaCode, isReferenceOrderCode, isCancelledOrderStatus, orderMargin, Delivered, MarginOrder, InstallationCost } from '@/lib/costs/dailyMargin';
+import { costDatabase, readCosts, readHistoricalCostInputs } from '@/lib/costs/server';
+import { Purchase, Result, Setting, date, today } from '@/lib/costs/model';
+import { buildDailyHistoricalCatalogs, dailyTotals, deliveryDates, isEncomiendaCode, isReferenceOrderCode, isCancelledOrderStatus, orderMargin, Delivered, MarginOrder, InstallationCost } from '@/lib/costs/dailyMargin';
 export const runtime='edge';
 export const dynamic='force-dynamic';
 export async function GET(request:Request){
@@ -34,7 +34,36 @@ export async function GET(request:Request){
     const productIds=[...new Set(orders.flatMap(o=>o.order_items.map(i=>i.product_id).filter((id):id is string=>!!id)))];
     for(let i=0;i<productIds.length;i+=150){const r=await db.from('products').select('id,name,cost_price').eq('is_service',true).ilike('name','%Instalaci%').in('id',productIds.slice(i,i+150));if(r.error)throw new Error(r.error.message);installationCosts.push(...r.data.filter(p=>Number(p.cost_price)>0).map(p=>({id:p.id,name:p.name,unitCost:Number(p.cost_price)})));}
     for(const o of orders){if(isCancelledOrderStatus(o.status))exclusions.push({id:o.id,code:o.legacy_code||o.id.slice(0,8),reason:'Pedido cancelado o anulado; excluido aunque conserve un registro de entrega.',scope:'Período seleccionado',affectsResult:false});else if(isEncomiendaCode(o.legacy_code))exclusions.push({id:o.id,code:o.legacy_code!,reason:'Código ENC: encomienda; excluida del cálculo por indicación del usuario.',scope:'Período seleccionado',affectsResult:false});else if(isReferenceOrderCode(o.legacy_code))exclusions.push({id:o.id,code:o.legacy_code!,reason:'Código ORIG: pedido antiguo de referencia; no registra una ganancia nueva.',scope:'Período seleccionado',affectsResult:false});else if((dates.get(o.id)?.size||0)>1)exclusions.push({id:o.id,code:o.legacy_code||o.id.slice(0,8),reason:`Varias fechas reales de entrega: ${[...dates.get(o.id)!].join(', ')}. Revisar antes de asignar un día.`,scope:'Período seleccionado'});}
-    const rows=orders.filter(o=>!isEncomiendaCode(o.legacy_code)&&!isReferenceOrderCode(o.legacy_code)&&!isCancelledOrderStatus(o.status)&&dates.get(o.id)?.size===1).map(o=>orderMargin(o,[...dates.get(o.id)!][0],state.current,mode,installationCosts)).sort((a,b)=>b.day.localeCompare(a.day)||a.code.localeCompare(b.code));
-    return NextResponse.json({from,to,mode,updatedAt:state.updatedAt,orders:rows,days:dailyTotals(rows),missingDate:exclusions.filter(e=>e.scope.startsWith('Toda')).length,exclusions,conflicts:conflicts.map(o=>({code:o.legacy_code||o.id,dates:[...dates.get(o.id)!]})),notice:'Ganancia del pedido = ventas de productos después de descuentos + flete cobrado + recargos registrados − materiales / compra y servicios de instalación registrados. Los gastos de fabricación se muestran solo como referencia y no se descuentan. Los recargos se muestran por separado y se suman íntegramente; los costos de financiación todavía no se descuentan. El flete cobrado se suma íntegramente; el costo del reparto no se descuenta en esta vista.'});
+    const validOrders=orders.filter(o=>!isEncomiendaCode(o.legacy_code)&&!isReferenceOrderCode(o.legacy_code)&&!isCancelledOrderStatus(o.status)&&dates.get(o.id)?.size===1);
+    let rows:ReturnType<typeof orderMargin>[];
+    let detailCatalog=state.current as Result[];
+    if(mode==='historical'&&validOrders.length){
+      const dayProductCodes=new Map<string,Set<string>>();
+      const allProductCodes=new Set<string>();
+      const prelim=validOrders.map(o=>{
+        const day=[...dates.get(o.id)!][0];
+        const m=orderMargin(o,day,state.current,'historical',installationCosts);
+        for(const l of m.lines)if(l.productCode){allProductCodes.add(l.productCode);const set=dayProductCodes.get(day)||new Set<string>();set.add(l.productCode);dayProductCodes.set(day,set);}
+        return {o,day};
+      });
+      const maxDay=prelim.reduce((max,{day})=>day>max?day:max,'');
+      const hist=await readHistoricalCostInputs(db,allProductCodes,maxDay);
+      if(hist){
+        const evidence=[...hist.purchases,...((state.supplierQuotes||[]) as Purchase[])];
+        const byDay=buildDailyHistoricalCatalogs(hist.definition,evidence,(state.settings||[]) as Setting[],state.current,state.outletLinks||[],dayProductCodes);
+        rows=prelim.map(({o,day})=>orderMargin(o,day,byDay.get(day)||state.current,'historical',installationCosts,day)).sort((a,b)=>b.day.localeCompare(a.day)||a.code.localeCompare(b.code));
+        if(byDay.size===1)detailCatalog=[...byDay.values()][0];
+      }else{
+        rows=prelim.map(({o,day})=>orderMargin(o,day,state.current,'historical',installationCosts)).sort((a,b)=>b.day.localeCompare(a.day)||a.code.localeCompare(b.code));
+      }
+    }else{
+      rows=validOrders.map(o=>orderMargin(o,[...dates.get(o.id)!][0],state.current,mode,installationCosts)).sort((a,b)=>b.day.localeCompare(a.day)||a.code.localeCompare(b.code));
+    }
+    const usedCodes=new Set(rows.flatMap(o=>o.lines.map(l=>l.productCode).filter(Boolean)));
+    const costDetails=detailCatalog.filter(p=>usedCodes.has(p.code)).map(p=>({...p,lines:(p.lines||[]).map(line=>{
+      const evidence=(state.latestPurchases as Purchase[]|undefined)?.find(e=>e.code===line.code&&e.date===line.date&&e.cost===line.cost&&e.source===line.source);
+      return {...line,kind:evidence?.kind||null,receipt:evidence?.receipt||null,observed:evidence?.observed||null};
+    })}));
+    return NextResponse.json({from,to,mode,costDetails,updatedAt:state.updatedAt,orders:rows,days:dailyTotals(rows),missingDate:exclusions.filter(e=>e.scope.startsWith('Toda')).length,exclusions,conflicts:conflicts.map(o=>({code:o.legacy_code||o.id,dates:[...dates.get(o.id)!]})),notice:'Ganancia del pedido = ventas de productos después de descuentos + flete cobrado + recargos registrados − materiales / compra y servicios de instalación registrados. Los gastos de fabricación se muestran solo como referencia y no se descuentan. Los recargos se muestran por separado y se suman íntegramente; los costos de financiación todavía no se descuentan. El flete cobrado se suma íntegramente; el costo del reparto no se descuenta en esta vista.'});
   }catch(e){return NextResponse.json({error:e instanceof Error?e.message:'No se pudo calcular el resultado diario.'},{status:500});}
 }

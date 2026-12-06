@@ -5,6 +5,7 @@ import { Definition, Purchase, Result, Setting, comparePriceEvidence, latestSett
 import { CatalogRow, collectSources } from './sources';
 import { FactoryReport, operatingSetting } from './operations';
 import { GET as factoryReport } from '@/app/api/admin/gas-consumo-data/route';
+import { collectNeededArticleCodes } from './dailyMargin';
 import { databasePurchases } from './databasePurchases';
 import { supplierLists } from './supplierLists';
 
@@ -30,7 +31,28 @@ export async function readCosts(db=costDatabase()) {
   if(state.error)throw new Error(state.error.message);if(alerts.error||settings.error)throw new Error(alerts.error?.message||settings.error?.message);
   const links = await rows<{product_id:string|null;base_product_id:string|null}>(db,'outlet_units','product_id,base_product_id');
   const current=withOutletCostLinks<Result>(state.data.payload.current||[],links);
-  return {...state.data.payload,current,updatedAt:state.data.updated_at,lastError:state.data.last_error,syncing:!!state.data.lease_until&&Date.parse(state.data.lease_until)>Date.now(),alerts:alerts.data,settings:settings.data.map(s=>s.data)};
+  return {...state.data.payload,current,outletLinks:links,updatedAt:state.data.updated_at,lastError:state.data.last_error,syncing:!!state.data.lease_until&&Date.parse(state.data.lease_until)>Date.now(),alerts:alerts.data,settings:settings.data.map(s=>s.data)};
+}
+export async function readHistoricalCostInputs(db:SupabaseClient,productCodes:ReadonlySet<string>,maxDay:string):Promise<{definition:Definition;purchases:Purchase[]}|null> {
+  if(!productCodes.size)return null;
+  const verRes=await db.from('cost_source_versions').select('definition').order('recorded_at',{ascending:false}).limit(1).maybeSingle();
+  if(verRes.error)throw new Error(verRes.error.message);
+  const definition=verRes.data?.definition as Definition|undefined;
+  if(!definition)return null;
+  const needed=[...collectNeededArticleCodes(definition,productCodes)];
+  const batches:string[][]=[];
+  for(let i=0;i<needed.length;i+=100)batches.push(needed.slice(i,i+100));
+  const chunks=await Promise.all(batches.map(async batch=>{
+    const out:Purchase[]=[];
+    for(let offset=0;;offset+=1000){
+      const r=await db.from('cost_purchase_events').select('data').eq('active',true).lte('purchase_date',maxDay).in('code',batch).order('source_key').range(offset,offset+999);
+      if(r.error)throw new Error(r.error.message);
+      for(const row of r.data)out.push(row.data as Purchase);
+      if(r.data.length<1000)break;
+    }
+    return out;
+  }));
+  return {definition,purchases:chunks.flat()};
 }
 /** Existing heartbeat refreshes sources every six hours; failures preserve the last publication. */
 export async function refreshCostsIfDue() {
@@ -55,7 +77,11 @@ export async function syncCosts(db=costDatabase()) {
     const settings=settingRows.map(s=>s.data);
     const soldProductIds=new Set<string>();const since=new Date(Date.parse(asOf)-120*86400000).toISOString().slice(0,10);
     // Inactive commercial products can still need a cost for recently recorded orders.
-    const soldRes = await db.rpc('get_sold_product_ids_since', { p_since: since }); if (soldRes.error) throw new Error(soldRes.error.message); for (const row of (soldRes.data || []) as Array<{ product_id?: string | null }>) { if (row.product_id) soldProductIds.add(row.product_id); }
+    const soldRes = await db.rpc('get_sold_product_ids_since', { p_since: since });
+    if (soldRes.error) throw new Error(soldRes.error.message);
+    for (const row of (soldRes.data || []) as Array<{ product_id?: string | null }>) {
+      if (row.product_id) soldProductIds.add(row.product_id);
+    }
     const {definition,purchases,diagnostics}=await collectSources(catalog.filter(p=>!p.is_outlet_unit),asOf,settings,soldProductIds);
     purchases.push(...await databasePurchases(db,definition,catalog,purchases,asOf,diagnostics));
     const oldQuotes=(oldState.data?.payload?.supplierQuotes||[]) as Purchase[];
@@ -103,3 +129,4 @@ export async function syncCosts(db=costDatabase()) {
     return {success:true,products:current.length,purchases:purchases.length,alerts:alerts.length,complete:current.filter(r=>r.coverage==='Completo').length};
   }catch(error){await db.rpc('cost_release_sync',{token,failure:error instanceof Error?error.message:'Falló la actualización'});throw error;}
 }
+

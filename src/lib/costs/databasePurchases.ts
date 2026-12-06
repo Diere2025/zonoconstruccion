@@ -43,6 +43,8 @@ export async function databasePurchases(db:SupabaseClient,def:Definition,catalog
     if(response.data.length<1000)break;
   }
   if(unsupported)diagnostics.push(`${unsupported} compras del sistema pendientes de equivalencia o conversión de moneda; no se incluyeron.`);
+  const polymerSources=new Set(['Centuma','Mundileno','Victech']);
+  const withinDays=(a:string,b:string,days:number)=>Math.abs(Date.parse(a+'T00:00:00Z')-Date.parse(b+'T00:00:00Z'))<=days*86400000;
   for(let offset=0;;offset+=1000){
     const response=await db.from('purchase_reception_items').select('id,product_id,product_name,quantity_received,unit_cost,purchase_receptions(id,reception_date,delivery_slip_number,currency,suppliers(name))').order('id').range(offset,offset+999);
     if(response.error)throw new Error('No se pudieron consultar las recepciones de compras.');
@@ -53,7 +55,9 @@ export async function databasePurchases(db:SupabaseClient,def:Definition,catalog
       const remaining=Number(item.quantity_received)-(billed.get(item.id)||0);
       const when=date(receipt.reception_date);if(!when||when>asOf||remaining<=.00001||!(item.unit_cost>0))continue;
       const article=resolvePurchaseArticle(def.articles,name);if(!article)continue;const vendor=receipt.suppliers?.name||'Proveedor del sistema';
-      const duplicate=[...existing,...result.filter(p=>!p.key.startsWith('CONCILIADO|')&&!p.key.startsWith('RECEPCION-PREVIA|'))].some(p=>p.code===article.code&&normalize(p.vendor)===normalize(vendor)&&((normalize(p.receipt)===normalize(receipt.delivery_slip_number)&&!!receipt.delivery_slip_number)||(p.date===when&&Math.abs(p.cost-Number(item.unit_cost))<.01&&Math.abs(p.quantity-Number(item.quantity_received))<.001)));
+      // Unbilled receptions synced from OC sheets carry estimated/VAT-inclusive prices; do not override reconciled polymer sheets.
+      const polymerSheetMatch=existing.some(p=>polymerSources.has(p.source)&&p.code===article.code&&normalize(p.vendor)===normalize(vendor)&&withinDays(p.date,when,3));
+      const duplicate=polymerSheetMatch||[...existing,...result.filter(p=>!p.key.startsWith('CONCILIADO|')&&!p.key.startsWith('RECEPCION-PREVIA|'))].some(p=>p.code===article.code&&normalize(p.vendor)===normalize(vendor)&&((normalize(p.receipt)===normalize(receipt.delivery_slip_number)&&!!receipt.delivery_slip_number)||(p.date===when&&Math.abs(p.cost-Number(item.unit_cost))<.01&&Math.abs(p.quantity-Number(item.quantity_received))<.001)));
       if(duplicate)continue;
       result.push({key:'RECEPCION|'+item.id,source:'Recepciones del sistema',row:0,receipt:receipt.delivery_slip_number||receipt.id,name,code:article.code,date:when,vendor,quantity:remaining,unit:article.unit,cost:Number(item.unit_cost)});
     }

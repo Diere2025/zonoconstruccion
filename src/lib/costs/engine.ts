@@ -1,19 +1,30 @@
 import { Article, CostLine, Definition, Product, Purchase, Result, Setting, purchaseIdentity, comparePriceEvidence, latestSetting, normalize } from './model';
 
-export function calculate(def: Definition, purchases: Purchase[], product: Product, asOf: string, settings: Setting[], period = asOf.slice(0,7)): Result {
+export function indexPurchasesByCode(def: Definition, purchases: Purchase[]): Map<string, Purchase[]> {
+  const byCode = new Map<string, Purchase[]>();
+  for (const p of purchases) { const list = byCode.get(p.code) || []; list.push(p); byCode.set(p.code, list); }
+  const priceGroups = new Map<string, Article[]>();
+  for (const a of def.articles) { const identity = [purchaseIdentity(a.sku || a.name), a.unit, a.factor].join('|'); const group = priceGroups.get(identity) || []; group.push(a); priceGroups.set(identity, group); }
+  for (const group of priceGroups.values()) if (group.length > 1) { const codes = new Set(group.map(a => a.code)); const evidence = purchases.filter(p => codes.has(p.code)); for (const a of group) byCode.set(a.code, evidence); }
+  for (const list of byCode.values()) list.sort(comparePriceEvidence);
+  return byCode;
+}
+
+export function calculate(def: Definition, purchases: Purchase[], product: Product, asOf: string, settings: Setting[], period = asOf.slice(0,7), preindexed?: ReadonlyMap<string, Purchase[]>): Result {
   const s = latestSetting(settings,product.code,asOf); const global = latestSetting(settings,'GLOBAL',asOf);
   const origin = s?.origin || product.origin; const warnings = new Set<string>();
   const articles = new Map(def.articles.map(a=>[a.code,a])); const recipes = new Map(def.recipes.map(r=>[r.code,r]));
-  const available = purchases.filter(p=>p.date <= asOf && (!p.validUntil || asOf < p.validUntil));
-  const byCode = new Map<string,Purchase[]>(); for (const p of available) { const list=byCode.get(p.code)||[]; list.push(p); byCode.set(p.code,list); }
-  // Explicitly equivalent catalog names share price evidence without duplicating purchase events.
-  const priceGroups=new Map<string,Article[]>();
-  for(const a of def.articles){const identity=[purchaseIdentity(a.sku||a.name),a.unit,a.factor].join('|');const group=priceGroups.get(identity)||[];group.push(a);priceGroups.set(identity,group);}
-  for(const group of priceGroups.values())if(group.length>1){const codes=new Set(group.map(a=>a.code));const evidence=available.filter(p=>codes.has(p.code));for(const a of group)byCode.set(a.code,evidence);}
-  for (const list of byCode.values()) list.sort(comparePriceEvidence);
+  const isAvailable = (p: Purchase) => p.date <= asOf && (!p.validUntil || asOf < p.validUntil);
+  let byCode: ReadonlyMap<string, Purchase[]>;
+  if (preindexed) {
+    byCode = preindexed;
+  } else {
+    const available = purchases.filter(isAvailable);
+    byCode = indexPurchasesByCode(def, available);
+  }
   const lines: CostLine[] = [];
   function price(a: Article | undefined, code: string, name: string): CostLine {
-    const p = byCode.get(code)?.[0];
+    const p = preindexed ? byCode.get(code)?.find(isAvailable) : byCode.get(code)?.[0];
     if (p) { const age=Math.floor((Date.parse(asOf)-Date.parse(p.date))/86400000); if (age > (global?.staleDays ?? 90)) warnings.add(`${name}: ${p.kind==='Lista'?'lista':'compra'} de hace ${age} días`); return {name,code,quantity:1,unit:a?.unit||p.unit,cost:p.cost,subtotal:p.cost,date:p.date,vendor:p.vendor,source:p.source}; }
     if (a?.fallback != null && a.fallback > 0) { warnings.add(`${name}: precio de referencia sin fecha`); return {name,code,quantity:1,unit:a.unit,cost:a.fallback,subtotal:a.fallback,date:null,vendor:null,source:'Referencia sin fecha'}; }
     warnings.add(`${name}: falta precio de compra`); return {name,code,quantity:1,unit:a?.unit||'unidad',cost:null,subtotal:null,date:null,vendor:null,source:'Sin precio'};
@@ -71,7 +82,7 @@ export function calculate(def: Definition, purchases: Purchase[], product: Produ
   if(asOf<def.captured && recipe) warnings.add('Receta actual aplicada a fecha anterior: estimación');
   const total=material==null?null:material+operations;
   const margin=total!=null && product.price>0?(product.price-total)/product.price*100:null;
-  const monthPurchases=(byCode.get(buyArticle?.code||product.code)||[]).filter(p=>p.kind!=='Lista'&&p.date.startsWith(period));
+  const monthPurchases=(byCode.get(buyArticle?.code||product.code)||[]).filter(p=>(!preindexed||isAvailable(p))&&p.kind!=='Lista'&&p.date.startsWith(period));
   const quantity=monthPurchases.reduce((sum,p)=>sum+p.quantity,0);
   return {code:product.code,id:product.id,equivalentIds:product.equivalentIds,name:product.name,family:product.family,capacity:product.capacity,origin,date:asOf,material,purchase,manufacture,total,operations,operationDetail,operationBasis:s?.basis||'Pendiente',coverage:origin==='No usar'?'No usar':origin==='Por confirmar'?'Origen pendiente':material==null||selectedMissing?'Falta precio':missingOps?'Parcial':'Completo',warnings:[...warnings],lines:selectedLines,price:product.price,margin,suggested:total==null||missingOps?null:total/(1-(s?.margin??30)/100),weightedPurchase:quantity>0?monthPurchases.reduce((sum,p)=>sum+p.cost*p.quantity,0)/quantity:null,purchasedQuantity:quantity,recipeEstimated:asOf<def.captured&&!!recipe};
 }
