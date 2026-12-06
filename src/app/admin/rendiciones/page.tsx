@@ -2016,18 +2016,25 @@ function RendicionesContent() {
 
                 {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{error}</p>}
                 {existingMovements && existingMovements.length > 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-2.5 text-xs text-amber-900 flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div>
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/50 p-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
                       <p className="font-bold">Ya existen {existingMovements.length} movimientos generados para esta rendición.</p>
-                      <p className="text-[11px] text-amber-800 mt-0.5">
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300/90 mt-0.5">
                         Elegí reemplazar los movimientos actuales o generar un duplicado.
                       </p>
                       <div className="my-2 space-y-1">
-                        {existingMovements.map(m => <div key={m.id} className="rounded border border-amber-200 bg-white p-2"><strong>{m.type === "ingreso" ? "Ingreso" : "Egreso"} · {formatPrice(m.amount)}</strong> · {m.concept}<div>{m.created_at ? new Date(m.created_at).toLocaleString("es-AR") : ""} · {financialAccounts.find(a => a.id === m.financial_account_id)?.name || "Cuenta"}</div></div>)}
+                        {existingMovements.map(m => (
+                          <div key={m.id} className="rounded border border-amber-200 dark:border-amber-500/30 bg-white p-2 text-slate-800">
+                            <strong>{m.type === "ingreso" ? "Ingreso" : "Egreso"} · {formatPrice(m.amount)}</strong> · {m.concept}
+                            <div className="text-slate-500">{m.created_at ? new Date(m.created_at).toLocaleString("es-AR") : ""} · {financialAccounts.find(a => a.id === m.financial_account_id)?.name || "Cuenta"}</div>
+                          </div>
+                        ))}
                       </div>
-                      <label className="mr-3"><input type="radio" name="generationMode" checked={generationMode === "replace"} onChange={() => setGenerationMode("replace")} /> Reemplazar movimientos actuales</label>
-                      <label><input type="radio" name="generationMode" checked={generationMode === "duplicate"} onChange={() => setGenerationMode("duplicate")} /> Generar duplicado</label>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium"><input type="radio" name="generationMode" checked={generationMode === "replace"} onChange={() => setGenerationMode("replace")} /> Reemplazar movimientos actuales</label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium"><input type="radio" name="generationMode" checked={generationMode === "duplicate"} onChange={() => setGenerationMode("duplicate")} /> Generar duplicado</label>
+                      </div>
                     </div>
                   </div>
                 )}
