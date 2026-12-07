@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
+    "prebuild": "node scripts/check-meta-read.cjs",
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint"
