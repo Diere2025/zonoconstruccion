@@ -6,7 +6,7 @@ export function isExcludedDeliveryStatus(status: string): boolean {
 export function isNoCollectionTerm(value?: string | null): boolean {
   const term = (value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/[._-]+/g, " ").replace(/\s+/g, " ").replace(/ \)/g, ")").trim();
-  return /^(?:(?:cuenta corriente|cta cte)(?:\s*\(?(?:a\s+)?\d+\s+dias\)?)?|sin cobro(?: en (?:la entrega|destino))?(?:\s*\((?:cuenta corriente|cta cte)\))?)$/.test(term);
+  return /^(?:(?:cuenta corriente|cta cte)(?:\s*\(?(?:a\s+)?\d+\s+dias\)?)?|sin cobro(?: en (?:la entrega|destino))?(?:\s*\((?:cuenta corriente|cta cte)\))?|descuento(?: por)? (?:sueldo|nomina)|retiro de empleado)$/.test(term);
 }
 
 export function settlementNoCollectionTotal(
@@ -91,4 +91,54 @@ export function settlementElectronicTicketTotals<T extends SettlementTicketRefer
     }
     return totals;
   }, { included: 0, excluded: 0, excludedCount: 0 });
+}
+
+const formatIsoDay = (iso?: string | null): string => {
+  const match = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : String(iso || "");
+};
+
+export function confirmedDeliveryOverwriteError(
+  orderCode: string,
+  existingDelivery: { status?: string | null; real_delivery_date?: string | null; route_sheet_id?: string | null } | null | undefined,
+  targetDate: string,
+  targetRouteSheetId: string,
+  priorConfirmedSettlement: { code?: string | null; settlement_date?: string | null } | null | undefined,
+): string | null {
+  if (!existingDelivery || !priorConfirmedSettlement) return null;
+  const status = String(existingDelivery.status || "").trim().toLowerCase();
+  const realDate = String(existingDelivery.real_delivery_date || "").slice(0, 10);
+  if (status !== "entregado" || !realDate || realDate === targetDate) return null;
+  if (existingDelivery.route_sheet_id && existingDelivery.route_sheet_id === targetRouteSheetId) return null;
+  const code = priorConfirmedSettlement.code || "otra rendición";
+  return `El pedido ${orderCode} ya figura entregado el ${formatIsoDay(realDate)} en la rendición confirmada ${code}. Revisá si el código está repetido en Entregados antes de continuar.`;
+}
+
+export function duplicateConfirmedPaymentError(
+  tickets: Array<{ amount?: number | string | null; order_code?: string | null; reference?: string | null; mp_payment_id?: string | null }>,
+  confirmedUsages: Array<{ mp_payment_id: string; settlement_code?: string | null; settlement_date?: string | null }>,
+): string | null {
+  if (!confirmedUsages.length) return null;
+  const byPaymentId = new Map(confirmedUsages.map(u => [u.mp_payment_id, u]));
+  for (const ticket of tickets) {
+    if (!(Number(ticket.amount) > 0) || !ticket.mp_payment_id) continue;
+    const conflict = byPaymentId.get(ticket.mp_payment_id);
+    if (!conflict) continue;
+    const label = ticket.order_code || ticket.reference || ticket.mp_payment_id;
+    const datePart = conflict.settlement_date ? ` (${formatIsoDay(conflict.settlement_date)})` : "";
+    return `El cobro digital de ${label} ya fue rendido en la rendición confirmada ${conflict.settlement_code || "anterior"}${datePart}. Quitá o reemplazá ese ticket antes de confirmar.`;
+  }
+  return null;
+}
+
+export function cancelledOrderSettlementError(
+  orders: Array<{ legacy_code?: string | null; status?: string | null }>,
+): string | null {
+  const cancelled = orders.filter(o => {
+    const s = String(o.status || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    return s.includes("cancelad") || s.includes("anulad");
+  });
+  if (!cancelled.length) return null;
+  const codes = [...new Set(cancelled.map(o => o.legacy_code || "sin código"))].join(", ");
+  return `El pedido ${codes} figura Cancelado/Anulado en el ERP pero tiene entrega o cobro registrado en esta rendición. Reactivá el pedido o corregí la rendición antes de confirmar.`;
 }

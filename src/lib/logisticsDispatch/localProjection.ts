@@ -9,7 +9,7 @@ import { dispatchDatabase, dispatchRows, prepareDispatchSync, readDispatches, di
 
 type DB = ReturnType<typeof dispatchDatabase>;
 
-const ORDER_COLUMNS = 'id,legacy_code,customer_name,total_amount,status,payment_status';
+const ORDER_COLUMNS = 'id,legacy_code,customer_name,total_amount,status,payment_status,employee_withdrawal';
 let cached: { key: string; at: number; value: Promise<any> } | undefined;
 
 export const isLocalDispatchRequest = (request: Request) =>
@@ -51,6 +51,38 @@ async function fetchOrdersForAttemptCodes(db: DB, rawCodes: string[]) {
   return [...byId.values()];
 }
 
+async function fetchOrderDiagnostics(db: DB, orders: any[]) {
+  const realOrders = orders.filter((o) => o?.id && !String(o.id).startsWith('central:'));
+  if (!realOrders.length) return [];
+  const ids = [...new Set(realOrders.map((o) => o.id))];
+  const deliveryChunks: Promise<any[]>[] = [];
+  for (let offset = 0; offset < ids.length; offset += 150) {
+    const chunk = ids.slice(offset, offset + 150);
+    deliveryChunks.push(
+      dispatchRows(
+        db
+          .from('deliveries')
+          .select('order_id,status,delivery_date,real_delivery_date')
+          .in('order_id', chunk)
+          .order('id')
+      )
+    );
+  }
+  const deliveryBatches = await Promise.all(deliveryChunks);
+  const byOrder = new Map<string, any[]>();
+  for (const batch of deliveryBatches) {
+    for (const d of batch) {
+      byOrder.set(d.order_id, [...(byOrder.get(d.order_id) || []), d]);
+    }
+  }
+  return realOrders.map((o) => ({
+    id: o.id,
+    orderStatus: o.status || null,
+    employeeWithdrawal: Boolean(o.employee_withdrawal),
+    deliveries: byOrder.get(o.id) || [],
+  }));
+}
+
 async function load(db: DB, from: string, to: string, refresh = false) {
   const key = from + '|' + to;
   if (!refresh && cached?.key === key && Date.now() - cached.at < 60000) return cached.value;
@@ -63,6 +95,7 @@ async function load(db: DB, from: string, to: string, refresh = false) {
       fetchOrdersForAttemptCodes(db, attemptCodes),
       dispatchRows(db.from('carriers').select('id,name,is_active').order('id')),
     ]);
+    const orderDiagnostics = await fetchOrderDiagnostics(db, orders);
 
     const index = new Map<string, any[]>();
     for (const o of orders) {
@@ -93,10 +126,31 @@ async function load(db: DB, from: string, to: string, refresh = false) {
       }
     }
 
+    const unclosedWithdrawalIds = orderDiagnostics
+      .filter((d: any) => {
+        if (!d.employeeWithdrawal) return false;
+        const st = String(d.orderStatus || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        if (st.includes('cancelad') || st.includes('anulad')) return false;
+        return !(d.deliveries || []).some((del: any) => String(del.status || '').toLowerCase() === 'entregado' && del.real_delivery_date);
+      })
+      .map((d: any) => d.id);
+
     const additionalMargins: any[] = [];
-    if (supplementalOrders.length) {
-      const state = await db.from('cost_system_state').select('payload').eq('id', true).single();
+    if (supplementalOrders.length || unclosedWithdrawalIds.length) {
+      const [state, withdrawalOrders] = await Promise.all([
+        db.from('cost_system_state').select('payload').eq('id', true).single(),
+        unclosedWithdrawalIds.length
+          ? dispatchRows(
+              db
+                .from('orders')
+                .select('id,legacy_code,total_amount,totals,status,order_items(product_id,product_name,quantity,unit_price,subtotal,historical_unit_cost)')
+                .in('id', unclosedWithdrawalIds)
+                .order('id')
+            )
+          : Promise.resolve([]),
+      ]);
       if (state.error) throw state.error;
+      const currentCatalog = state.data.payload.current || [];
       for (const o of supplementalOrders) {
         const dates = [
           ...new Set(
@@ -107,8 +161,24 @@ async function load(db: DB, from: string, to: string, refresh = false) {
         ];
         if (dates.length === 1) {
           additionalMargins.push({
-            ...orderMargin(o, dates[0], state.data.payload.current || [], 'historical'),
+            ...orderMargin(o, dates[0], currentCatalog, 'historical'),
             source: 'Central · pedido interno',
+          });
+        }
+      }
+      for (const o of withdrawalOrders) {
+        const codes = new Set(splitOrderCodes(o.legacy_code));
+        const dates = [
+          ...new Set(
+            prepared.payload.attempts
+              .filter((a: any) => codes.has(String(a.orderCode || '').trim().toUpperCase()) && a.executed && /entregado/i.test(String(a.status || '')))
+              .map((a: any) => a.date)
+          ),
+        ];
+        if (dates.length === 1) {
+          additionalMargins.push({
+            ...orderMargin(o, dates[0], currentCatalog, 'historical'),
+            source: 'Retiro de empleado · entregado en planilla',
           });
         }
       }
@@ -258,6 +328,7 @@ async function load(db: DB, from: string, to: string, refresh = false) {
       current,
       details,
       additionalMargins,
+      orderDiagnostics,
       dispatches: dispatches.map((d: any) => {
         const local = details.get(d.code);
         const original = current.dispatches.find((c: any) => c.code === d.code);
@@ -296,6 +367,7 @@ export async function localDispatchRead(
     return {
       dispatches: local.dispatches,
       additionalMargins: local.additionalMargins,
+      orderDiagnostics: local.orderDiagnostics,
       issues: local.prepared.payload.issues,
       localProjection: process.env.NODE_ENV === 'development',
       sourceProjection: true,

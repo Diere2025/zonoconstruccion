@@ -13,7 +13,7 @@ import { treasuryDateTime, treasuryToday } from "@/lib/treasuryTransactionTime";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { fetchSpreadsheetValueRanges, fetchSpreadsheetValues } from "@/lib/googleSheets";
-import { isExcludedDeliveryStatus, isExcludedSettlementTicket, isNoCollectionTerm, settlementNoCollectionTotal, settlementOrdersTotal, settlementDeliveryStatus, isSettlementDeliveryCorrection, settlementPreviewDeliveryStatus } from "@/lib/settlementOrders";
+import { isExcludedDeliveryStatus, isExcludedSettlementTicket, isNoCollectionTerm, settlementNoCollectionTotal, settlementOrdersTotal, settlementDeliveryStatus, isSettlementDeliveryCorrection, settlementPreviewDeliveryStatus, confirmedDeliveryOverwriteError, duplicateConfirmedPaymentError, cancelledOrderSettlementError } from "@/lib/settlementOrders";
 import { reconcileImportedTickets } from "@/lib/treasuryTicketReconciliation";
 import { resolveTreasuryMovementClassification } from "@/lib/treasurySettlements";
 
@@ -427,10 +427,23 @@ export async function GET(request: Request) {
           });
 
           if (mpPayments.length > 0 && settlement.status === "draft") {
+            const candidateMpIds = mpPayments.map(mp => mp.id).filter(Boolean);
+            const usedInConfirmed = new Set<string>();
+            if (candidateMpIds.length > 0) {
+              const { data: priorTickets } = await supabaseAdmin
+                .from("treasury_settlement_electronic_tickets")
+                .select("mp_payment_id, settlement_id, treasury_settlements!inner(status)")
+                .in("mp_payment_id", candidateMpIds)
+                .neq("settlement_id", settlementId)
+                .eq("treasury_settlements.status", "confirmed");
+              for (const row of priorTickets || []) {
+                if (row.mp_payment_id) usedInConfirmed.add(String(row.mp_payment_id));
+              }
+            }
             const noCollectionOrders = routeOrders.filter(order => order.noCollection);
             const previouslyPaidOrderIds = new Set(routeOrders.filter(order => order.isPreviouslyPaid).map(order => order.orderId).filter(Boolean));
             const previouslyPaidCodes = routeOrders.filter(order => order.isPreviouslyPaid).map(order => String(order.orderCode).trim().toUpperCase()).filter(Boolean);
-            const eligiblePayments = mpPayments.filter(mp =>
+            const eligiblePayments = mpPayments.filter(mp => !usedInConfirmed.has(String(mp.id)) &&
               !((mp.order_id && previouslyPaidOrderIds.has(mp.order_id)) ||
                 (mp.order_code && previouslyPaidCodes.some(code => String(mp.order_code).trim().toUpperCase().includes(code)))) &&
               !isExcludedSettlementTicket({ amount: 0, orderId: mp.order_id, orderCode: mp.order_code, mpPaymentId: mp.id },
@@ -893,10 +906,34 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
       if (orderId) {
         const { data: existingByOrder } = await supabaseAdmin
           .from("deliveries")
-          .select("id")
+          .select("id, status, real_delivery_date, route_sheet_id")
           .eq("order_id", orderId)
           .maybeSingle();
-        if (existingByOrder) deliveryId = existingByOrder.id;
+        if (existingByOrder) {
+          if (
+            existingByOrder.status === "entregado" &&
+            existingByOrder.real_delivery_date &&
+            existingByOrder.real_delivery_date !== item.deliveryDate &&
+            existingByOrder.route_sheet_id &&
+            existingByOrder.route_sheet_id !== routeSheet.id
+          ) {
+            const { data: priorConfirmed } = await supabaseAdmin
+              .from("treasury_settlements")
+              .select("code, settlement_date")
+              .eq("route_sheet_id", existingByOrder.route_sheet_id)
+              .eq("status", "confirmed")
+              .maybeSingle();
+            const overwriteError = confirmedDeliveryOverwriteError(
+              order.orderCode,
+              existingByOrder,
+              item.deliveryDate,
+              routeSheet.id,
+              priorConfirmed,
+            );
+            if (overwriteError) throw new Error(overwriteError);
+          }
+          deliveryId = existingByOrder.id;
+        }
       }
 
       if (!deliveryId && !orderId && order.stopOrder) {
@@ -1413,6 +1450,64 @@ export async function POST(request: Request) {
       .eq("is_active", true)
       .single();
     if (carrierError || !carrier) return NextResponse.json({ error: "El transportista seleccionado no está disponible." }, { status: 400 });
+
+    if (body.action === "confirm") {
+      const mpIdsToConfirm = [...new Set(
+        electronicTickets
+          .filter(t => asNumber(t.amount) > 0 && t.mp_payment_id)
+          .map(t => String(t.mp_payment_id).slice(0, 100))
+      )];
+      if (mpIdsToConfirm.length > 0) {
+        const { data: priorTickets, error: priorTicketsError } = await supabaseAdmin
+          .from("treasury_settlement_electronic_tickets")
+          .select("mp_payment_id, settlement_id, treasury_settlements!inner(code, settlement_date, status)")
+          .in("mp_payment_id", mpIdsToConfirm)
+          .neq("settlement_id", body.settlementId)
+          .eq("treasury_settlements.status", "confirmed");
+        if (priorTicketsError) throw priorTicketsError;
+        const confirmedUsages = (priorTickets || []).map((row: any) => {
+          const s = Array.isArray(row.treasury_settlements) ? row.treasury_settlements[0] : row.treasury_settlements;
+          return { mp_payment_id: String(row.mp_payment_id), settlement_code: s?.code || null, settlement_date: s?.settlement_date || null };
+        });
+        const dupMsg = duplicateConfirmedPaymentError(electronicTickets, confirmedUsages);
+        if (dupMsg) return NextResponse.json({ error: dupMsg }, { status: 409 });
+      }
+
+      const orderIdsToCheck = new Set<string>(
+        electronicTickets
+          .filter(t => asNumber(t.amount) > 0 && t.order_id)
+          .map(t => String(t.order_id))
+      );
+      const { data: currentSett } = await supabaseAdmin
+        .from("treasury_settlements")
+        .select("route_sheet_id")
+        .eq("id", body.settlementId)
+        .maybeSingle();
+      if (currentSett?.route_sheet_id) {
+        const { data: routeDels } = await supabaseAdmin
+          .from("deliveries")
+          .select("id, order_id, status")
+          .eq("route_sheet_id", currentSett.route_sheet_id);
+        const overrideMap = new Map<string, string>();
+        for (const ds of (body.deliveryStatuses || []) as Array<{ deliveryId?: string; status?: string }>) {
+          if (ds?.deliveryId && ds?.status) overrideMap.set(ds.deliveryId, ds.status);
+        }
+        for (const d of routeDels || []) {
+          if (!d.order_id) continue;
+          const effStatus = overrideMap.get(d.id) || d.status || "";
+          if (!isExcludedDeliveryStatus(effStatus)) orderIdsToCheck.add(String(d.order_id));
+        }
+      }
+      if (orderIdsToCheck.size > 0) {
+        const { data: checkedOrders, error: checkedOrdersError } = await supabaseAdmin
+          .from("orders")
+          .select("legacy_code, status")
+          .in("id", [...orderIdsToCheck]);
+        if (checkedOrdersError) throw checkedOrdersError;
+        const cancelledMsg = cancelledOrderSettlementError(checkedOrders || []);
+        if (cancelledMsg) return NextResponse.json({ error: cancelledMsg }, { status: 409 });
+      }
+    }
 
     const reassignments = settlementPaymentReassignments(electronicTickets);
     const hasCollectionTerms = body.action !== "create" && Boolean(body.noCollection && body.previousNoCollection);

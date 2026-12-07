@@ -12,3 +12,18 @@ rows[0].realCosts.deliveredCount=1;rows[1].realCosts.deliveredCount=1;const effi
 const withChanges=m.dispatchProfitability([route('A',100,[['JS1','1',100],['CAMB1511','change',0,'exchange'],['CAMB1508','repeat',0,'exchange']]),route('B',10,[['CAMB1508','repeat',0,'exchange']])],[margin('1',1000,200)]);assert.equal(withChanges[0].profit.revenue,1015);assert.equal(withChanges[0].profit.after,100);assert.equal(withChanges[0].profit.orders.length,1);assert.equal(withChanges[0].profit.excludedChanges.length,2);assert.equal(withChanges[0].profit.missingMargin,0);const ordinaryMissing=m.dispatchProfitability([route('A',100,[['JS1','1',100],['CAMB1511','change',0,'exchange']])],[]);assert.equal(ordinaryMissing[0].profit.after,null);console.log('PASS CAMB never blocks normal invoice/profit totals; unresolved ordinary orders still remain pending.');
 
 const withENC=m.dispatchProfitability([route('A',100,[['JS1','1',100],['ENC602','enc',null,'delivered']])],[margin('1',1000,200)]);assert.equal(withENC[0].profit.orders.length,1);assert.equal(withENC[0].profit.after,100);console.log('PASS ENC never counts as delivery revenue or blocks route profitability.');
+
+const diagCases=m.dispatchProfitability(
+  [route('A',100,[['JS27171','o1',33],['LK01896','o2',33],['RMRH00155','o3',34]])],
+  [],
+  [],
+  [
+    {id:'o1',orderStatus:'Cancelado',deliveries:[{status:'fallido',real_delivery_date:'2026-10-10'}]},
+    {id:'o2',orderStatus:'Entregado',deliveries:[{status:'entregado',real_delivery_date:'2026-12-01'}]},
+    {id:'o3',orderStatus:'Pendiente',employeeWithdrawal:true,deliveries:[{status:'pendiente_ruteo',real_delivery_date:null}]},
+  ]
+);
+assert.match(diagCases[0].profit.orders[0].reason,/Cancelado en el ERP.*fallida/i);
+assert.match(diagCases[0].profit.orders[1].reason,/01\/12\/2026/);
+assert.match(diagCases[0].profit.orders[2].reason,/Retiro de empleado.*pendiente de ruteo/i);
+console.log('PASS specific ERP diagnostics replace generic Sin resultado message.');

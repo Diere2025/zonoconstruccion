@@ -43,7 +43,14 @@ function SummaryCells({ items }: { items: Row[] }) {
             <ul className="mt-2 min-w-64 space-y-2">
               {pending.map((o: Row, i: number) => (
                 <li key={i}>
-                  <strong>{o.codes.join(' / ')}</strong>: {o.reason}
+                  {o.id && !String(o.id).startsWith('central:') ? (
+                    <a className="font-semibold text-blue-700 hover:underline" href={'/admin/finanzas?tab=flow&order=' + o.id}>
+                      {o.codes.join(' / ')}
+                    </a>
+                  ) : (
+                    <strong>{o.codes.join(' / ')}</strong>
+                  )}
+                  : {o.reason}
                 </li>
               ))}
               {!pending.length && <li>Pago de flete o resultados de entrega pendientes de conciliación.</li>}
