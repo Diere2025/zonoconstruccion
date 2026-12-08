@@ -7,7 +7,7 @@ function fixture(){
  const tables={orders:[order],products:[{id:'P',name:'Tanque',sku:'T'}],order_items:[{id:'I',order_id:'O',product_name:'Tanque',quantity:1,unit_price:'100.00',product_id:'P'}],order_mediums:[{id:'WP',name:'WhatsApp'}],payment_methods:[{id:'PM',name:'Tarjeta',surcharge_percentage:10}]};
  const writes=[],alerts=[];let fail=false,denied=false;
  const db={from(table){let data=[...(tables[table]||[])],patch,operation='read',columns;const q={select(value){columns=value;return q;},limit(){return q;},in(k,values){data=data.filter(r=>values.includes(r[k]));return q;},or(){return q;},eq(k,v){data=data.filter(r=>r[k]===v);return q;},is(){return q;},neq(){return q;},update(value){patch=value;operation='update';return q;},delete(){throw new Error('Unexpected item deletion');},insert(){throw new Error('Unexpected insert');},then(resolve){if(operation==='update'){if(fail)return Promise.resolve({error:{message:'write failed'}}).then(resolve);for(const item of data){writes.push({table,patch:structuredClone(patch)});Object.assign(item,structuredClone(patch));}return Promise.resolve({error:null}).then(resolve);}const projected=data.map(r=>columns?Object.fromEntries(columns.split(',').map(k=>k.trim()).filter(k=>k in r).map(k=>[k,structuredClone(r[k])])):structuredClone(r));return Promise.resolve({data:projected,error:null}).then(resolve);}};return q;}};
- const route=load('src/app/api/admin/import-sheet/route.ts',{'@/lib/importAlerts':{isImportWarning:m=>/⚠|❌|advertencia/i.test(m),reportImportAlerts:async(db,actor,context,warnings)=>{alerts.push({actor,context,warnings});return {tickets:[{id:"T",number:"1",reused:false}],failed:0}}},'@/lib/systemAdminAccess':{authenticateSystemAdministrator:async()=>denied?{user:null,status:403,error:'denied'}:{user:{id:'ADMIN'}}},'next/server':{NextResponse:{json:(body,opts)=>({body,status:opts?.status||200})}},'@supabase/supabase-js':{createClient:()=>db},'@/lib/orderCategory':load('src/lib/orderCategory.ts'),'@/lib/googleSheets':{normalizePaymentMethodForSheet:v=>v,createLogisticsCancellationReasonLookup:()=>async()=>null},'@/lib/orderSync':orderSync,'@/lib/importOrderLookup':lookup,'@/lib/importChanges':changes,'@/lib/deliveryAttemptSync':{centralDeliveryOutcome:()=>null},'@/lib/wholesaleOrders':wholesale,'@/lib/importStatus':{isJazminCentralCancellation:()=>false}});
+ const route=load('src/app/api/admin/import-sheet/route.ts',{'@/lib/importAlerts':{isImportWarning:m=>/⚠|❌|advertencia/i.test(m),reportImportAlerts:async(db,actor,context,warnings)=>{alerts.push({actor,context,warnings});return {tickets:[{id:"T",number:"1",reused:false}],failed:0}}},'@/lib/systemAdminAccess':{authenticateOrderSyncOperator:async()=>denied?{user:null,status:403,error:'denied'}:{user:{id:'ADMIN'}}},'next/server':{NextResponse:{json:(body,opts)=>({body,status:opts?.status||200})}},'@supabase/supabase-js':{createClient:()=>db},'@/lib/orderCategory':load('src/lib/orderCategory.ts'),'@/lib/googleSheets':{normalizePaymentMethodForSheet:v=>v,createLogisticsCancellationReasonLookup:()=>async()=>null},'@/lib/orderSync':orderSync,'@/lib/importOrderLookup':lookup,'@/lib/importChanges':changes,'@/lib/deliveryAttemptSync':{centralDeliveryOutcome:()=>null},'@/lib/wholesaleOrders':wholesale,'@/lib/importStatus':{isJazminCentralCancellation:()=>false}});
  const run=()=>route.POST({json:async()=>({sheetName:'Central',rows:[row],syncPaymentMethods:true,skipCAMB:true,defaultChannel:'mayorista'})});
  return {order,row,writes,alerts,run,denyAccess(){denied=true;},failWrites(){fail=true;}};
 }
@@ -77,7 +77,7 @@ test('al actualizar artículos conserva payments_breakdown dentro de totals para
   };
   const route = load('src/app/api/admin/import-sheet/route.ts', {
     '@/lib/importAlerts': { isImportWarning: m => /⚠|❌|advertencia/i.test(m), reportImportAlerts: async () => ({ tickets: [], failed: 0 }) },
-    '@/lib/systemAdminAccess': { authenticateSystemAdministrator: async () => ({ user: { id: 'ADMIN' } }) },
+    '@/lib/systemAdminAccess': { authenticateOrderSyncOperator: async () => ({ user: { id: 'ADMIN' } }) },
     'next/server': { NextResponse: { json: (body, opts) => ({ body, status: opts?.status || 200 }) } },
     '@supabase/supabase-js': { createClient: () => db },
     '@/lib/orderCategory': load('src/lib/orderCategory.ts'),
@@ -141,7 +141,7 @@ test('reintenta una vez el cambio de estado ante statement timeout transitorio s
   };
   const route = load('src/app/api/admin/import-sheet/route.ts', {
     '@/lib/importAlerts': { isImportWarning: m => /⚠|❌|advertencia/i.test(m), reportImportAlerts: async (d, a, c, w) => { alerts.push(w); return { tickets: [], failed: 0 }; } },
-    '@/lib/systemAdminAccess': { authenticateSystemAdministrator: async () => ({ user: { id: 'ADMIN' } }) },
+    '@/lib/systemAdminAccess': { authenticateOrderSyncOperator: async () => ({ user: { id: 'ADMIN' } }) },
     'next/server': { NextResponse: { json: (body, opts) => ({ body, status: opts?.status || 200 }) } },
     '@supabase/supabase-js': { createClient: () => db },
     '@/lib/orderCategory': load('src/lib/orderCategory.ts'),

@@ -122,3 +122,15 @@ test('permission and auth directory failures are reported instead of an empty us
   assert.equal(result.status, 503);
   assert.match(result.body.error, /cuentas de acceso/);
 });
+
+test('order sync operator allows admin and compras roles while rejecting logistics-only or inactive users', async () => {
+  const matias = fixture({ seller: { role: 'logistica', roles: ['logistica', 'compras'], is_active: true } });
+  assert.ok((await access.authenticateOrderSyncOperator(matias.request(), matias.client)).user);
+  assert.equal((await matias.check()).status, 403);
+
+  const logiOnly = fixture({ seller: { role: 'logistica', roles: ['logistica'], is_active: true } });
+  assert.equal((await access.authenticateOrderSyncOperator(logiOnly.request(), logiOnly.client)).status, 403);
+
+  const inactiveCompras = fixture({ seller: { role: 'compras', roles: ['compras'], is_active: false } });
+  assert.equal((await access.authenticateOrderSyncOperator(inactiveCompras.request(), inactiveCompras.client)).status, 403);
+});

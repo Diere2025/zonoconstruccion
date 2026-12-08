@@ -857,6 +857,9 @@ export default function ImportarPedidosPage() {
                     });
                     if (importRes && importRes.ok) break;
                     const errorBody = await importRes.clone().text().catch(() => "");
+                    if (importRes && (importRes.status === 401 || importRes.status === 403)) {
+                      throw new Error(sanitizeErrorMessage(errorBody || `Acceso denegado (HTTP ${importRes.status})`));
+                    }
                     if (/statement timeout|57014/i.test(errorBody)) break;
                     if (retry < 4) {
                       const delay = retry * 2000;
@@ -865,7 +868,10 @@ export default function ImportarPedidosPage() {
                       );
                       await new Promise((r) => setTimeout(r, delay));
                     }
-                  } catch (_) {
+                  } catch (fetchErr: any) {
+                    if (/Acceso denegado|sesión venció|permisos/i.test(fetchErr?.message || "")) {
+                      throw fetchErr;
+                    }
                     if (retry < 4) {
                       const delay = retry * 2000;
                       addLog(

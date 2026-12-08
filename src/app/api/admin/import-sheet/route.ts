@@ -1,5 +1,5 @@
 import {isImportWarning,reportImportAlerts,type ImportAlertContext} from '@/lib/importAlerts';
-import {authenticateSystemAdministrator} from '@/lib/systemAdminAccess';
+import {authenticateOrderSyncOperator} from '@/lib/systemAdminAccess';
 import { detectVolumeOrderCategory } from '@/lib/orderCategory';
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
@@ -128,7 +128,7 @@ export async function POST(request: Request) {
       const { authenticateScheduledSheetImport } = await import("@/lib/scheduledSheetImportAccess");
       if (!await authenticateScheduledSheetImport(request, supabaseAdmin)) return NextResponse.json({ error: "Sincronización automática no autorizada." }, { status: 401 });
     } else {
-      const auth=await authenticateSystemAdministrator(request,supabaseAdmin);if(!auth.user)return NextResponse.json({error:auth.error},{status:auth.status});alertActor=auth.user.id;
+      const auth=await authenticateOrderSyncOperator(request,supabaseAdmin);if(!auth.user)return NextResponse.json({error:auth.error},{status:auth.status});alertActor=auth.user.id;
     }
     const body = await request.json();
     if(!Array.isArray(body.rows)||body.rows.some((r:unknown)=>!Array.isArray(r)))return NextResponse.json({error:'El lote debe contener filas de pedidos.'},{status:400});
