@@ -448,6 +448,40 @@ export default function ComprasAdminPage() {
   const [loadingRecDetail, setLoadingRecDetail] = useState(false);
   const [showNewReceptionModal, setShowNewReceptionModal] = useState(false);
 
+  // Edit Reception States
+  const [editingReception, setEditingReception] = useState<any | null>(null);
+  const [showEditReceptionModal, setShowEditReceptionModal] = useState(false);
+  const [loadingEditReception, setLoadingEditReception] = useState(false);
+  const [savingEditReception, setSavingEditReception] = useState(false);
+  const [editRecSlip, setEditRecSlip] = useState("");
+  const [editRecDate, setEditRecDate] = useState(treasuryToday());
+  const [editRecCurrency, setEditRecCurrency] = useState<'ARS' | 'USD'>('ARS');
+  const [editRecNotes, setEditRecNotes] = useState("");
+  const [editRecReason, setEditRecReason] = useState("");
+  const [editRecUpdateStock, setEditRecUpdateStock] = useState(false);
+  const [editRecAlignPO, setEditRecAlignPO] = useState(false);
+  const [editRecItems, setEditRecItems] = useState<any[]>([]);
+  const [editRecError, setEditRecError] = useState("");
+
+  const poReceptionsMap = React.useMemo(() => {
+    const map = new Map<string, any[]>();
+    const add = (poId: string | null | undefined, rec: any) => {
+      if (!poId) return;
+      const list = map.get(poId) || [];
+      if (!list.some((r) => r.id === rec.id)) {
+        list.push(rec);
+        map.set(poId, list);
+      }
+    };
+    for (const rec of receptions) {
+      add(rec.purchase_order_id, rec);
+      for (const link of rec.purchase_reception_orders || []) {
+        add(link.purchase_order_id, rec);
+      }
+    }
+    return map;
+  }, [receptions]);
+
   const receiptApi = useRef(createAuthenticatedRequester(supabase));
   const poSupplierName = suppliers.find(s => s.id === poSupplierId)?.name || '';
   const poPlasticSupplier = plasticPriceSupplier(poSupplierName);
@@ -996,7 +1030,7 @@ export default function ComprasAdminPage() {
       // Fetch Purchase Receptions
       const { data: recs } = await supabase
         .from("purchase_receptions")
-        .select("*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(purchase_order_items(purchase_orders(oc_code))), purchase_reception_orders(purchase_orders(oc_code))")
+        .select("*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(purchase_order_items(purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))")
         .order("reception_date", { ascending: false });
       if (recs) setReceptions(recs);
 
@@ -1807,14 +1841,25 @@ export default function ComprasAdminPage() {
   };
 
   const handleRevertPOStatus = async (poId: string, ocCode: string) => {
-    if (!confirm(`¿Revertir la Orden de Compra ${ocCode} al estado "Pendiente"?\n\nSe restablecerán las cantidades recibidas a 0 y la orden volverá a figurar como pendiente de recepción.`)) {
-      return;
-    }
-
     try {
-      const { data: receipts, error: receiptError } = await supabase.from('purchase_receptions').select('id').eq('purchase_order_id', poId).limit(1);
+      const [{ data: directReceipts, error: receiptError }, { data: linkedReceipts, error: linkError }] = await Promise.all([
+        supabase.from('purchase_receptions').select('id').eq('purchase_order_id', poId).limit(1),
+        supabase.from('purchase_reception_orders').select('purchase_reception_id').eq('purchase_order_id', poId).limit(1),
+      ]);
       if (receiptError) throw receiptError;
-      if (receipts?.length) { alert('La OC tiene recepciones registradas. Revisá sus remitos y la deuda asociada antes de revertirla.'); return; }
+      if (linkError) throw linkError;
+      if (directReceipts?.length || linkedReceipts?.length) {
+        alert(
+          `La Orden de Compra ${ocCode} ya tiene recepciones registradas.\n\n` +
+          `No se debe revertir la OC directamente: ingresá a la pestaña "Recepciones" y editá el remito correspondiente para corregir cantidades o artículos. ` +
+          `El sistema recalculará automáticamente el estado de la OC (Parcial / Pendiente), el stock y la deuda.`
+        );
+        return;
+      }
+
+      if (!confirm(`¿Revertir la Orden de Compra ${ocCode} al estado "Pendiente"?\n\nSe restablecerán las cantidades recibidas a 0 y la orden volverá a figurar como pendiente de recepción.`)) {
+        return;
+      }
 
       // 1. Revert PO items of this PO to quantity_received = 0, status = 'Pendiente'
       const { error: itemsErr } = await supabase
@@ -1843,6 +1888,115 @@ export default function ComprasAdminPage() {
     } catch (err: any) {
       console.error("Error revirtiendo orden de compra:", err);
       alert("Error al revertir orden de compra: " + (err.message || String(err)));
+    }
+  };
+
+  const handleOpenEditReception = async (rec: any) => {
+    setEditingReception(rec);
+    setEditRecSlip(rec.delivery_slip_number || "");
+    const recDateStr = rec.reception_date
+      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date(rec.reception_date))
+      : treasuryToday();
+    setEditRecDate(recDateStr);
+    setEditRecCurrency(rec.currency === 'USD' ? 'USD' : 'ARS');
+    setEditRecNotes(rec.notes || "");
+    setEditRecReason("");
+    setEditRecUpdateStock(rec.impacts_stock !== false);
+    setEditRecAlignPO(false);
+    setEditRecError("");
+    setEditRecItems([]);
+    setShowEditReceptionModal(true);
+    setLoadingEditReception(true);
+    try {
+      const { data, error } = await supabase
+        .from('purchase_reception_items')
+        .select(`
+          *,
+          product:products(id, name, sku),
+          purchase_order_items(id, purchase_order_id, raw_product_name, quantity_ordered, quantity_received, shortfall_closed, purchase_orders(oc_code))
+        `)
+        .eq('purchase_reception_id', rec.id);
+      if (error) throw error;
+      const mapped = (data || []).map((ri: any) => {
+        const poi = ri.purchase_order_items;
+        const qtyThis = Number(ri.quantity_received || 0);
+        const qtyTotalReceived = poi ? Number(poi.quantity_received || 0) : qtyThis;
+        return {
+          id: ri.id,
+          poItemId: ri.purchase_order_item_id || null,
+          poId: poi?.purchase_order_id || null,
+          ocCode: poi?.purchase_orders?.oc_code || null,
+          productId: ri.product_id || null,
+          productName: ri.product?.name || ri.product_name || poi?.raw_product_name || 'Artículo sin catálogo',
+          sku: ri.product?.sku || '',
+          quantityOrdered: poi ? Number(poi.quantity_ordered || 0) : qtyThis,
+          quantityReceivedPrior: poi ? Math.max(0, Math.round((qtyTotalReceived - qtyThis) * 1000) / 1000) : 0,
+          quantityReceivedNew: qtyThis,
+          unitCost: Number(ri.unit_cost || 0),
+        };
+      });
+      setEditRecItems(mapped);
+    } catch (err: any) {
+      console.error("Error cargando recepción para editar:", err);
+      setEditRecError("No se pudieron cargar los artículos de la recepción: " + (err.message || String(err)));
+    } finally {
+      setLoadingEditReception(false);
+    }
+  };
+
+  const handleSaveEditReception = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingReception || savingEditReception) return;
+    if (editRecItems.some(i => !Number.isFinite(i.quantityReceivedNew) || i.quantityReceivedNew < 0 || !Number.isFinite(i.unitCost) || i.unitCost < 0)) {
+      setEditRecError("Revisá las cantidades y los costos.");
+      return;
+    }
+    const activeItems = editRecItems.filter(i => i.quantityReceivedNew > 0);
+    if (!activeItems.length) {
+      setEditRecError("Ingresá cantidad recibida mayor a 0 para al menos un artículo.");
+      return;
+    }
+    setSavingEditReception(true);
+    setEditRecError("");
+    try {
+      const resData: any = await receiptApi.current('/api/admin/supplier-accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'updateReceipt',
+          id: editingReception.id,
+          supplierId: editingReception.supplier_id,
+          slip: editRecSlip,
+          date: editRecDate,
+          currency: editRecCurrency,
+          stock: editRecUpdateStock,
+          close: editRecAlignPO,
+          notes: editRecNotes,
+          reason: editRecReason,
+          items: activeItems.map(i => ({
+            id: i.id || null,
+            poItemId: i.poItemId || null,
+            productId: i.productId || null,
+            productName: i.productName,
+            quantity: i.quantityReceivedNew,
+            unitCost: i.unitCost,
+          })),
+        }),
+      });
+      const sheetNotice = resData?.sheetSynced
+        ? " Reflejado automáticamente en planilla."
+        : resData?.sheetSyncWarning
+          ? ` (Aviso Planilla: ${resData.sheetSyncWarning})`
+          : "";
+      alert("Recepción actualizada correctamente. Se recalcularon las OCs vinculadas, la deuda y el stock." + sheetNotice);
+      setShowEditReceptionModal(false);
+      setEditingReception(null);
+      setSelectedReception(null);
+      setPoItemsMap({});
+      await loadAllData(true);
+    } catch (err: any) {
+      setEditRecError(err.message || String(err));
+    } finally {
+      setSavingEditReception(false);
     }
   };
 
@@ -4680,16 +4834,32 @@ export default function ComprasAdminPage() {
                                   <span className="text-[10px] font-black uppercase">Editar</span>
                                 </button>
                               )}
-                              {po.status === 'Cumplido' && (
+                              {po.status === 'Cumplido' && (poReceptionsMap.get(po.id)?.length ? (
+                                <button
+                                  onClick={() => {
+                                    const linked = poReceptionsMap.get(po.id) || [];
+                                    if (linked.length === 1) {
+                                      handleOpenEditReception(linked[0]);
+                                    } else {
+                                      setActiveSubTab('receptions');
+                                    }
+                                  }}
+                                  className="p-1.5 text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-all flex items-center gap-1 border border-indigo-200 shadow-sm cursor-pointer"
+                                  title="Corregir la recepción / remito asociado a esta OC"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span className="text-[10px] font-black uppercase">Editar Recepción</span>
+                                </button>
+                              ) : (
                                 <button
                                   onClick={() => handleRevertPOStatus(po.id, po.oc_code)}
                                   className="p-1.5 text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 rounded-lg transition-all flex items-center gap-1 border border-amber-200 shadow-sm cursor-pointer"
-                                  title="Revertir a Pendiente / Reabrir OC"
+                                  title="Revertir a Pendiente / Reabrir OC (solo OCs sin recepciones)"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
                                   <span className="text-[10px] font-black uppercase">Revertir</span>
                                 </button>
-                              )}
+                              ))}
                               <button
                                 onClick={() => {
                                   setSelectedPO(po);
@@ -5027,18 +5197,36 @@ export default function ComprasAdminPage() {
                         >
                           <Edit className="w-4 h-4" /> Modificar Orden
                         </Button>
-                        <Button
-                          type="button"
-                          onClick={() => {
-                            const poId = selectedPO.id;
-                            const ocCode = selectedPO.oc_code;
-                            setSelectedPO(null);
-                            handleRevertPOStatus(poId, ocCode);
-                          }}
-                          className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl font-black text-xs px-4 py-2.5 flex items-center gap-1.5 shadow-sm cursor-pointer"
-                        >
-                          <RotateCcw className="w-4 h-4" /> Revertir a Pendiente / Reabrir OC
-                        </Button>
+                        {poReceptionsMap.get(selectedPO.id)?.length ? (
+                          <Button
+                            type="button"
+                            onClick={() => {
+                              const linked = poReceptionsMap.get(selectedPO.id) || [];
+                              setSelectedPO(null);
+                              if (linked.length === 1) {
+                                handleOpenEditReception(linked[0]);
+                              } else {
+                                setActiveSubTab('receptions');
+                              }
+                            }}
+                            className="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 rounded-xl font-black text-xs px-4 py-2.5 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                          >
+                            <FileText className="w-4 h-4" /> Editar Recepción Asociada
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            onClick={() => {
+                              const poId = selectedPO.id;
+                              const ocCode = selectedPO.oc_code;
+                              setSelectedPO(null);
+                              handleRevertPOStatus(poId, ocCode);
+                            }}
+                            className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl font-black text-xs px-4 py-2.5 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                          >
+                            <RotateCcw className="w-4 h-4" /> Revertir a Pendiente / Reabrir OC
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -6119,17 +6307,28 @@ export default function ComprasAdminPage() {
                         <td className="p-4 text-slate-700">{receptionOrderCodes(rec)}</td>
                         <td className="p-4 font-normal text-slate-500 max-w-xs truncate">{rec.notes || '-'}</td>
                         <td className="p-4 text-center">
-                          <button type="button" onClick={() => setReconciliationTarget({supplierId:rec.supplier_id,receiptId:rec.id})} className="rounded-lg border px-2 py-1 text-xs text-brand-700">Completar comprobante y conciliar</button>
-                          <button
-                            onClick={() => {
-                              setSelectedReception(rec);
-                              fetchReceptionDetails(rec.id);
-                            }}
-                            className="p-1 text-slate-400 hover:text-brand-600 hover:bg-slate-100 rounded-lg transition-all"
-                            title="Ver Detalle"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditReception(rec)}
+                              className="p-1.5 text-amber-700 hover:text-amber-900 bg-amber-50/80 hover:bg-amber-100 rounded-lg transition-all inline-flex items-center gap-1 border border-amber-300 shadow-sm"
+                              title="Editar cantidades, costos o artículos recibidos"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                              <span className="text-[10px] font-black uppercase">Editar</span>
+                            </button>
+                            <button type="button" onClick={() => setReconciliationTarget({supplierId:rec.supplier_id,receiptId:rec.id})} className="rounded-lg border px-2 py-1 text-xs text-brand-700 hover:bg-slate-50">Completar comprobante y conciliar</button>
+                            <button
+                              onClick={() => {
+                                setSelectedReception(rec);
+                                fetchReceptionDetails(rec.id);
+                              }}
+                              className="p-1 text-slate-400 hover:text-brand-600 hover:bg-slate-100 rounded-lg transition-all"
+                              title="Ver Detalle"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -6165,7 +6364,16 @@ export default function ComprasAdminPage() {
                     </div>
 
                     <SupplierReceiptFiles key={selectedReception.id} id={selectedReception.id} />
-                    <button type="button" onClick={() => setReconciliationTarget({supplierId:selectedReception.supplier_id,receiptId:selectedReception.id})} className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white">Completar comprobante y conciliar</button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditReception(selectedReception)}
+                        className="rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 px-4 py-2 text-sm font-bold text-amber-900 inline-flex items-center gap-1.5"
+                      >
+                        <Edit className="w-4 h-4" /> Editar Recepción
+                      </button>
+                      <button type="button" onClick={() => setReconciliationTarget({supplierId:selectedReception.supplier_id,receiptId:selectedReception.id})} className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white">Completar comprobante y conciliar</button>
+                    </div>
                     <div className="border border-slate-200 rounded-2xl overflow-x-auto shadow-sm">
                       <table className="w-full text-left text-xs min-w-[500px]">
                         <thead>
@@ -6327,6 +6535,229 @@ export default function ComprasAdminPage() {
             </div>
           )}
 
+        </div>
+      )}
+
+      {/* Modal Edit Goods Reception */}
+      {showEditReceptionModal && editingReception && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm overflow-y-auto">
+          <form role="dialog" aria-modal="true" aria-labelledby="edit-receipt-form-title" data-shortcut-submit onSubmit={handleSaveEditReception} className="bg-white rounded-3xl w-full max-w-6xl max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95 duration-150">
+            <div className="flex shrink-0 justify-between items-center gap-3 border-b px-5 py-4 bg-amber-50/40">
+              <div>
+                <h3 id="edit-receipt-form-title" className="text-lg font-black text-slate-900">Editar Recepción / Remito</h3>
+                <p className="text-xs text-slate-500">
+                  Proveedor: <strong className="text-slate-800">{editingReception.supplier?.name || '—'}</strong> · OCs vinculadas: <strong className="text-slate-800">{receptionOrderCodes(editingReception)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingEditReception}
+                onClick={() => { setShowEditReceptionModal(false); setEditingReception(null); }}
+                className="p-2 hover:bg-slate-100 rounded-full text-slate-400 hover:text-slate-600 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950 flex items-start gap-2.5">
+                <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Corrección segura de recepción</p>
+                  <p className="text-indigo-800 mt-0.5">
+                    Al guardar, el sistema recalcula automáticamente las cantidades recibidas y el estado de las OCs vinculadas (por ejemplo, vuelve de <strong>Cumplido</strong> a <strong>Parcial</strong> o <strong>Pendiente</strong>), ajusta la deuda en cuenta corriente, actualiza el stock físico (si aplica) y sincroniza la planilla espejo.
+                  </p>
+                </div>
+              </div>
+
+              {editRecError && (
+                <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{editRecError}</span>
+                </div>
+              )}
+
+              {loadingEditReception ? (
+                <div className="p-12 text-center">
+                  <Loader2 className="w-8 h-8 animate-spin mx-auto text-slate-400" />
+                  <p className="text-xs text-slate-400 mt-2 font-bold">Cargando artículos de la recepción...</p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Nro de Remito</label>
+                      <input
+                        type="text"
+                        placeholder="Ej. R-0001-00001234"
+                        value={editRecSlip}
+                        onChange={e => setEditRecSlip(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border bg-slate-50 font-bold text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Fecha de Recepción</label>
+                      <ErpDateInput
+                        required
+                        aria-label="Fecha de recepción"
+                        value={editRecDate}
+                        onChange={e => setEditRecDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border bg-slate-50 font-bold text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Moneda</label>
+                      <select
+                        value={editRecCurrency}
+                        onChange={e => setEditRecCurrency(e.target.value === 'USD' ? 'USD' : 'ARS')}
+                        className="w-full px-3 py-2 rounded-xl border bg-slate-50 font-bold text-xs"
+                      >
+                        <option value="ARS">ARS ($)</option>
+                        <option value="USD">USD (US$)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Motivo de la corrección</label>
+                      <input
+                        type="text"
+                        placeholder="Ej. Llegaron menos unidades de termotanques"
+                        value={editRecReason}
+                        onChange={e => setEditRecReason(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border bg-amber-50/50 border-amber-200 font-bold text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Observaciones del Remito</label>
+                    <input
+                      type="text"
+                      placeholder="Observaciones..."
+                      value={editRecNotes}
+                      onChange={e => setEditRecNotes(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border bg-slate-50 font-bold text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200/80 rounded-2xl gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          id="editRecUpdateStockCheck"
+                          checked={editRecUpdateStock}
+                          onChange={(e) => setEditRecUpdateStock(e.target.checked)}
+                          className="w-4 h-4 mt-0.5 rounded text-brand-600 focus:ring-brand-500 border-slate-300 cursor-pointer"
+                        />
+                        <label htmlFor="editRecUpdateStockCheck" className="text-xs font-bold text-slate-800 cursor-pointer select-none">
+                          Sumar al stock físico
+                          <span className="block text-[11px] text-slate-500 font-normal mt-0.5">
+                            {editRecUpdateStock ? "Se ajusta el movimiento de stock con las cantidades corregidas." : "Sin impacto en stock físico."}
+                          </span>
+                        </label>
+                      </div>
+                      <span className={`text-[10px] font-black px-2.5 py-1 rounded-full border shrink-0 ${editRecUpdateStock ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                        {editRecUpdateStock ? 'Afecta Stock' : 'Sin Stock'}
+                      </span>
+                    </div>
+
+                    {editRecItems.some(i => i.poItemId) && (
+                      <div className="flex items-center justify-between p-3 bg-amber-50/60 border border-amber-200/80 rounded-2xl gap-3">
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            id="editRecAlignPOCheck"
+                            checked={editRecAlignPO}
+                            onChange={(e) => setEditRecAlignPO(e.target.checked)}
+                            className="w-4 h-4 mt-0.5 rounded text-amber-600 focus:ring-amber-500 border-amber-300 cursor-pointer"
+                          />
+                          <label htmlFor="editRecAlignPOCheck" className="text-xs font-bold text-amber-950 cursor-pointer select-none">
+                            Cerrar saldos pendientes de las OCs
+                            <span className="block text-[11px] text-amber-800 font-normal mt-0.5">
+                              Dejalo desmarcado para que lo faltante quede pendiente de entrega.
+                            </span>
+                          </label>
+                        </div>
+                        <span className={`text-[10px] font-black px-2.5 py-1 rounded-full border shrink-0 ${editRecAlignPO ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-500 border-slate-200'}`}>
+                          {editRecAlignPO ? 'Cierra OC' : 'Deja Pendiente'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border-t pt-4 space-y-3">
+                    <div className="flex flex-wrap justify-between items-center gap-2">
+                      <div>
+                        <h4 className="text-xs font-black text-slate-800">Artículos Recibidos</h4>
+                        <p className="text-[11px] text-slate-500">Modificá las cantidades efectivamente recibidas, quitá artículos que no llegaron o agregá uno distinto.</p>
+                      </div>
+                      <select
+                        aria-label="Agregar artículo distinto"
+                        value=""
+                        onChange={(e) => {
+                          const prod = products.find(p => p.id === e.target.value);
+                          if (!prod) return;
+                          setEditRecItems(prev => [...prev, {
+                            id: null,
+                            poItemId: null,
+                            poId: null,
+                            ocCode: null,
+                            productId: prod.id,
+                            productName: prod.name,
+                            sku: prod.sku || '',
+                            quantityOrdered: 0,
+                            quantityReceivedPrior: 0,
+                            quantityReceivedNew: 1,
+                            unitCost: Number(prod.cost_price || 0),
+                          }]);
+                        }}
+                        className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 max-w-xs"
+                      >
+                        <option value="">+ Agregar artículo distinto (sin OC)...</option>
+                        {products.map(p => (
+                          <option key={p.id} value={p.id}>{p.name} {p.sku ? `(${p.sku})` : ''}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <SupplierReceiptItems
+                      items={editRecItems}
+                      onChange={setEditRecItems}
+                      formatPrice={formatPrice}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t bg-slate-50 px-5 py-3.5">
+              <div className="text-xs font-bold text-slate-600">
+                Total recepción corregida:{' '}
+                <span className="text-base font-black text-slate-900">
+                  {editRecCurrency} {formatPrice(editRecItems.reduce((sum, i) => sum + (Number(i.quantityReceivedNew) || 0) * (Number(i.unitCost) || 0), 0))}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={savingEditReception}
+                  onClick={() => { setShowEditReceptionModal(false); setEditingReception(null); }}
+                  className="rounded-xl text-xs font-bold"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={savingEditReception || loadingEditReception || !editRecItems.some(i => i.quantityReceivedNew > 0)}
+                  className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black px-5 gap-1.5"
+                >
+                  {savingEditReception ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  {savingEditReception ? 'Guardando corrección...' : 'Guardar corrección de recepción'}
+                </Button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 

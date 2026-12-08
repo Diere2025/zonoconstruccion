@@ -1428,7 +1428,7 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   const headersMatch=presentHeaders.every((value,index)=>value===markerHeaders[index]);
   if(!headersMatch&&(recepRows||[]).some(row=>row?.[8]||row?.[9]))throw new Error('Las columnas I:J de recepciones tienen otro contenido. Revisá el espejo antes de sincronizar.');
   const existingExactLineKeys = new Map<string,number>();
-  const existingItemIds=new Set<string>();
+  const existingItemRows = new Map<string, number>();
   for (let i = 1; i < (recepRows || []).length; i++) {
     const r = recepRows[i];
     const slip = String(r?.[0] || '').trim();
@@ -1437,9 +1437,11 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
     const qty = parseNumber(r?.[4]);
     const ocCode = String(r?.[5] || '').trim();
     if (r.some(value=>value!==null&&value!==undefined&&String(value).trim()!=='')) lastRecepRow = i + 1;
+    if (String(r?.[8] || '') === cleanId && r?.[9]) {
+      existingItemRows.set(String(r[9]), i + 1);
+    }
     if (rawDate && prod) {
       const key=`${norm(slip)}||${rawDate}||${ocCode}||${norm(prod)}||${qty}`;
-      if(String(r?.[8]||'')===cleanId&&r?.[9])existingItemIds.add(String(r[9]));
       if(!r?.[9])existingExactLineKeys.set(key,(existingExactLineKeys.get(key)||0)+1);
     }
   }
@@ -1454,6 +1456,7 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   const rawSlip = String(rec.delivery_slip_number || '').trim();
   const slipNumber = rawSlip || `REC-${String(rec.id).slice(0, 8).toUpperCase()}`;
   const fallbackOcCode = rec.purchase_orders?.oc_code || linkedOcCodes[0] || '';
+  const currentItemIds = new Set<string>();
 
   for (const ri of rec.purchase_reception_items || []) {
     const qty = Number(ri.quantity_received || 0);
@@ -1463,10 +1466,32 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
     if (aquafortOrderCodes.has(rawOcCode)) continue;
     const mappedOcCode = rawOcCode ? EQUIVALENT_ERP_TO_SHEET_OCS[rawOcCode] || rawOcCode : '';
     const sheetProdName = getSheetProductName(ri.product, ri.product_name);
+    const itemIdStr = String(ri.id);
+    currentItemIds.add(itemIdStr);
+
+    const existingRowNum = existingItemRows.get(itemIdStr);
+    if (existingRowNum) {
+      sheetUpdates.push({
+        range: `'DocumentosDeRecepción'!A${existingRowNum}:F${existingRowNum}`,
+        values: [[
+          sheetText(slipNumber),
+          recDateDDMMYYYY,
+          sheetText(supName),
+          sheetText(sheetProdName),
+          qty,
+          sheetText(mappedOcCode),
+        ]],
+      });
+      sheetUpdates.push({
+        range: `'DocumentosDeRecepción'!G${existingRowNum}:G${existingRowNum}`,
+        values: [[rawSlip ? sheetText(rawSlip) : '']],
+      });
+      pushedReceptionItemsCount++;
+      continue;
+    }
 
     const dedupKey = `${norm(slipNumber)}||${recDateDDMMYYYY}||${mappedOcCode}||${norm(sheetProdName)}||${qty}`;
     const emptySlipDedupKey = `||${recDateDDMMYYYY}||${mappedOcCode}||${norm(sheetProdName)}||${qty}`;
-    if(existingItemIds.has(String(ri.id)))continue;
     const legacyKey=(existingExactLineKeys.get(dedupKey)||0)>0?dedupKey:!rawSlip&&(existingExactLineKeys.get(emptySlipDedupKey)||0)>0?emptySlipDedupKey:null;
     if(legacyKey){existingExactLineKeys.set(legacyKey,(existingExactLineKeys.get(legacyKey)||0)-1);continue;}
 
@@ -1485,9 +1510,19 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
       ],
     });
     if(rawSlip)sheetUpdates.push({range:`'DocumentosDeRecepción'!G${rRec}:G${rRec}`,values:[[sheetText(rawSlip)]]});
-    sheetUpdates.push({range:`'DocumentosDeRecepción'!I${rRec}:J${rRec}`,values:[[sheetText(cleanId),sheetText(ri.id)]]});
-    existingItemIds.add(String(ri.id));
+    sheetUpdates.push({range:`'DocumentosDeRecepción'!I${rRec}:J${rRec}`,values:[[sheetText(cleanId),sheetText(itemIdStr)]]});
+    existingItemRows.set(itemIdStr, rRec);
     pushedReceptionItemsCount++;
+  }
+
+  // Clear mirror rows for items that were removed when editing the reception
+  for (const [oldItemId, rowNum] of existingItemRows.entries()) {
+    if (!currentItemIds.has(oldItemId)) {
+      sheetUpdates.push({
+        range: `'DocumentosDeRecepción'!A${rowNum}:J${rowNum}`,
+        values: [['', '', '', '', '', '', '', '', '', '']],
+      });
+    }
   }
 
   if (sheetUpdates.length > 0) {

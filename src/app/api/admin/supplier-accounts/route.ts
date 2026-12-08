@@ -109,7 +109,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const context = await access(request, body?.action === 'receipt');
+    const context = await access(request, body?.action === 'receipt' || body?.action === 'updateReceipt');
     if (context.response) return context.response;
     const { db, user } = context;
     if(body?.action==='exportSheets'){
@@ -198,6 +198,46 @@ export async function POST(request: Request) {
       }
 
       return NextResponse.json({ id: data, sheetSynced, sheetSyncWarning });
+    } else if (body.action === 'updateReceipt') {
+      if (!isUuid(body.id) || !isAccountDate(body.date) || !['ARS','USD'].includes(body.currency)
+        || typeof body.stock !== 'boolean' || typeof body.close !== 'boolean' || !Array.isArray(body.items) || body.items.length === 0)
+        return failure(new Error('Datos de recepción incompletos.'), 400);
+      for (const item of body.items) {
+        if (!item || (item.id && !isUuid(item.id)) || (item.poItemId && !isUuid(item.poItemId)) || (item.productId && !isUuid(item.productId))
+          || !Number.isFinite(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.unitCost) || item.unitCost < 0)
+          return failure(new Error('Cantidad, costo o artículo inválidos.'), 400);
+      }
+      const { data, error } = await db.rpc('update_supplier_receipt', {
+        p_id: body.id,
+        p_slip: String(body.slip || ''),
+        p_date: body.date,
+        p_currency: body.currency,
+        p_stock: body.stock,
+        p_close: body.close,
+        p_notes: String(body.notes || ''),
+        p_items: body.items,
+        p_user: user.id,
+        p_reason: String(body.reason || '')
+      });
+      if (error) throw error;
+
+      let sheetSynced = false;
+      let sheetSyncWarning: string | null = null;
+      try {
+        const result = await processSupplierSheetJob(db, String(body.id), true);
+        sheetSynced = result.synced;
+        if (!result.synced) sheetSyncWarning = result.error || 'La recepción se actualizó. Su copia en planilla quedó en la cola de sincronización.';
+        const affectedOrderIds = Array.isArray((data as any)?.affectedOrderIds) ? (data as any).affectedOrderIds : [];
+        if (affectedOrderIds.length > 0) {
+          const { syncErpPurchaseOrdersToSheet } = await import('@/lib/erp/purchaseSheetSync');
+          await syncErpPurchaseOrdersToSheet(affectedOrderIds);
+        }
+      } catch (syncErr: any) {
+        console.error('[supplier-accounts][updateReceipt] Error al reflejar edición en Google Sheets:', syncErr);
+        sheetSyncWarning = syncErr?.message || 'La recepción se actualizó en el ERP pero no pudo reflejarse automáticamente en la planilla.';
+      }
+
+      return NextResponse.json({ ...(typeof data === 'object' && data ? data : { id: body.id }), sheetSynced, sheetSyncWarning });
     } else return failure(new Error('Operación inválida.'), 400);
     return NextResponse.json({ ok: true });
   } catch (error) { return failure(error,(error as {status?:number})?.status===400?400:500); }
