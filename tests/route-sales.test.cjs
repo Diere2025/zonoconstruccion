@@ -5,7 +5,31 @@ const sale={id:uuid,summary:'Termo 50 <script>',locality:'Cañuelas',date_label:
 test('Buenos Aires, mañana y fechas sin depender del idioma',async()=>{const c=await core;assert.equal(c.dayAt(new Date('2026-11-05T01:00:00Z')),'2026-11-04');assert.equal(c.tomorrow(new Date('2026-11-05T01:00:00Z')),'2026-11-05');assert.equal(c.displayDate('2026-11-05'),'05/11');assert.equal(c.tomorrow(new Date('2026-12-31T15:00:00Z')),'2027-01-01');});
 test('tres líneas, escape y colores por disponibilidad, no por Express',async()=>{const c=await core;const now=new Date('2026-11-04T15:00:00Z');let text=c.renderNotice(sale,now);assert.equal(text.split('\n').length,3);assert.ok(text.startsWith('✅ <b>Cañuelas · '));assert.ok(text.includes('⏳ <b>PENDIENTE DE CARGA</b>')); assert.ok(text.includes('&lt;script&gt;'));assert.ok(c.renderNotice({...sale,available_from:'2026-11-06'},now).startsWith('🔴'));assert.ok(c.renderNotice({...sale,status:'loaded',order_code:'JS123'},now).includes('📦 <b>CARGADO · JS123</b>'));assert.ok(!c.renderNotice({...sale,whaticket_link:'https://evil.test/tickets/'+uuid},now).includes('href'));});
 test('evidencias reales e identidad estable para correcciones',async()=>{const c=await core;const s={sale_key:'bootstrap:'+uuid,summary:'Termo 50',locality:'Cañuelas',date_label:'05/11',available_from:'2026-11-05',status:'pending',evidence_ids:['m1']};assert.throws(()=>c.validateSale(s,[{id:'m1'}]),/Identidad/);assert.equal(c.validateSale(s,[{id:'m1'}],[{source_key:s.sale_key}]),s);assert.throws(()=>c.validateSale({...s,evidence_ids:['inventado']},[{id:'m1'}],[{source_key:s.sale_key}]),/Evidencia/);});
-test('horarios: sin domingos, sábado termina 19:00',async()=>{const c=await core;assert.ok(c.CRONS.includes('0 22 * * 6'));assert.ok(c.CRONS.includes('30 23 * * 1-5'));assert.ok(c.CRONS.every(x=>!x.endsWith('*')));});
+test('horarios de Buenos Aires: primera revisión a las 09:00, noche cada 30 minutos y domingo excluido',async()=>{
+ const {CRONS,HOURS,scheduledSlot}=await core;
+ const config=require('node:fs').readFileSync(require('node:path').join(__dirname,'../workers/route-sales/wrangler.toml'),'utf8');
+ assert.deepEqual(Array.from(config.matchAll(/^\s*"([^"]+)",?$/gm),match=>match[1]),CRONS);
+ assert.equal(HOURS.length,69);assert.equal(HOURS[0],'09:00');assert.equal(HOURS[59],'18:50');assert.equal(HOURS[60],'19:00');assert.equal(HOURS.at(-1),'23:00');
+ const allowed=utc=>scheduledSlot(Date.parse(utc)).allowed;
+ assert.equal(allowed('2026-12-07T12:00Z'),true);
+ assert.equal(allowed('2026-12-07T21:50Z'),true);
+ assert.equal(allowed('2026-12-07T22:10Z'),false);
+ assert.equal(allowed('2026-12-08T02:00Z'),true);
+ assert.equal(allowed('2026-12-06T02:00Z'),true);
+ assert.equal(allowed('2026-12-06T12:00Z'),false);
+ assert.equal(allowed('2026-12-07T02:00Z'),false);
+});
+test('la lectura de avisos continúa después de 1.000 registros y conserva un aviso por ID',async()=>{
+ const {routeNoticeCandidates}=await core;
+ const unsent=Array.from({length:1050},(_,i)=>({id:String(i).padStart(4,'0')}));
+ const published={...unsent.at(-1),telegram_message_id:3};
+ const result=await routeNoticeCandidates(async query=>{
+  const params=new URLSearchParams(query.split('?')[1]),after=params.get('id')?.slice(3)||'';
+  const rows=params.get('telegram_message_id')==='is.null'?unsent:[published];
+  return rows.filter(row=>row.id>after).slice(0,Number(params.get('limit')));
+ });
+ assert.equal(result.length,1050);assert.equal(result.at(-1).telegram_message_id,3);
+});
 test('número de aviso precede localidad y se conserva al cargar el código ERP',async()=>{const c=await core;const pending=c.renderNotice({...sale,notice_number:12});const loaded=c.renderNotice({...sale,notice_number:12,status:'loaded',order_code:'JS123'});assert.ok(pending.includes('<b>12. Cañuelas · '));assert.ok(loaded.includes('<b>12. Cañuelas · '));assert.ok(loaded.includes('CARGADO · JS123'));assert.equal(pending.split('\n').length,3);assert.ok(!c.renderNotice({...sale,notice_number:-1}).includes('-1.'));});
 test('colores contra próximo reparto: viernes a sábado y sábado a lunes, con zona Buenos Aires',async()=>{const c=await core;assert.equal(c.nextDeliveryDay(new Date('2026-11-06T15:00:00Z')),'2026-11-07');assert.equal(c.nextDeliveryDay(new Date('2026-11-07T15:00:00Z')),'2026-11-09');assert.equal(c.nextDeliveryDay(new Date('2026-11-08T01:00:00Z')),'2026-11-09');assert.equal(c.nextDeliveryDay(new Date('2026-11-08T15:00:00Z')),'2026-11-09');const saturday=new Date('2026-11-07T15:00:00Z');assert.ok(c.renderNotice({...sale,available_from:'2026-11-09'},saturday).startsWith('✅'));assert.ok(c.renderNotice({...sale,available_from:'2026-11-10'},saturday).startsWith('🔴'));});
 test('muestra entrega y disponibilidad, sin fecha de compra',async()=>{const c=await core;const now=new Date('2026-11-04T15:00:00Z');assert.equal(c.deliveryLabel({...sale,date_label:'04/11 (compra) / 07/11 (entrega prevista)'},now),'07/11 (entrega prevista)');assert.equal(c.deliveryLabel({...sale,date_label:'04/11 a coordinar / lo antes posible',available_from:'2026-11-04'},now),'Desde el próximo reparto (05/11)');assert.equal(c.deliveryLabel({...sale,date_label:'Lo antes posible; coordinar entrega',available_from:'2026-11-04'},new Date('2026-11-07T15:00:00Z')),'Desde el próximo reparto (09/11)');assert.equal(c.deliveryLabel({...sale,date_label:'09/11 después de las 14:30',available_from:'2026-11-09'},now),'09/11 después de las 14:30');});

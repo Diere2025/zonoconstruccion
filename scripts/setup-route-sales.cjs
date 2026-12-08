@@ -15,10 +15,13 @@ async function database(apply){
  const db=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:10000});await db.connect();
  try{
   await db.query('begin');await db.query("set local lock_timeout='3s'");
-  for(const file of ['database/db_migration_20261104_route_sales.sql','database/db_migration_20261104_route_sale_numbering.sql']){
+  for(const file of ['database/db_migration_20261104_route_sales.sql','database/db_migration_20261104_route_sale_numbering.sql','database/db_migration_20261205_route_sales_sources.sql']){
    const sql=fs.readFileSync(file,'utf8').replace(/^begin;\s*/,'').replace(/commit;\s*$/,'');
    await db.query(sql);
   }
+  await db.query(`insert into route_sales_sources(seller_id,seller_name,whaticket_user_id,detect_from,scanned_through)
+    select seller_id,seller_name,whaticket_user_id,now(),now() from route_sales_config where whaticket_user_id is not null
+    on conflict(seller_id) do nothing`);
   if(apply){await db.query('commit');console.log('Registro de avisos instalado; se conserva la activación existente.');return;}
   const assert=require('node:assert/strict');
   const key='test:'+crypto.randomUUID();const claim=async k=>(await db.query('select claim_route_sales_run($1) id',[k])).rows[0].id;
@@ -62,12 +65,24 @@ async function main(){
   const db=new Client({connectionString:process.env.DATABASE_URL});await db.connect();try{
    const current=(await db.query('select whaticket_user_id from route_sales_config where id=true')).rows[0];
    const userId=process.env.WHATICKET_SELLER_USER_ID||current?.whaticket_user_id;if(!userId)throw Error('Se debe configurar WHATICKET_SELLER_USER_ID');
-   await db.query("update route_sales_config set whaticket_user_id=$1,model='gpt-4.1' where id=true",[userId]);
+   await db.query(`with primary_source as (
+     update route_sales_config set whaticket_user_id=$1,model='gpt-4.1' where id=true
+     returning seller_id,seller_name,whaticket_user_id
+    ) insert into route_sales_sources(seller_id,seller_name,whaticket_user_id,detect_from,scanned_through)
+      select seller_id,seller_name,whaticket_user_id,now(),now() from primary_source
+      on conflict(seller_id) do update set seller_name=excluded.seller_name,whaticket_user_id=excluded.whaticket_user_id`,[userId]);
   }finally{await db.end();}return;
  }
  const endpoint='/workers/scripts/'+worker;
  if(mode==='deploy'){
   const preflight=JSON.parse(fs.readFileSync(dir+'/preflight.json'));if(!preflight.ready||Date.now()-Date.parse(preflight.checkedAt)>3600000)throw Error('Falta preflight vigente');
+  require('node:child_process').execFileSync(process.execPath,['--test','tests/route-sales.test.cjs'],{stdio:'inherit'});
+  const db=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:10000});await db.connect();
+  try{
+   const {rows}=await db.query('select seller_name from route_sales_sources where enabled');
+   const primary=(await db.query('select seller_name from route_sales_config where id=true')).rows[0]?.seller_name;
+   if(!rows.some(row=>row.seller_name===primary))throw Error('La cuenta principal todavía no está habilitada para esta versión');
+  }finally{await db.end();}
   const code=require('esbuild').buildSync({entryPoints:['workers/route-sales/index.mjs'],bundle:true,format:'esm',platform:'browser',target:'es2022',write:false}).outputFiles[0].text;
   const bindings=[{name:'CONTROL_TOKEN',type:'secret_text',text:control()},...['OPENAI_API_KEY','WHATICKET_AUDIT_TOKEN','LOGISTICS_TELEGRAM_BOT_TOKEN','SUPABASE_SERVICE_ROLE_KEY'].map(name=>({name,type:'secret_text',text:process.env[name]})),{name:'SUPABASE_URL',type:'plain_text',text:process.env.NEXT_PUBLIC_SUPABASE_URL}];
   const form=new FormData();form.set('metadata',new Blob([JSON.stringify({main_module:'worker.mjs',compatibility_date:'2026-11-04',observability:{enabled:true},limits:{cpu_ms:300000},bindings})],{type:'application/json'}));form.set('worker.mjs',new Blob([code],{type:'application/javascript+module'}),'worker.mjs');

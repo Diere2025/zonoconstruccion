@@ -1,6 +1,23 @@
 export const TIME_ZONE='America/Argentina/Buenos_Aires';
-export const HOURS=['11:00','12:30','14:00','15:00','16:00','17:00','17:30','17:50','20:30'];
-export const CRONS=['0 14 * * 1-6','30 15 * * 1-6','0 17 * * 1-6','0 18 * * 1-6','0 19 * * 1-6','0 20 * * 1-6','30 20 * * 1-6','50 20 * * 1-6','30 23 * * 1-5','0 22 * * 6'];
+export const HOURS=Array.from({length:69},(_,i)=>{
+ const minutes=i<60?540+i*10:1140+(i-60)*30;
+ return String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+});
+// The late evening in Buenos Aires falls on the next UTC calendar day.
+export const CRONS=['*/10 12-21 * * MON-SAT','0,30 22-23 * * MON-SAT','0,30 0-1 * * TUE-SUN','0 2 * * TUE-SUN'];
+export function scheduledSlot(timestamp){
+ const parts=new Intl.DateTimeFormat('en-GB',{timeZone:TIME_ZONE,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(timestamp));
+ const value=type=>parts.find(part=>part.type===type)?.value;
+ const weekday=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(value('weekday'));
+ const time=`${value('hour')}:${value('minute')}`;
+ return {weekday,allowed:weekday>0&&HOURS.includes(time)};
+}
+export function isSaleConfirmation(message){
+ return message.fromMe&&/(?:reserva ya est[aá] confirmada|pedido (?:qued[oó]|ya est[aá]|est[aá]) confirmad|(?:te|le) (?:dej[eo]|tom[eé]|cargu[eé]) (?:el |tu |su )?pedido (?:efectuado|confirmado|cargado|agendado))/i.test(message.body||'');
+}
+export function trackedTicket(ticket){
+ return {ticket_id:ticket.id,tagged:(ticket.contact?.tags||[]).some(tag=>tag.name?.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase()==='nuevo cliente')};
+}
 export function dayAt(now=new Date()) {
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:TIME_ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
  const value=k=>parts.find(p=>p.type===k).value;
@@ -73,6 +90,30 @@ export function createDb(env,fetcher=fetch){
   if(!r.ok)throw Error('Base de avisos: HTTP '+r.status);return r.status===204?null:r.json();
  };
 }
+export async function listRouteSales(db, query, pageSize = 200) {
+ const rows = [];
+ let lastId;
+ for (;;) {
+  const cursor = lastId ? `&id=gt.${encodeURIComponent(lastId)}` : '';
+  const page = await db(`${query}&order=id.asc&limit=${pageSize}${cursor}`);
+  rows.push(...page);
+  if (page.length < pageSize) return rows;
+  const nextId = page.at(-1).id;
+  if (!nextId || (lastId && nextId <= lastId)) throw Error('Cursor de avisos repetido');
+  lastId = nextId;
+ }
+}
+
+export async function routeNoticeCandidates(db, firstUnsentAt) {
+ const inDeliveryOrder = (a, b) => (a.available_from || '').localeCompare(b.available_from || '')
+  || Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id);
+ const since = firstUnsentAt ? `&created_at=gte.${encodeURIComponent(firstUnsentAt)}` : '';
+ const unsent = await listRouteSales(db, `route_sales?status=in.(pending,loaded)&telegram_message_id=is.null${since}`);
+ const published = await listRouteSales(db, 'route_sales?status=in.(pending,loaded,cancelled)&telegram_message_id=not.is.null');
+ const publishedIds = new Set(published.map(sale => sale.id));
+ return [...unsent.filter(sale => !publishedIds.has(sale.id)).sort(inDeliveryOrder), ...published.sort(inDeliveryOrder)];
+}
+
 export async function deliverNotice(db,env,id,fetcher=fetch){
  const rows=await db('rpc/claim_route_sale_notice',{method:'POST',body:{p_id:id}});const sale=rows?.[0];
  if(!sale)return {attempted:false,sent:false,message:'Aviso en curso o requiere revisión'};
