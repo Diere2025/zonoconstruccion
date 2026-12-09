@@ -146,10 +146,15 @@ export async function GET(request: Request) {
     }
 
     if (action === 'accounts') {
-      const { data, error } = await supabaseAdmin.rpc('get_financial_accounts_balances');
+      const includeInactive = searchParams.get('includeInactive') === 'true';
+      const rpcName = includeInactive ? 'get_all_financial_accounts_balances' : 'get_financial_accounts_balances';
+      const { data, error } = await supabaseAdmin.rpc(rpcName);
       if (error) throw error;
 
-      return NextResponse.json({ financialAccounts: await custodyAccounts(data || []) });
+      return NextResponse.json(
+        { financialAccounts: await custodyAccounts(data || []) },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     if (action === 'transactions') {
@@ -396,6 +401,66 @@ export async function GET(request: Request) {
   } catch (error: any) {
     if(error instanceof OperationError) return NextResponse.json({error:error.message},{status:error.status});
     console.error('[API Finanzas Data] Error:', error);
+    const unavailable = /fetch failed|timeout|ECONN/i.test(String(error?.message || error));
+    return NextResponse.json(
+      { error: unavailable ? 'La base de datos no responde temporalmente.' : error.message || String(error) },
+      { status: unavailable ? 503 : 500 }
+    );
+  }
+}
+
+const ACCOUNT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function PATCH(request: Request) {
+  try {
+    const { db } = await financialContext(request, true);
+    const body = await request.json().catch(() => null);
+    if (!body || body.action !== 'toggle-account-active') {
+      return NextResponse.json({ error: 'Acción inválida.' }, { status: 400 });
+    }
+
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
+    const isActive = body.isActive;
+    if (!ACCOUNT_UUID_RE.test(accountId) || typeof isActive !== 'boolean') {
+      return NextResponse.json({ error: 'Parámetros inválidos para actualizar el estado de la cuenta.' }, { status: 400 });
+    }
+
+    if (!isActive) {
+      const openCustody = await db
+        .from('financial_custody_funds')
+        .select('id')
+        .eq('account_id', accountId)
+        .eq('status', 'open')
+        .limit(1);
+      if (openCustody.error && !(['42P01', 'PGRST205'].includes(openCustody.error.code) && /financial_custody_funds/.test(openCustody.error.message))) {
+        throw openCustody.error;
+      }
+      if ((openCustody.data || []).length > 0) {
+        return NextResponse.json(
+          { error: 'Los fondos bajo custodia abiertos deben cerrarse desde Operaciones especiales.' },
+          { status: 400 }
+        );
+      }
+    }
+
+    const { data: updated, error } = await db
+      .from('financial_accounts')
+      .update({ is_active: isActive })
+      .eq('id', accountId)
+      .select('id, name, type, currency, is_active, is_custody')
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!updated) {
+      return NextResponse.json({ error: 'No se encontró la cuenta financiera.' }, { status: 404 });
+    }
+
+    return NextResponse.json({ account: updated }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error: any) {
+    if (error instanceof OperationError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    console.error('[API Finanzas Data PATCH] Error:', error);
     const unavailable = /fetch failed|timeout|ECONN/i.test(String(error?.message || error));
     return NextResponse.json(
       { error: unavailable ? 'La base de datos no responde temporalmente.' : error.message || String(error) },

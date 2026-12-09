@@ -474,6 +474,10 @@ function FinanceWorkspace() {
 
   // Lists from DB
   const [financialAccounts, setFinancialAccounts] = useState<FinancialAccount[]>([]);
+  const [allFinancialAccounts, setAllFinancialAccounts] = useState<FinancialAccount[]>([]);
+  const [showInactiveAccounts, setShowInactiveAccounts] = useState(false);
+  const [togglingAccountId, setTogglingAccountId] = useState<string | null>(null);
+  const [accountStatusError, setAccountStatusError] = useState("");
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
   const [transactions, setTransactions] = useState<CashTransactionWithRelations[]>([]);
   const [transactionsError, setTransactionsError] = useState("");
@@ -604,9 +608,9 @@ function FinanceWorkspace() {
   const [submittingValidation, setSubmittingValidation] = useState(false);
 
   const loadHelperLists = async () => {};
-  const loadFinancialAccounts = async () => {
+  const loadFinancialAccounts = async (includeInactive = activeTab === 'accounts') => {
     try {
-      const res = await financeFetch("/api/admin/finanzas-data?action=accounts");
+      const res = await financeFetch(`/api/admin/finanzas-data?action=accounts${includeInactive ? '&includeInactive=true' : ''}`);
       if (!res.ok) return;
       const payload = await res.json();
       if (payload.financialAccounts) {
@@ -616,10 +620,43 @@ function FinanceWorkspace() {
           total_income: Number(acc.total_income) || 0,
           total_expense: Number(acc.total_expense) || 0
         }));
-        setFinancialAccounts(accountsWithBalances);
+        if (includeInactive) {
+          setAllFinancialAccounts(accountsWithBalances);
+        }
+        setFinancialAccounts(accountsWithBalances.filter(acc => acc.is_active));
       }
     } catch (err) {
       console.error("Error reloading financial accounts:", err);
+    }
+  };
+
+  const handleToggleAccountActive = async (account: FinancialAccount) => {
+    if (togglingAccountId) return;
+    if (account.is_custody && account.is_active) {
+      setAccountStatusError("Los fondos bajo custodia abiertos deben cerrarse desde Operaciones especiales.");
+      return;
+    }
+    const nextActive = !account.is_active;
+    setAccountStatusError("");
+    setTogglingAccountId(account.id);
+    try {
+      await financialRequest("/api/admin/finanzas-data", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "toggle-account-active",
+          accountId: account.id,
+          isActive: nextActive
+        })
+      });
+      await loadFinancialAccounts(true);
+      setTransactionNotice(
+        `Cuenta ${financialAccountLabel(account.name)} marcada como ${nextActive ? "Activa" : "Inactiva"}.`
+      );
+    } catch (err) {
+      setAccountStatusError(err instanceof Error ? err.message : "No se pudo actualizar el estado de la cuenta.");
+    } finally {
+      setTogglingAccountId(null);
     }
   };
   const loadCostCenters = async () => {};
@@ -668,13 +705,14 @@ function FinanceWorkspace() {
           total_income: Number(acc.total_income) || 0,
           total_expense: Number(acc.total_expense) || 0
         }));
+        const activeAccounts = accountsWithBalances.filter(acc => acc.is_active);
 
-        setFinancialAccounts(accountsWithBalances);
+        setFinancialAccounts(activeAccounts);
 
-        if (accountsWithBalances.length > 0) {
-          const defaultAcc = accountsWithBalances.find(a => a.name.toLowerCase().includes("efectivo pesos") || a.name.toLowerCase() === "caja efectivo pesos") || accountsWithBalances[0];
+        if (activeAccounts.length > 0) {
+          const defaultAcc = activeAccounts.find(a => a.name.toLowerCase().includes("efectivo pesos") || a.name.toLowerCase() === "caja efectivo pesos") || activeAccounts[0];
           setTxAccountId(defaultAcc.id);
-          const transferDefaults = defaultTransferAccounts(accountsWithBalances);
+          const transferDefaults = defaultTransferAccounts(activeAccounts);
           setTfSourceId(transferDefaults.sourceId);
           setTfDestId(transferDefaults.destinationId);
         }
@@ -702,6 +740,8 @@ function FinanceWorkspace() {
   useEffect(() => {
     if (activeTab === 'flow') {
       loadTransactions();
+    } else if (activeTab === 'accounts') {
+      loadFinancialAccounts(true);
     } else if (activeTab === 'cc-clientes') {
       loadCheckingAccounts();
     } else if (activeTab === 'validations') {
@@ -875,11 +915,12 @@ function FinanceWorkspace() {
       return;
     }
 
-    const alreadyExists = financialAccounts.some(
+    const existingAccounts = allFinancialAccounts.length > 0 ? allFinancialAccounts : financialAccounts;
+    const alreadyExists = existingAccounts.some(
       account => account.name.trim().toLocaleLowerCase('es-AR') === normalizedName.toLocaleLowerCase('es-AR')
     );
     if (alreadyExists) {
-      alert("Ya existe una caja o cuenta con ese nombre.");
+      alert("Ya existe una caja o cuenta con ese nombre (verificá también las cuentas inactivas).");
       return;
     }
 
@@ -903,7 +944,7 @@ function FinanceWorkspace() {
       setAccountType('efectivo');
       setAccountCurrency('ARS');
 
-      await loadFinancialAccounts();
+      await loadFinancialAccounts(true);
       if (newAccount?.id) {
         setTxAccountId(newAccount.id);
       }
@@ -1111,6 +1152,16 @@ function FinanceWorkspace() {
     return filteredTransactions.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredTransactions, currentPage, itemsPerPage]);
 
+  const accountsTableSource = useMemo(
+    () => (allFinancialAccounts.length > 0 ? allFinancialAccounts : financialAccounts),
+    [allFinancialAccounts, financialAccounts]
+  );
+
+  const inactiveAccountsCount = useMemo(
+    () => accountsTableSource.filter(account => !account.is_active).length,
+    [accountsTableSource]
+  );
+
   const financialAccountGroups = useMemo(() => {
     const groups: Array<{
       type: FinancialAccount['type'];
@@ -1123,12 +1174,16 @@ function FinanceWorkspace() {
       { type: 'tarjeta', label: 'Tarjetas', accounts: [] },
     ];
 
-    financialAccounts.forEach(account => {
+    const visibleAccounts = showInactiveAccounts
+      ? accountsTableSource
+      : accountsTableSource.filter(account => account.is_active);
+
+    visibleAccounts.forEach(account => {
       groups.find(group => group.type === account.type)?.accounts.push(account);
     });
 
     return groups.filter(group => group.accounts.length > 0);
-  }, [financialAccounts]);
+  }, [accountsTableSource, showInactiveAccounts]);
 
   const totalPages = Math.ceil(filteredTransactions.length / itemsPerPage);
   useEffect(() => {
@@ -1691,6 +1746,7 @@ function FinanceWorkspace() {
           {(() => {
             const totals = { ars: 0, usd: 0, custodyArs:0, custodyUsd:0 };
             financialAccounts.forEach(acc => {
+              if (!acc.is_active) return;
               const bal = acc.balance || 0;
               if(acc.is_custody){if(acc.currency==='USD')totals.custodyUsd+=bal;else totals.custodyArs+=bal;return;}
               if (acc.currency === 'USD') {
@@ -1721,14 +1777,41 @@ function FinanceWorkspace() {
             );
           })()}
 
+          {accountStatusError && (
+            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800 flex items-center justify-between gap-3">
+              <span>{accountStatusError}</span>
+              <button type="button" onClick={() => setAccountStatusError("")} className="text-rose-600 hover:text-rose-800 font-black">Cerrar</button>
+            </div>
+          )}
+
           {/* Tabla de Cajas y Arqueos */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200/60 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[11px] font-semibold text-slate-500">
+                Las cuentas inactivas conservan su historial contable pero se excluyen de «Disponible en cuentas» y de los selectores de nuevos movimientos.
+              </p>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={showInactiveAccounts}
+                  onChange={e => setShowInactiveAccounts(e.target.checked)}
+                  className="rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                />
+                <span>Mostrar cuentas inactivas</span>
+                {inactiveAccountsCount > 0 && (
+                  <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-500">
+                    {inactiveAccountsCount}
+                  </span>
+                )}
+              </label>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-400 font-black uppercase tracking-wider text-[9px]">
                     <th className="py-3 px-3">Nombre</th>
                     <th className="py-3 px-3">Tipo</th>
+                    <th className="py-3 px-3 text-center">Estado</th>
                     <th className="py-3 px-3 text-right">Saldo ERP (Arqueo)</th>
                     <th className="py-3 px-3 text-right">Saldo en Planilla</th>
                     <th className="py-3 px-3 text-center">Auditoría / Conciliación</th>
@@ -1739,7 +1822,7 @@ function FinanceWorkspace() {
                   {financialAccountGroups.map(group => (
                     <React.Fragment key={group.type}>
                       <tr className="bg-slate-50/90 border-y border-slate-200">
-                        <td colSpan={6} className="px-3 py-2">
+                        <td colSpan={7} className="px-3 py-2">
                           <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-wider text-slate-500">
                             <span>{group.label}</span>
                             <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[9px] text-slate-400">
@@ -1749,9 +1832,11 @@ function FinanceWorkspace() {
                         </td>
                       </tr>
                       {group.accounts.map(acc => {
-                    const idx = financialAccounts.findIndex(account => account.id === acc.id);
+                    const idx = accountsTableSource.findIndex(account => account.id === acc.id);
                     const balance = acc.balance || 0;
                     const rec = reconciliationReport.find(r => r.id === acc.id || r.accountName === acc.name);
+                    const isToggling = togglingAccountId === acc.id;
+                    const custodyLocked = Boolean(acc.is_custody && acc.is_active);
                     const typeLabel =
                       acc.type === 'efectivo' ? 'Efectivo' :
                       acc.type === 'banco' ? 'Banco' :
@@ -1767,14 +1852,19 @@ function FinanceWorkspace() {
                       'bg-teal-500',
                       'bg-amber-500'
                     ];
-                    const dotColor = colors[idx % colors.length];
+                    const dotColor = acc.is_active ? colors[Math.max(0, idx) % colors.length] : 'bg-slate-300';
 
                     return (
-                      <tr key={acc.id} className="hover:bg-slate-50/50 transition-colors">
+                      <tr key={acc.id} className={`transition-colors ${acc.is_active ? 'hover:bg-slate-50/50' : 'bg-slate-50/60 opacity-75 hover:opacity-100'}`}>
                         <td className="py-3.5 px-3">
                           <div className="flex items-center gap-2">
                             <span className={`w-2 h-2 rounded-full ${dotColor}`} />
                             <FinancialAccountBadge name={acc.name}/>
+                            {!acc.is_active && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-600 text-[9px] font-black uppercase tracking-wider">
+                                Inactiva
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3.5 px-3">
@@ -1793,6 +1883,45 @@ function FinanceWorkspace() {
                               {acc.currency}
                             </span>
                           </div>
+                        </td>
+                        <td className="py-3.5 px-3 text-center">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={acc.is_active}
+                            aria-label={`Cambiar estado de ${financialAccountLabel(acc.name)} a ${acc.is_active ? 'Inactiva' : 'Activa'}`}
+                            disabled={isToggling || custodyLocked}
+                            onClick={() => handleToggleAccountActive(acc)}
+                            title={
+                              custodyLocked
+                                ? 'Los fondos bajo custodia abiertos se cierran desde Operaciones especiales'
+                                : acc.is_active
+                                  ? 'Marcar como Inactiva'
+                                  : 'Reactivar cuenta'
+                            }
+                            className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                              acc.is_active
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                            }`}
+                          >
+                            {isToggling ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <span
+                                className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+                                  acc.is_active ? 'bg-emerald-500' : 'bg-slate-300'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform ${
+                                    acc.is_active ? 'translate-x-3' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </span>
+                            )}
+                            <span>{acc.is_active ? 'Activa' : 'Inactiva'}</span>
+                          </button>
                         </td>
                         <td className={`py-3.5 px-3 text-right font-black font-mono text-sm ${balance >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                           {acc.currency === 'USD' ? `US$ ${balance.toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : formatPrice(balance)}
@@ -1834,15 +1963,17 @@ function FinanceWorkspace() {
                             >
                               <FileText className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              onClick={() => {
-                                openQuickTransfer(acc.id);
-                              }}
-                              className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors"
-                              title="Transferir desde esta cuenta"
-                            >
-                              <ArrowRightLeft className="w-3.5 h-3.5" />
-                            </button>
+                            {acc.is_active && (
+                              <button
+                                onClick={() => {
+                                  openQuickTransfer(acc.id);
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors"
+                                title="Transferir desde esta cuenta"
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
