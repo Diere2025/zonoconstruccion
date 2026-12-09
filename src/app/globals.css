@@ -47,17 +47,26 @@
   }
 
   .dark {
-    --background: #020617;
-    --foreground: #f8fafc;
-    --card: #0f172a;
-    --card-foreground: #f8fafc;
-    --border: #1e293b;
+    --background: #090b10;
+    --foreground: #f1f5f9;
+    --card: #11151f;
+    --card-foreground: #f1f5f9;
+    --surface-subtle: #161b27;
+    --surface-elevated: #1b2230;
+    --surface-hover: #21293a;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-subtle: rgba(255, 255, 255, 0.055);
+    --border-strong: rgba(255, 255, 255, 0.14);
     --muted: #94a3b8;
     --muted-foreground: #64748b;
   }
 
   * {
     @apply border-slate-200;
+  }
+
+  html.dark * {
+    border-color: var(--border);
   }
 
   body {
@@ -87,7 +96,9 @@
   }
   
   .dark .glass {
-    @apply bg-slate-950/85 backdrop-blur-md border-b border-slate-800/80;
+    background-color: rgba(17, 21, 31, 0.85);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   /* Status Badges with luminous indicator dot */
@@ -1085,93 +1096,476 @@
   }
 }
 
-/* Theme compatibility for existing neutral surfaces. Print retains the light palette. */
-@media screen {
-  html.dark { color-scheme: dark; }
-  html.dark body { background: var(--background); color: var(--foreground); }
-  html.dark :is(.bg-white, .card-enterprise, .card-enterprise-hover, .product-card, .input-standard, .select-standard) { background-color: #0f172a; }
-  html.dark :is(.bg-slate-50, .bg-gray-50, .bg-background) { background-color: #020617; }
-  html.dark :is(.bg-slate-100, .bg-gray-100) { background-color: #1e293b; }
-  html.dark :is(.bg-slate-200, .bg-gray-200) { background-color: #334155; }
-  html.dark :is(.text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800, .text-foreground, .input-standard, .select-standard) { color: #f1f5f9; }
-  html.dark :is(.text-slate-700, .text-slate-600, .text-gray-700, .text-gray-600) { color: #cbd5e1; }
-  html.dark :is(.text-slate-500, .text-gray-500) { color: #94a3b8; }
-  html.dark :is(.border-slate-100, .border-slate-200, .border-gray-200, .border-slate-300, .card-enterprise, .card-enterprise-hover, .input-standard, .select-standard) { border-color: #334155; }
-  html.dark :is(.text-brand-900) { color: #bfdbfe; }
-  html.dark :is(.hover\:bg-slate-100:hover, .hover\:bg-slate-50:hover, .hover\:bg-gray-50:hover) { background-color: #334155; }
+/* Financial Account Badge (theme-aware via CSS custom properties) */
+.financial-account-badge {
+  color: var(--fa-fg);
+  background-color: var(--fa-bg);
+  border-color: var(--fa-border);
 }
 
+/* Theme compatibility for existing neutral and semantic surfaces. Print retains the light palette. */
 @media screen {
-  html.dark :is(.bg-slate-50, [class^="bg-slate-50/"], [class*=" bg-slate-50/"], .bg-slate-100, [class^="bg-slate-100/"], [class*=" bg-slate-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-slate-500) 12%, #0f172a); }
-  html.dark :is(.bg-gray-50, [class^="bg-gray-50/"], [class*=" bg-gray-50/"], .bg-gray-100, [class^="bg-gray-100/"], [class*=" bg-gray-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-gray-500) 12%, #0f172a); }
-  html.dark :is(.bg-blue-50, [class^="bg-blue-50/"], [class*=" bg-blue-50/"], .bg-blue-100, [class^="bg-blue-100/"], [class*=" bg-blue-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-blue-500) 12%, #0f172a); }
-  html.dark .text-blue-600 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .text-blue-700 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .text-blue-800 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .text-blue-900 { color: var(--color-blue-300, #93c5fd); }
-  html.dark :is(.bg-emerald-50, [class^="bg-emerald-50/"], [class*=" bg-emerald-50/"], .bg-emerald-100, [class^="bg-emerald-100/"], [class*=" bg-emerald-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-emerald-500) 12%, #0f172a); }
-  html.dark .text-emerald-600 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .text-emerald-700 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .text-emerald-800 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .text-emerald-900 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark :is(.bg-amber-50, [class^="bg-amber-50/"], [class*=" bg-amber-50/"], .bg-amber-100, [class^="bg-amber-100/"], [class*=" bg-amber-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-amber-500) 12%, #0f172a); }
-  html.dark .text-amber-600 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .text-amber-700 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .text-amber-800 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .text-amber-900 { color: var(--color-amber-300, #93c5fd); }
-  html.dark :is(.bg-rose-50, [class^="bg-rose-50/"], [class*=" bg-rose-50/"], .bg-rose-100, [class^="bg-rose-100/"], [class*=" bg-rose-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-rose-500) 12%, #0f172a); }
-  html.dark .text-rose-600 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .text-rose-700 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .text-rose-800 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .text-rose-900 { color: var(--color-rose-300, #93c5fd); }
-  html.dark :is(.bg-red-50, [class^="bg-red-50/"], [class*=" bg-red-50/"], .bg-red-100, [class^="bg-red-100/"], [class*=" bg-red-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-red-500) 12%, #0f172a); }
-  html.dark .text-red-600 { color: var(--color-red-300, #93c5fd); }
-  html.dark .text-red-700 { color: var(--color-red-300, #93c5fd); }
-  html.dark .text-red-800 { color: var(--color-red-300, #93c5fd); }
-  html.dark .text-red-900 { color: var(--color-red-300, #93c5fd); }
-  html.dark :is(.bg-green-50, [class^="bg-green-50/"], [class*=" bg-green-50/"], .bg-green-100, [class^="bg-green-100/"], [class*=" bg-green-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-green-500) 12%, #0f172a); }
-  html.dark .text-green-600 { color: var(--color-green-300, #93c5fd); }
-  html.dark .text-green-700 { color: var(--color-green-300, #93c5fd); }
-  html.dark .text-green-800 { color: var(--color-green-300, #93c5fd); }
-  html.dark .text-green-900 { color: var(--color-green-300, #93c5fd); }
-  html.dark :is(.bg-orange-50, [class^="bg-orange-50/"], [class*=" bg-orange-50/"], .bg-orange-100, [class^="bg-orange-100/"], [class*=" bg-orange-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-orange-500) 12%, #0f172a); }
-  html.dark .text-orange-600 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .text-orange-700 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .text-orange-800 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .text-orange-900 { color: var(--color-orange-300, #93c5fd); }
-  html.dark :is(.bg-indigo-50, [class^="bg-indigo-50/"], [class*=" bg-indigo-50/"], .bg-indigo-100, [class^="bg-indigo-100/"], [class*=" bg-indigo-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-indigo-500) 12%, #0f172a); }
-  html.dark .text-indigo-600 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .text-indigo-700 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .text-indigo-800 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .text-indigo-900 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark :is(.bg-purple-50, [class^="bg-purple-50/"], [class*=" bg-purple-50/"], .bg-purple-100, [class^="bg-purple-100/"], [class*=" bg-purple-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-purple-500) 12%, #0f172a); }
-  html.dark .text-purple-600 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .text-purple-700 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .text-purple-800 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .text-purple-900 { color: var(--color-purple-300, #93c5fd); }
-  html.dark :is(.bg-violet-50, [class^="bg-violet-50/"], [class*=" bg-violet-50/"], .bg-violet-100, [class^="bg-violet-100/"], [class*=" bg-violet-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-violet-500) 12%, #0f172a); }
-  html.dark .text-violet-600 { color: var(--color-violet-300, #c4b5fd); }
-  html.dark .text-violet-700 { color: var(--color-violet-300, #c4b5fd); }
-  html.dark .text-violet-800 { color: var(--color-violet-300, #c4b5fd); }
-  html.dark .text-violet-900 { color: var(--color-violet-300, #c4b5fd); }
-  html.dark :is(.bg-yellow-50, [class^="bg-yellow-50/"], [class*=" bg-yellow-50/"], .bg-yellow-100, [class^="bg-yellow-100/"], [class*=" bg-yellow-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-yellow-500) 12%, #0f172a); }
-  html.dark .text-yellow-600 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .text-yellow-700 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .text-yellow-800 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .text-yellow-900 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark :is(.bg-cyan-50, [class^="bg-cyan-50/"], [class*=" bg-cyan-50/"], .bg-cyan-100, [class^="bg-cyan-100/"], [class*=" bg-cyan-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-cyan-500) 12%, #0f172a); }
-  html.dark .text-cyan-600 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .text-cyan-700 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .text-cyan-800 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .text-cyan-900 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark :is(.bg-teal-50, [class^="bg-teal-50/"], [class*=" bg-teal-50/"], .bg-teal-100, [class^="bg-teal-100/"], [class*=" bg-teal-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-teal-500) 12%, #0f172a); }
-  html.dark .text-teal-600 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .text-teal-700 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .text-teal-800 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .text-teal-900 { color: var(--color-teal-300, #93c5fd); }
-  html.dark :is(.bg-brand-50, [class^="bg-brand-50/"], [class*=" bg-brand-50/"], .bg-brand-100, [class^="bg-brand-100/"], [class*=" bg-brand-100/"]):not([class*="dark:bg-"]) { background-color: color-mix(in srgb, var(--color-brand-500) 12%, #0f172a); }
-  html.dark .text-brand-600 { color: var(--color-brand-300, #93c5fd); }
-  html.dark .text-brand-700 { color: var(--color-brand-300, #93c5fd); }
-  html.dark .text-brand-800 { color: var(--color-brand-300, #93c5fd); }
-  html.dark .text-brand-900 { color: var(--color-brand-300, #93c5fd); }
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.dark body {
+    background: var(--background);
+    color: var(--foreground);
+  }
+
+  /* Primary surfaces & elevation hierarchy */
+  html.dark :is(.bg-slate-50, .bg-gray-50, .bg-background) {
+    background-color: var(--background);
+  }
+
+  html.dark :is(
+    .bg-white,
+    [class^="bg-white/"],
+    [class*=" bg-white/"],
+    .card-enterprise,
+    .card-enterprise-hover,
+    .product-card
+  ):not([class*="dark:bg-"]) {
+    background-color: var(--card);
+  }
+
+  html.dark :is(.card-enterprise, .card-enterprise-hover, .product-card) {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  }
+
+  html.dark .card-enterprise-hover:hover {
+    border-color: var(--border-strong);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  /* Keep switch thumbs crisp white inside toggles */
+  html.dark [role="switch"] .bg-white {
+    background-color: #ffffff;
+  }
+
+  /* Subtle / secondary surfaces (table group rows, chips, pills, recessed sections) */
+  html.dark :is(
+    [class^="bg-slate-50/"],
+    [class*=" bg-slate-50/"],
+    [class^="bg-gray-50/"],
+    [class*=" bg-gray-50/"]
+  ):not([class*="dark:bg-"]) {
+    background-color: var(--surface-subtle);
+  }
+
+  html.dark :is(
+    .bg-slate-100,
+    [class^="bg-slate-100/"],
+    [class*=" bg-slate-100/"],
+    .bg-gray-100,
+    [class^="bg-gray-100/"],
+    [class*=" bg-gray-100/"]
+  ):not([class*="dark:bg-"]) {
+    background-color: var(--surface-elevated);
+  }
+
+  html.dark :is(
+    .bg-slate-200,
+    [class^="bg-slate-200/"],
+    [class*=" bg-slate-200/"],
+    .bg-gray-200,
+    [class^="bg-gray-200/"],
+    [class*=" bg-gray-200/"]
+  ):not([class*="dark:bg-"]) {
+    background-color: #262f42;
+  }
+
+  /* Keep table thead / group rows clearly distinguished inside cards */
+  html.dark :is(table, .card-enterprise, .bg-white) .bg-slate-50:not([class*="dark:bg-"]) {
+    background-color: var(--surface-subtle);
+  }
+
+  /* Form controls: recessed dark surface with crisp focus */
+  html.dark :is(.input-standard, .select-standard) {
+    background-color: #0d111a;
+    border-color: rgba(255, 255, 255, 0.11);
+    color: #f1f5f9;
+  }
+
+  html.dark :is(.input-standard, .select-standard)::placeholder {
+    color: #64748b;
+  }
+
+  html.dark :is(.input-standard, .select-standard):focus {
+    border-color: rgba(59, 130, 246, 0.65);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+  }
+
+  html.dark :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea).bg-white {
+    background-color: #0d111a;
+    border-color: rgba(255, 255, 255, 0.11);
+    color: #f1f5f9;
+  }
+
+  /* Typography hierarchy */
+  html.dark :is(.text-slate-950, .text-slate-900, .text-slate-800, .text-gray-950, .text-gray-900, .text-gray-800, .text-foreground) {
+    color: #f1f5f9;
+  }
+  html.dark :is(.text-slate-700, .text-slate-600, .text-gray-700, .text-gray-600) {
+    color: #cbd5e1;
+  }
+  html.dark :is(.text-slate-500, .text-gray-500) {
+    color: #8b95a7;
+  }
+  html.dark :is(.text-slate-400, .text-gray-400) {
+    color: #6b768a;
+  }
+  html.dark :is(.text-brand-900) {
+    color: #bfdbfe;
+  }
+
+  /* Hover text states (avoid reverting to dark text on hover) */
+  html.dark :is(.hover\:text-slate-950:hover, .hover\:text-slate-900:hover, .hover\:text-slate-800:hover, .hover\:text-gray-900:hover, .hover\:text-gray-800:hover) {
+    color: #ffffff;
+  }
+  html.dark :is(.hover\:text-slate-700:hover, .hover\:text-slate-600:hover, .hover\:text-gray-700:hover, .hover\:text-gray-600:hover) {
+    color: #e2e8f0;
+  }
+  html.dark :is(.hover\:text-brand-600:hover, .hover\:text-brand-700:hover) {
+    color: #93c5fd;
+  }
+  html.dark :is(.hover\:text-red-600:hover, .hover\:text-red-700:hover, .hover\:text-rose-600:hover, .hover\:text-rose-700:hover) {
+    color: #fda4af;
+  }
+  html.dark :is(.hover\:text-emerald-600:hover, .hover\:text-emerald-700:hover) {
+    color: #6ee7b7;
+  }
+  html.dark :is(.hover\:text-amber-600:hover, .hover\:text-amber-700:hover) {
+    color: #fcd34d;
+  }
+  html.dark :is(.hover\:text-blue-600:hover, .hover\:text-blue-700:hover) {
+    color: #93c5fd;
+  }
+
+  /* Refined translucent borders and table dividers */
+  html.dark :is(
+    .border-slate-100,
+    [class^="border-slate-100/"],
+    [class*=" border-slate-100/"],
+    .border-gray-100,
+    [class^="border-gray-100/"],
+    [class*=" border-gray-100/"]
+  ) {
+    border-color: var(--border-subtle);
+  }
+
+  html.dark :is(
+    .border-slate-200,
+    [class^="border-slate-200/"],
+    [class*=" border-slate-200/"],
+    .border-gray-200,
+    [class^="border-gray-200/"],
+    [class*=" border-gray-200/"],
+    .card-enterprise,
+    .card-enterprise-hover,
+    .product-card
+  ) {
+    border-color: var(--border);
+  }
+
+  html.dark :is(
+    .border-slate-300,
+    [class^="border-slate-300/"],
+    [class*=" border-slate-300/"],
+    .border-gray-300,
+    [class^="border-gray-300/"],
+    [class*=" border-gray-300/"]
+  ) {
+    border-color: var(--border-strong);
+  }
+
+  html.dark :is(.divide-slate-50, .divide-slate-100, .divide-gray-50, .divide-gray-100) > :not(:last-child) {
+    border-color: var(--border-subtle);
+  }
+
+  html.dark :is(.divide-slate-200, .divide-gray-200) > :not(:last-child) {
+    border-color: var(--border);
+  }
+
+  /* Smooth hover states */
+  html.dark :is(.hover\:border-slate-300:hover, .hover\:border-gray-300:hover) {
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
+  html.dark :is(
+    .hover\:bg-slate-50:hover,
+    [class*="hover:bg-slate-50/"]:hover,
+    .hover\:bg-gray-50:hover,
+    [class*="hover:bg-gray-50/"]:hover
+  ) {
+    background-color: rgba(255, 255, 255, 0.035);
+  }
+
+  html.dark :is(
+    .hover\:bg-slate-100:hover,
+    [class*="hover:bg-slate-100/"]:hover,
+    .hover\:bg-gray-100:hover
+  ) {
+    background-color: var(--surface-hover);
+  }
+
+  html.dark :is(.hover\:bg-slate-200:hover, [class*="hover:bg-slate-200/"]:hover, .hover\:bg-gray-200:hover) {
+    background-color: #293347;
+  }
+
+  /* Light gradient stops adapted to dark surfaces */
+  html.dark :is(.from-white, .from-slate-50, .from-gray-50) {
+    --tw-gradient-from: var(--card);
+  }
+  html.dark :is(.via-white, .via-slate-50, .via-gray-50) {
+    --tw-gradient-via: var(--card);
+  }
+  html.dark :is(.to-white, .to-slate-50, .to-gray-50) {
+    --tw-gradient-to: var(--surface-subtle);
+  }
+  html.dark :is(.from-brand-50, .from-blue-50) {
+    --tw-gradient-from: color-mix(in srgb, var(--color-brand-500) 16%, #11151f);
+  }
+  html.dark :is(.from-rose-50, .via-red-50) {
+    --tw-gradient-from: color-mix(in srgb, var(--color-rose-500) 15%, #11151f);
+    --tw-gradient-via: color-mix(in srgb, var(--color-red-500) 12%, #11151f);
+  }
+  html.dark :is(.via-amber-100, .to-amber-50) {
+    --tw-gradient-via: color-mix(in srgb, var(--color-amber-500) 14%, #11151f);
+    --tw-gradient-to: color-mix(in srgb, var(--color-amber-500) 10%, #11151f);
+  }
+  html.dark [class*="from-purple-50"] {
+    --tw-gradient-from: color-mix(in srgb, var(--color-purple-500) 15%, #11151f);
+  }
+
+  /* Dark sidebar polish to match obsidian canvas */
+  html.dark aside#erp-sidebar {
+    background-color: #0c0f17;
+    border-right-color: var(--border);
+  }
+
+  /* Scrollbars in dark mode */
+  html.dark .custom-scrollbar::-webkit-scrollbar-track {
+    background: #0d111a;
+  }
+  html.dark .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.22);
+  }
+  html.dark .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.38);
+  }
+
+  /* Financial account badges in dark mode */
+  html.dark .financial-account-badge {
+    color: var(--fa-dark-fg);
+    background-color: var(--fa-dark-bg);
+    border-color: var(--fa-dark-border);
+  }
+
+  /* Semantic tinted surfaces, borders, text, and hovers */
+  html.dark :is(.bg-blue-50, [class^="bg-blue-50/"], [class*=" bg-blue-50/"], .bg-blue-100, [class^="bg-blue-100/"], [class*=" bg-blue-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-blue-500) 13%, #11151f);
+  }
+  html.dark :is(.border-blue-100, .border-blue-200, [class*="border-blue-200/"], .border-blue-300) {
+    border-color: color-mix(in srgb, var(--color-blue-400) 24%, transparent);
+  }
+  html.dark :is(.text-blue-600, .text-blue-700, .text-blue-800, .text-blue-900, .text-blue-950) {
+    color: var(--color-blue-300, #93c5fd);
+  }
+  html.dark :is(.hover\:bg-blue-50:hover, [class*="hover:bg-blue-50/"]:hover, .hover\:bg-blue-100:hover) {
+    background-color: color-mix(in srgb, var(--color-blue-500) 22%, #11151f);
+  }
+
+  html.dark :is(.bg-sky-50, [class^="bg-sky-50/"], [class*=" bg-sky-50/"], .bg-sky-100, [class^="bg-sky-100/"], [class*=" bg-sky-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-sky-500) 13%, #11151f);
+  }
+  html.dark :is(.border-sky-100, .border-sky-200, [class*="border-sky-200/"], .border-sky-300) {
+    border-color: color-mix(in srgb, var(--color-sky-400) 24%, transparent);
+  }
+  html.dark :is(.text-sky-600, .text-sky-700, .text-sky-800, .text-sky-900, .text-sky-950) {
+    color: var(--color-sky-300, #7dd3fc);
+  }
+  html.dark :is(.hover\:bg-sky-50:hover, .hover\:bg-sky-100:hover) {
+    background-color: color-mix(in srgb, var(--color-sky-500) 22%, #11151f);
+  }
+
+  html.dark :is(.bg-emerald-50, [class^="bg-emerald-50/"], [class*=" bg-emerald-50/"], .bg-emerald-100, [class^="bg-emerald-100/"], [class*=" bg-emerald-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-emerald-500) 12%, #11151f);
+  }
+  html.dark .bg-emerald-200:not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-emerald-500) 20%, #11151f);
+  }
+  html.dark :is(.border-emerald-100, .border-emerald-200, [class*="border-emerald-200/"], .border-emerald-300) {
+    border-color: color-mix(in srgb, var(--color-emerald-400) 24%, transparent);
+  }
+  html.dark :is(.text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900, .text-emerald-950) {
+    color: var(--color-emerald-300, #6ee7b7);
+  }
+  html.dark :is(.hover\:bg-emerald-50:hover, .hover\:bg-emerald-100:hover, [class*="hover:bg-emerald-100/"]:hover) {
+    background-color: color-mix(in srgb, var(--color-emerald-500) 21%, #11151f);
+  }
+
+  html.dark :is(.bg-amber-50, [class^="bg-amber-50/"], [class*=" bg-amber-50/"], .bg-amber-100, [class^="bg-amber-100/"], [class*=" bg-amber-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-amber-500) 12%, #11151f);
+  }
+  html.dark .bg-amber-200:not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-amber-500) 20%, #11151f);
+  }
+  html.dark :is(.border-amber-100, .border-amber-200, [class*="border-amber-200/"], .border-amber-300) {
+    border-color: color-mix(in srgb, var(--color-amber-400) 24%, transparent);
+  }
+  html.dark :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950) {
+    color: var(--color-amber-300, #fcd34d);
+  }
+  html.dark :is(.hover\:bg-amber-50:hover, [class*="hover:bg-amber-50/"]:hover, .hover\:bg-amber-100:hover, .hover\:bg-amber-200:hover) {
+    background-color: color-mix(in srgb, var(--color-amber-500) 21%, #11151f);
+  }
+
+  html.dark :is(.bg-rose-50, [class^="bg-rose-50/"], [class*=" bg-rose-50/"], .bg-rose-100, [class^="bg-rose-100/"], [class*=" bg-rose-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-rose-500) 13%, #11151f);
+  }
+  html.dark .bg-rose-200:not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-rose-500) 20%, #11151f);
+  }
+  html.dark :is(.border-rose-100, .border-rose-200, [class*="border-rose-200/"], .border-rose-300) {
+    border-color: color-mix(in srgb, var(--color-rose-400) 24%, transparent);
+  }
+  html.dark :is(.text-rose-600, .text-rose-700, .text-rose-800, .text-rose-900, .text-rose-950) {
+    color: var(--color-rose-300, #fda4af);
+  }
+  html.dark :is(.hover\:bg-rose-50:hover, [class*="hover:bg-rose-50/"]:hover, .hover\:bg-rose-100:hover, [class*="hover:bg-rose-100/"]:hover) {
+    background-color: color-mix(in srgb, var(--color-rose-500) 22%, #11151f);
+  }
+
+  html.dark :is(.bg-red-50, [class^="bg-red-50/"], [class*=" bg-red-50/"], .bg-red-100, [class^="bg-red-100/"], [class*=" bg-red-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-red-500) 13%, #11151f);
+  }
+  html.dark :is(.border-red-100, .border-red-200, [class*="border-red-200/"], .border-red-300) {
+    border-color: color-mix(in srgb, var(--color-red-400) 24%, transparent);
+  }
+  html.dark :is(.text-red-600, .text-red-700, .text-red-800, .text-red-900, .text-red-950) {
+    color: var(--color-red-300, #fca5a5);
+  }
+  html.dark :is(.hover\:bg-red-50:hover, .hover\:bg-red-100:hover) {
+    background-color: color-mix(in srgb, var(--color-red-500) 22%, #11151f);
+  }
+
+  html.dark :is(.bg-green-50, [class^="bg-green-50/"], [class*=" bg-green-50/"], .bg-green-100, [class^="bg-green-100/"], [class*=" bg-green-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-green-500) 12%, #11151f);
+  }
+  html.dark :is(.border-green-100, .border-green-200, [class*="border-green-200/"], .border-green-300) {
+    border-color: color-mix(in srgb, var(--color-green-400) 24%, transparent);
+  }
+  html.dark :is(.text-green-600, .text-green-700, .text-green-800, .text-green-900, .text-green-950) {
+    color: var(--color-green-300, #86efac);
+  }
+  html.dark :is(.hover\:bg-green-50:hover, .hover\:bg-green-100:hover) {
+    background-color: color-mix(in srgb, var(--color-green-500) 21%, #11151f);
+  }
+
+  html.dark :is(.bg-orange-50, [class^="bg-orange-50/"], [class*=" bg-orange-50/"], .bg-orange-100, [class^="bg-orange-100/"], [class*=" bg-orange-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-orange-500) 12%, #11151f);
+  }
+  html.dark :is(.border-orange-100, .border-orange-200, [class*="border-orange-200/"], .border-orange-300) {
+    border-color: color-mix(in srgb, var(--color-orange-400) 24%, transparent);
+  }
+  html.dark :is(.text-orange-600, .text-orange-700, .text-orange-800, .text-orange-900, .text-orange-950) {
+    color: var(--color-orange-300, #fdba74);
+  }
+  html.dark :is(.hover\:bg-orange-50:hover, .hover\:bg-orange-100:hover) {
+    background-color: color-mix(in srgb, var(--color-orange-500) 21%, #11151f);
+  }
+
+  html.dark :is(.bg-indigo-50, [class^="bg-indigo-50/"], [class*=" bg-indigo-50/"], .bg-indigo-100, [class^="bg-indigo-100/"], [class*=" bg-indigo-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-indigo-500) 14%, #11151f);
+  }
+  html.dark :is(.border-indigo-100, .border-indigo-200, [class*="border-indigo-200/"], .border-indigo-300) {
+    border-color: color-mix(in srgb, var(--color-indigo-400) 26%, transparent);
+  }
+  html.dark :is(.text-indigo-600, .text-indigo-700, .text-indigo-800, .text-indigo-900, .text-indigo-950) {
+    color: var(--color-indigo-300, #a5b4fc);
+  }
+  html.dark :is(.hover\:bg-indigo-50:hover, [class*="hover:bg-indigo-50/"]:hover, .hover\:bg-indigo-100:hover) {
+    background-color: color-mix(in srgb, var(--color-indigo-500) 22%, #11151f);
+  }
+
+  html.dark :is(.bg-purple-50, [class^="bg-purple-50/"], [class*=" bg-purple-50/"], .bg-purple-100, [class^="bg-purple-100/"], [class*=" bg-purple-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-purple-500) 14%, #11151f);
+  }
+  html.dark :is(.border-purple-100, .border-purple-200, [class*="border-purple-200/"], .border-purple-300) {
+    border-color: color-mix(in srgb, var(--color-purple-400) 26%, transparent);
+  }
+  html.dark :is(.text-purple-600, .text-purple-700, .text-purple-800, .text-purple-900, .text-purple-950) {
+    color: var(--color-purple-300, #d8b4fe);
+  }
+  html.dark :is(.hover\:bg-purple-50:hover, .hover\:bg-purple-100:hover, .hover\:bg-purple-200:hover) {
+    background-color: color-mix(in srgb, var(--color-purple-500) 22%, #11151f);
+  }
+
+  html.dark :is(.bg-pink-50, [class^="bg-pink-50/"], [class*=" bg-pink-50/"], .bg-pink-100, [class^="bg-pink-100/"], [class*=" bg-pink-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-pink-500) 14%, #11151f);
+  }
+  html.dark :is(.border-pink-100, .border-pink-200, [class*="border-pink-200/"], .border-pink-300) {
+    border-color: color-mix(in srgb, var(--color-pink-400) 26%, transparent);
+  }
+  html.dark :is(.text-pink-600, .text-pink-700, .text-pink-800, .text-pink-900, .text-pink-950) {
+    color: var(--color-pink-300, #f9a8d4);
+  }
+
+  html.dark :is(.bg-violet-50, [class^="bg-violet-50/"], [class*=" bg-violet-50/"], .bg-violet-100, [class^="bg-violet-100/"], [class*=" bg-violet-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-violet-500) 14%, #11151f);
+  }
+  html.dark :is(.border-violet-100, .border-violet-200, [class*="border-violet-200/"], .border-violet-300) {
+    border-color: color-mix(in srgb, var(--color-violet-400) 26%, transparent);
+  }
+  html.dark :is(.text-violet-600, .text-violet-700, .text-violet-800, .text-violet-900, .text-violet-950) {
+    color: var(--color-violet-300, #c4b5fd);
+  }
+
+  html.dark :is(.bg-yellow-50, [class^="bg-yellow-50/"], [class*=" bg-yellow-50/"], .bg-yellow-100, [class^="bg-yellow-100/"], [class*=" bg-yellow-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-yellow-500) 12%, #11151f);
+  }
+  html.dark :is(.border-yellow-100, .border-yellow-200, [class*="border-yellow-200/"], .border-yellow-300) {
+    border-color: color-mix(in srgb, var(--color-yellow-400) 24%, transparent);
+  }
+  html.dark :is(.text-yellow-600, .text-yellow-700, .text-yellow-800, .text-yellow-900, .text-yellow-950) {
+    color: var(--color-yellow-300, #fde047);
+  }
+
+  html.dark :is(.bg-cyan-50, [class^="bg-cyan-50/"], [class*=" bg-cyan-50/"], .bg-cyan-100, [class^="bg-cyan-100/"], [class*=" bg-cyan-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-cyan-500) 12%, #11151f);
+  }
+  html.dark :is(.border-cyan-100, .border-cyan-200, [class*="border-cyan-200/"], .border-cyan-300) {
+    border-color: color-mix(in srgb, var(--color-cyan-400) 24%, transparent);
+  }
+  html.dark :is(.text-cyan-600, .text-cyan-700, .text-cyan-800, .text-cyan-900, .text-cyan-950) {
+    color: var(--color-cyan-300, #67e8f9);
+  }
+
+  html.dark :is(.bg-teal-50, [class^="bg-teal-50/"], [class*=" bg-teal-50/"], .bg-teal-100, [class^="bg-teal-100/"], [class*=" bg-teal-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-teal-500) 12%, #11151f);
+  }
+  html.dark :is(.border-teal-100, .border-teal-200, [class*="border-teal-200/"], .border-teal-300) {
+    border-color: color-mix(in srgb, var(--color-teal-400) 24%, transparent);
+  }
+  html.dark :is(.text-teal-600, .text-teal-700, .text-teal-800, .text-teal-900, .text-teal-950) {
+    color: var(--color-teal-300, #5eead4);
+  }
+  html.dark :is(.hover\:bg-teal-50:hover, .hover\:bg-teal-100:hover) {
+    background-color: color-mix(in srgb, var(--color-teal-500) 21%, #11151f);
+  }
+
+  html.dark :is(.bg-brand-50, [class^="bg-brand-50/"], [class*=" bg-brand-50/"], .bg-brand-100, [class^="bg-brand-100/"], [class*=" bg-brand-100/"]):not([class*="dark:bg-"]) {
+    background-color: color-mix(in srgb, var(--color-brand-500) 14%, #11151f);
+  }
+  html.dark :is(.border-brand-100, .border-brand-200, [class*="border-brand-200/"], .border-brand-300) {
+    border-color: color-mix(in srgb, var(--color-brand-500) 30%, transparent);
+  }
+  html.dark :is(.text-brand-600, .text-brand-700, .text-brand-800, .text-brand-900) {
+    color: #93c5fd;
+  }
+  html.dark :is(.hover\:bg-brand-50:hover, [class*="hover:bg-brand-50/"]:hover, .hover\:bg-brand-100:hover) {
+    background-color: color-mix(in srgb, var(--color-brand-500) 23%, #11151f);
+  }
 }

@@ -30,8 +30,8 @@ export function ThemeToggle() {
   return (
     <button type="button" onClick={toggle} aria-label="Modo oscuro" aria-pressed={dark}
       title={dark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
-      className="no-print inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
-      {dark ? <Sun size={20} aria-hidden="true" /> : <Moon size={20} aria-hidden="true" />}
+      className="no-print inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+      {dark ? <Sun size={18} aria-hidden="true" className="text-amber-400" /> : <Moon size={18} aria-hidden="true" />}
       <span className="hidden xl:inline">{dark ? "Modo claro" : "Modo oscuro"}</span>
     </button>
   );
