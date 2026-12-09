@@ -193,6 +193,13 @@ test('meta-ads-sheet history merges USD sheet rows with ARS 1-ZONO and 2-ZONO Me
           }),
         };
       }
+      if (u.pathname.includes('/act_1394734138968323/insights')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [] }),
+        };
+      }
       throw new Error(`Unexpected fetch: ${input}`);
     },
     require: mod => {

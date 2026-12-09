@@ -4,6 +4,7 @@ export { calculateRechargePlan, rechargeNotice } from './metaRecharge.mjs';
 export const zonoAccounts = [
   { id: 'act_2361501517627802', name: '1-ZONO' },
   { id: 'act_942497128185607', name: '2-ZONO' },
+  { id: 'act_1394734138968323', name: '3-ZONO' },
 ];
 
 export const activityFields = 'activities.limit(100){event_time,event_type,extra_data}';

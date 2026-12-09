@@ -55,11 +55,12 @@ function resolveAccountConfigs(raw: string | null): AccountConfig[] | null {
     if (normalized === 'default' || normalized === 's731.04' || normalized === 's731' || normalized === primaryAccountId.toLowerCase()) {
         return primaryToken ? [{ id: primaryAccountId, expectedCurrency: 'USD', token: primaryToken, version: primaryVersion }] : [];
     }
-    if (normalized === '1-zono' || normalized === '1zono' || normalized === 'act_2361501517627802') {
-        return zonoToken ? [{ id: 'act_2361501517627802', fallbackName: '1-ZONO', expectedCurrency: 'ARS', token: zonoToken, version: zonoVersion }] : [];
-    }
-    if (normalized === '2-zono' || normalized === '2zono' || normalized === 'act_942497128185607') {
-        return zonoToken ? [{ id: 'act_942497128185607', fallbackName: '2-ZONO', expectedCurrency: 'ARS', token: zonoToken, version: zonoVersion }] : [];
+    const matchedZono = zonoAccounts.find(zono => {
+        const lowerName = zono.name.toLowerCase();
+        return normalized === lowerName || normalized === lowerName.replace(/-/g, '') || normalized === zono.id.toLowerCase();
+    });
+    if (matchedZono) {
+        return zonoToken ? [{ id: matchedZono.id, fallbackName: matchedZono.name, expectedCurrency: 'ARS', token: zonoToken, version: zonoVersion }] : [];
     }
     return null;
 }

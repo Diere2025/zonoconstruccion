@@ -61,13 +61,13 @@ export async function readRechargeDemand(id, token, fetcher, now) {
 }
 
 export function calculateRechargePlan(accounts, now = new Date()) {
-  if (accounts.length !== 2 || accounts.some(a => !a || !Number.isFinite(a.available) || !Number.isFinite(a.demand))) {
+  if (!Array.isArray(accounts) || accounts.length === 0 || accounts.some(a => !a || !Number.isFinite(a.available) || !Number.isFinite(a.demand))) {
     return { ready: false, urgent: false };
   }
   const weekday = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(now);
   const isSunday = weekday === 'Sun';
   const cap = weekday === 'Sat' ? 1000000 : 1350000;
-  const units = [0, 0];
+  const units = accounts.map(() => 0);
   for (let n = 0; n < Math.floor(cap / grossStep); n++) {
     let chosen = -1;
     let lowest = 1;
@@ -84,7 +84,7 @@ export function calculateRechargePlan(accounts, now = new Date()) {
     demand: account.demand,
     load: units[i] * step,
   }));
-  const net = (units[0] + units[1]) * step;
+  const net = units.reduce((sum, u) => sum + u, 0) * step;
   const fee = net / 20;
   const total = net + fee;
   const short = items.reduce((sum, item) => sum + Math.max(0, item.demand - item.available - item.load), 0);

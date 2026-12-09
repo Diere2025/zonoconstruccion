@@ -83,9 +83,19 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
       ],
     },
   };
+  const thirdZonoAccount = {
+    id: 'act_1394734138968323', currency: 'ARS', is_prepay_account: true,
+    balance: '0', spend_cap: '40000000', amount_spent: '10000000',
+    activities: {
+      data: [
+        { event_type: 'funding_event_successful', event_time: '2026-11-25T03:00:00Z', extra_data: '{"amount":30000000,"currency":"ARS"}' },
+      ],
+    },
+  };
   const adsetsByAccount = {
     act_2361501517627802: [{ id: 's1', status: 'ACTIVE', campaign: { id: 'c1', effective_status: 'ACTIVE', daily_budget: '15000000' } }],
     act_942497128185607: [{ id: 's2', status: 'ACTIVE', campaign: { id: 'c2', effective_status: 'ACTIVE', daily_budget: '20000000' } }],
+    act_1394734138968323: [{ id: 's3', status: 'ACTIVE', campaign: { id: 'c3', effective_status: 'ACTIVE', daily_budget: '10000000' } }],
   };
 
   const { POST } = loadWebhook({
@@ -117,6 +127,9 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
         if (parsed.pathname.endsWith('/act_942497128185607')) {
           return Response.json(secondZonoAccount);
         }
+        if (parsed.pathname.endsWith('/act_1394734138968323')) {
+          return Response.json(thirdZonoAccount);
+        }
         throw new Error(`Unexpected Meta URL: ${url}`);
       }
       if (parsed.hostname === 'api.telegram.org') messages.push(JSON.parse(options.body));
@@ -138,11 +151,12 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   assert.equal((await send('/cargas@ModificacionesZono_Bot')).status, 200);
   assert.equal(messages[0].reply_to_message_id, 45);
   assert.equal(messages[0].parse_mode, 'HTML');
-  assert.equal(metaQueries, 2);
+  assert.equal(metaQueries, 3);
   assert.doesNotMatch(messages[0].text, /S731\.04/);
   assert.match(messages[0].text, /Últimas cargas Meta \(ARS\)/);
   assert.match(messages[0].text, /<b>1-ZONO<\/b>\n• 24\/11\/2026 21:08 — <b>\+\$200\.000<\/b>/);
   assert.match(messages[0].text, /<b>2-ZONO<\/b>\n• 24\/11\/2026 23:00 — <b>\+\$549\.494<\/b>/);
+  assert.match(messages[0].text, /<b>3-ZONO<\/b>\n• 25\/11\/2026 00:00 — <b>\+\$300\.000<\/b>/);
   assert.doesNotMatch(messages[0].text, /50\.000/);
 
   // /saldo covered (no recharge needed)
@@ -154,6 +168,7 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   assert.match(messages[1].text, /<b>1-ZONO<\/b>\n• Disponible: <b>\$785\.587<\/b> · Previsto:/);
   assert.match(messages[1].text, /Último pago: 24\/11 21:08 \(\+\$200\.000\)/);
   assert.match(messages[1].text, /<b>2-ZONO<\/b>\n• Disponible: <b>\$549\.999<\/b> · Previsto:/);
+  assert.match(messages[1].text, /<b>3-ZONO<\/b>\n• Disponible: <b>\$300\.000<\/b> · Previsto:/);
   assert.match(messages[1].text, /Historial: \/cargas/);
 
   // /saldo with spend_cap = 0
@@ -174,6 +189,9 @@ test('buildZonoTelegramReport formats recharge-needed and urgent alerts with tim
   const fetcher = async url => {
     const parsed = new URL(url);
     if (parsed.pathname.endsWith('/adsets')) {
+      if (parsed.pathname.includes('/act_1394734138968323/')) {
+        return Response.json({ data: [] });
+      }
       return Response.json({
         data: [{ id: 's1', status: 'ACTIVE', campaign: { id: 'c1', effective_status: 'ACTIVE', daily_budget: '40000000' } }],
       });
@@ -185,9 +203,15 @@ test('buildZonoTelegramReport formats recharge-needed and urgent alerts with tim
         balance: '0', spend_cap: '10000000', amount_spent: '0', activities: { data: [] },
       });
     }
+    if (parsed.pathname.endsWith('/act_942497128185607')) {
+      return Response.json({
+        id: 'act_942497128185607', currency: 'ARS', is_prepay_account: true,
+        balance: '0', spend_cap: '50000000', amount_spent: '0', activities: { data: [] },
+      });
+    }
     return Response.json({
-      id: 'act_942497128185607', currency: 'ARS', is_prepay_account: true,
-      balance: '0', spend_cap: '50000000', amount_spent: '0', activities: { data: [] },
+      id: 'act_1394734138968323', currency: 'ARS', is_prepay_account: true,
+      balance: '0', spend_cap: '20000000', amount_spent: '0', activities: { data: [] },
     });
   };
   const report = await zonoBalance.buildZonoTelegramReport({

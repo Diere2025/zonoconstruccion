@@ -115,7 +115,7 @@ test('the November close separately values the documented Meta difference withou
   assert.equal(differentSpend.days.find(row => row.day === day).unvaluedUsd, 13.54);
 });
 
-test('readAdvertising fetches 1-ZONO and 2-ZONO daily ARS spend alongside S731.04', async () => {
+test('readAdvertising fetches 1-ZONO, 2-ZONO and 3-ZONO daily ARS spend alongside S731.04', async () => {
   const zonoBalance = require('../src/lib/metaZonoBalance.mjs');
   const serverExports = {};
   const serverSource = fs.readFileSync('src/lib/eerrNative/advertisingServer.ts', 'utf8');
@@ -136,6 +136,11 @@ test('readAdvertising fetches 1-ZONO and 2-ZONO daily ARS spend alongside S731.0
       assert.equal(options.headers.Authorization, 'Bearer zono-token');
       if (p.endsWith('/insights')) return { ok: true, json: async () => ({ data: [{ date_start: '2026-10-02', spend: '30000' }] }) };
       return { ok: true, json: async () => ({ id: 'act_942497128185607', name: '2-ZONO', currency: 'ARS', timezone_name: 'America/Argentina/Buenos_Aires', spend_cap: '710608901', amount_spent: '655608987' }) };
+    }
+    if (p.includes('/act_1394734138968323')) {
+      assert.equal(options.headers.Authorization, 'Bearer zono-token');
+      if (p.endsWith('/insights')) return { ok: true, json: async () => ({ data: [{ date_start: '2026-10-02', spend: '15000' }] }) };
+      return { ok: true, json: async () => ({ id: 'act_1394734138968323', name: '3-ZONO', currency: 'ARS', timezone_name: 'America/Argentina/Buenos_Aires', spend_cap: '25000000', amount_spent: '10000000' }) };
     }
     throw new Error('Unexpected URL ' + url);
   };
@@ -173,7 +178,7 @@ test('readAdvertising fetches 1-ZONO and 2-ZONO daily ARS spend alongside S731.0
   const req = new Request('https://erp.test/api/admin/finanzas/eerr-native', { headers: { authorization: 'Bearer sess' } });
   const adv = await serverExports.readAdvertising(db, req, ['2026-10-01', '2026-10-02']);
   assert.equal(adv.account, 'S731.04');
-  assert.equal(adv.arsAccounts.length, 2);
+  assert.equal(adv.arsAccounts.length, 3);
   assert.equal(adv.arsAccounts[0].account, '1-ZONO');
   assert.equal(adv.arsAccounts[0].availableArs, 200000);
   assert.equal(adv.arsAccounts[0].feeRate, 0.05);
@@ -188,4 +193,11 @@ test('readAdvertising fetches 1-ZONO and 2-ZONO daily ARS spend alongside S731.0
   assert.equal(adv.arsAccounts[1].days[0].feeArs, 0);
   assert.equal(adv.arsAccounts[1].days[1].spendArs, 30000);
   assert.equal(adv.arsAccounts[1].days[1].feeArs, 1500);
+  assert.equal(adv.arsAccounts[2].account, '3-ZONO');
+  assert.equal(adv.arsAccounts[2].availableArs, 150000);
+  assert.equal(adv.arsAccounts[2].feeRate, 0.05);
+  assert.equal(adv.arsAccounts[2].days[0].spendArs, 0);
+  assert.equal(adv.arsAccounts[2].days[0].feeArs, 0);
+  assert.equal(adv.arsAccounts[2].days[1].spendArs, 15000);
+  assert.equal(adv.arsAccounts[2].days[1].feeArs, 750);
 });

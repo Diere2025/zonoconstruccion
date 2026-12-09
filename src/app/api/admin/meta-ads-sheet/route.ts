@@ -433,7 +433,7 @@ export async function GET(request: Request) {
         });
       });
 
-      // Also fetch ARS accounts (1-ZONO, 2-ZONO) daily campaign insights from Meta Graph API
+      // Also fetch ARS accounts (1-ZONO, 2-ZONO, 3-ZONO) daily campaign insights from Meta Graph API
       const zonoWarnings: string[] = [];
       const zonoToken = process.env.META_ZONO_ACCESS_TOKEN;
       if (zonoToken) {

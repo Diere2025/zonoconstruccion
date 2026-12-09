@@ -48,7 +48,7 @@ test('history errors retain the server diagnosis and reject incomplete data', as
  await assert.rejects(lib.readHistoryResponse({ok:true,status:200,json:async()=>({summary:{},records:[]})}), /incompleta/);
 });
 
-test('multi-account live read combines USD S731.04 with ARS 1-ZONO and 2-ZONO without converting ARS by exchange rate', async () => {
+test('multi-account live read combines USD S731.04 with ARS 1-ZONO, 2-ZONO and 3-ZONO without converting ARS by exchange rate', async () => {
  const zonoBalance=require('../src/lib/metaZonoBalance.mjs');
  const fetch=async input=>{
   const u=new URL(input);
@@ -73,16 +73,23 @@ test('multi-account live read combines USD S731.04 with ARS 1-ZONO and 2-ZONO wi
    if(p.endsWith('/activities'))return {ok:true,json:async()=>({data:[]})};
    return {ok:true,json:async()=>({name:'2-ZONO',currency:'ARS',timezone_name:'America/Argentina/Buenos_Aires',account_status:1,spend_cap:'710608901',amount_spent:'655608987'})};
   }
+  if(p.includes('/act_1394734138968323')){
+   assert.equal(u.searchParams.get('access_token'),'zono-token');
+   if(p.endsWith('/insights'))return {ok:true,json:async()=>({data:[{campaign_id:'c_ars3',campaign_name:'(Termo)',ad_id:'a_ars3',ad_name:'Ad ARS 3',spend:'10000',frequency:'1.1',actions:[{action_type:'onsite_conversion.messaging_conversation_started_7d',value:'2'}]}]})};
+   if(p.endsWith('/ads'))return {ok:true,json:async()=>({data:[{id:'a_ars3',name:'Ad ARS 3',effective_status:'ACTIVE',campaign:{id:'c_ars3',name:'(Termo)',effective_status:'ACTIVE',daily_budget:'2000000'}}]})};
+   if(p.endsWith('/activities'))return {ok:true,json:async()=>({data:[]})};
+   return {ok:true,json:async()=>({name:'3-ZONO',currency:'ARS',timezone_name:'America/Argentina/Buenos_Aires',account_status:1,spend_cap:'30000000',amount_spent:'15000000'})};
+  }
   throw new Error('Unexpected URL ' + input);
  };
  const route=compile('src/app/api/admin/meta-ads-live/route.ts',{fetch,process:{env:{META_ACCESS_TOKEN:'usd-token',META_AD_ACCOUNT_ID:'act_test',META_ZONO_ACCESS_TOKEN:'zono-token'}},require(name){if(name==='next/server')return {NextResponse:{json:(body,options)=>({body,options})}};if(name==='@/lib/meta-ads-review')return lib;if(name==='@/lib/metaZonoBalance.mjs')return zonoBalance;if(name==='@/lib/metaAdAccountLoads')return {extractMetaLoadsFromActivities:()=>[],persistMetaLoads:async()=>({total:0,inserted:0,updated:0})};throw Error(name);}});
  const r=await route.GET({url:'https://local/api?exchangeRate=1500'});
- assert.equal(r.body.accounts.length,3);
- // USD: 10 * 1500 = 15000 ARS; 1-ZONO: 30000 ARS; 2-ZONO: 20000 ARS -> Total 65000 ARS
- assert.equal(r.body.summary.totalSpendArs,65000);
+ assert.equal(r.body.accounts.length,4);
+ // USD: 10 * 1500 = 15000 ARS; 1-ZONO: 30000 ARS; 2-ZONO: 20000 ARS; 3-ZONO: 10000 ARS -> Total 75000 ARS
+ assert.equal(r.body.summary.totalSpendArs,75000);
  assert.equal(r.body.summary.totalSpendUsdNative,10);
- assert.equal(r.body.summary.totalSpendArsNative,50000);
- assert.equal(r.body.summary.totalMessages,11);
+ assert.equal(r.body.summary.totalSpendArsNative,60000);
+ assert.equal(r.body.summary.totalMessages,13);
  const zono1=r.body.campaigns.find(c=>c.accountName==='1-ZONO');
  assert.equal(zono1.currency,'ARS');
  assert.equal(zono1.spendArs,30000);
@@ -91,5 +98,5 @@ test('multi-account live read combines USD S731.04 with ARS 1-ZONO and 2-ZONO wi
  const React=require('react');const {renderToStaticMarkup}=require('react-dom/server');
  const Component=compile('src/components/admin/MetaReview.tsx',{require(name){return name==='@/lib/meta-ads-review'?lib:require(name);}}).default;
  const html=renderToStaticMarkup(React.createElement(Component,{campaigns:r.body.campaigns,data:r.body,targets:{},setTarget(){},fresh:true,detailsOpen:false,onDetailsOpenChange(){}}));
- assert.match(html,/S731\.04/);assert.match(html,/1-ZONO/);assert.match(html,/2-ZONO/);
+ assert.match(html,/S731\.04/);assert.match(html,/1-ZONO/);assert.match(html,/2-ZONO/);assert.match(html,/3-ZONO/);
 });

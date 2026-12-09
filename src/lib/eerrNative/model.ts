@@ -126,7 +126,7 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
   }
   const legacyMpInterest = isMpInterest && m.category === 'Intereses ganados' && m.businessUnit === 'Mov. Financiero';
   if(m.businessUnit&&m.businessUnit.toUpperCase()!=='ZONO'&&!legacyMpInterest){skip('Otra unidad de negocio');continue;}
-  if(metaCategory(m.category) && (!advertising?.purchaseReferences || /\b(meta|facebook|facebk|merco|1-zono|2-zono)\b/i.test(m.concept))){
+  if(metaCategory(m.category) && (!advertising?.purchaseReferences || /\b(meta|facebook|facebk|merco|1-zono|2-zono|3-zono)\b/i.test(m.concept))){
    if(m.currency==='ARS'&&['ingreso','egreso'].includes(m.type)){
     const signed=(m.type==='egreso'?1:-1)*(cents(m.amount)-cents(m.personal));
     excludedExpenseByProvision[m.category]=(excludedExpenseByProvision[m.category]||0)+signed;
