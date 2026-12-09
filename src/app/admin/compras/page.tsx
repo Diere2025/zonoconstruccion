@@ -2219,7 +2219,7 @@ export default function ComprasAdminPage() {
     // Fetch fresh stock levels from active, non-discontinued products
     const { data: latestProducts, error: prodErr } = await supabase
       .from('products')
-      .select('id, name, sku, stock_physical, stock_reserved, stock_current, price, cost_price, category, is_active, is_discontinued')
+      .select('id, name, sku, stock_physical, stock_reserved, stock_current, price, cost_price, unified_cost, category, is_active, is_discontinued')
       .eq('is_active', true)
       .eq('is_discontinued', false);
 
@@ -2536,7 +2536,8 @@ export default function ComprasAdminPage() {
       if (item.productId !== productId) return item;
       const supOpt = item.availableSuppliers.find(s => s.supplierId === newSupplierId);
       const supObj = suppliers.find(s => s.id === newSupplierId);
-      const nextCost = supOpt && supOpt.purchaseCost > 0 ? supOpt.purchaseCost : item.unitCost;
+      const hasSupplierCost = Boolean(supOpt && supOpt.purchaseCost > 0);
+      const nextCost = hasSupplierCost ? supOpt!.purchaseCost : item.unitCost;
       const nextLead = supOpt ? supOpt.leadTimeDays : (Number(supObj?.delivery_time_days) || 5);
       const nextSafety = supOpt ? supOpt.safetyStockDays : (Number(supObj?.safety_stock_days) || 7);
 
@@ -2546,6 +2547,8 @@ export default function ComprasAdminPage() {
           supplierId: newSupplierId,
           supplierName: supOpt?.supplierName || supObj?.name || 'Sin proveedor asignado',
           unitCost: nextCost,
+          costSource: hasSupplierCost ? 'supplier' : item.costSource,
+          isEstimatedCost: hasSupplierCost ? false : item.isEstimatedCost,
           leadTimeDays: nextLead,
           safetyStockDays: nextSafety,
         },
@@ -2595,11 +2598,19 @@ export default function ComprasAdminPage() {
       return `• 1 OC para ${sName}: ${items.length} prod. (${units} u.) — ${formatPrice(sub)}`;
     });
 
+    const estimatedItems = withSupplier.filter(it => it.isEstimatedCost);
+    const estimatedWarning = estimatedItems.length > 0
+      ? `\n\n⚠️ ATENCIÓN: ${estimatedItems.length} producto(s) NO tienen costo real cargado y se está usando un costo estimado (70% del precio de venta):\n${estimatedItems
+          .slice(0, 8)
+          .map(it => `• ${it.name}: ${formatPrice(it.unitCost)} (estimado)`)
+          .join('\n')}${estimatedItems.length > 8 ? `\n... y ${estimatedItems.length - 8} más.` : ''}\nCargá el costo real en el producto o corregilo en la OC antes de enviarla.`
+      : '';
+
     const msg = supEntries.length === 1
-      ? `¿Confirmás generar la Orden de Compra para ${supEntries[0][1][0]?.supplierName || 'el proveedor seleccionado'}?\n\n${breakdownLines[0]}`
+      ? `¿Confirmás generar la Orden de Compra para ${supEntries[0][1][0]?.supplierName || 'el proveedor seleccionado'}?\n\n${breakdownLines[0]}${estimatedWarning}`
       : `Se generarán ${supEntries.length} Órdenes de Compra POR SEPARADO (una por cada proveedor):\n\n${breakdownLines.join('\n')}${
           withoutSupplier.length > 0 ? `\n\n(${withoutSupplier.length} artículo(s) sin proveedor asignado serán omitidos).` : ''
-        }\n\n¿Confirmás la generación?`;
+        }${estimatedWarning}\n\n¿Confirmás la generación?`;
 
     if (!confirm(msg)) return;
 
@@ -2905,9 +2916,17 @@ export default function ComprasAdminPage() {
       return `• 1 OC para ${sName}: ${items.length} prod. (${units} u.) — ${formatPrice(sub)}`;
     });
 
+    const estimatedItems = itemsToOrder.filter(it => it.isEstimatedCost);
+    const estimatedWarning = estimatedItems.length > 0
+      ? `\n\n⚠️ ATENCIÓN: ${estimatedItems.length} producto(s) NO tienen costo real cargado y se está usando un costo estimado (70% del precio de venta):\n${estimatedItems
+          .slice(0, 8)
+          .map(it => `• ${it.name}: ${formatPrice(it.unitCost)} (estimado)`)
+          .join('\n')}${estimatedItems.length > 8 ? `\n... y ${estimatedItems.length - 8} más.` : ''}\nCargá el costo real en el producto o corregilo en la OC antes de enviarla.`
+      : '';
+
     const confirmMsg = supEntries.length === 1
-      ? `¿Confirmás la generación de la Orden de Compra para ${supEntries[0][1][0]?.supplierName || suppliers.find(s => s.id === supEntries[0][0])?.name || 'el proveedor'}?\n\n${breakdownLines[0]}`
-      : `Se generarán ${supEntries.length} Órdenes de Compra POR SEPARADO (una por cada proveedor):\n\n${breakdownLines.join('\n')}\n\n¿Confirmás la generación?`;
+      ? `¿Confirmás la generación de la Orden de Compra para ${supEntries[0][1][0]?.supplierName || suppliers.find(s => s.id === supEntries[0][0])?.name || 'el proveedor'}?\n\n${breakdownLines[0]}${estimatedWarning}`
+      : `Se generarán ${supEntries.length} Órdenes de Compra POR SEPARADO (una por cada proveedor):\n\n${breakdownLines.join('\n')}${estimatedWarning}\n\n¿Confirmás la generación?`;
 
     if (!confirm(confirmMsg)) {
       return;
@@ -2990,7 +3009,15 @@ export default function ComprasAdminPage() {
     const intervals = Number(staggeredInterval) || 15;
     const deliveries = Number(staggeredDeliveriesCount) || 4;
 
-    if (!confirm(`¿Confirmás la división del pedido en ${deliveries} entregas separadas por ${intervals} días?`)) {
+    const estimatedItems = itemsToOrder.filter(it => it.isEstimatedCost);
+    const estimatedWarning = estimatedItems.length > 0
+      ? `\n\n⚠️ ATENCIÓN: ${estimatedItems.length} producto(s) NO tienen costo real cargado (usando estimado 70% del precio de venta):\n${estimatedItems
+          .slice(0, 8)
+          .map(it => `• ${it.name}: ${formatPrice(it.unitCost)} (estimado)`)
+          .join('\n')}${estimatedItems.length > 8 ? `\n... y ${estimatedItems.length - 8} más.` : ''}`
+      : '';
+
+    if (!confirm(`¿Confirmás la división del pedido en ${deliveries} entregas separadas por ${intervals} días?${estimatedWarning}`)) {
       return;
     }
 
@@ -7941,9 +7968,17 @@ export default function ComprasAdminPage() {
 
                                         <td className="py-2 px-3 text-right">
                                           <p className="text-slate-900 font-black">{formatPrice(item.subtotal)}</p>
-                                          <span className="text-[9px] text-slate-400 font-normal block">
+                                          <span className={`text-[9px] font-normal block ${item.isEstimatedCost ? 'text-rose-600 font-bold' : 'text-slate-400'}`}>
                                             c/u {formatPrice(item.unitCost)}
                                           </span>
+                                          {item.isEstimatedCost && (
+                                            <span
+                                              title="Este producto no tiene costo real cargado. Se está estimando como el 70% del precio de venta."
+                                              className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-bold"
+                                            >
+                                              {item.costSource === 'missing' ? 'Sin costo' : 'Costo est. (70%)'}
+                                            </span>
+                                          )}
                                         </td>
                                       </tr>
                                     );
@@ -8695,7 +8730,19 @@ export default function ComprasAdminPage() {
                                 }`}
                               />
                             </td>
-                            <td className="p-4 text-right font-normal">{formatPrice(item.unitCost)}</td>
+                            <td className="p-4 text-right font-normal">
+                              <span className={item.isEstimatedCost ? 'text-rose-600 font-bold' : ''}>
+                                {formatPrice(item.unitCost)}
+                              </span>
+                              {item.isEstimatedCost && (
+                                <span
+                                  title="Este producto no tiene costo real cargado. Se está estimando como el 70% del precio de venta."
+                                  className="block mt-0.5 text-[9px] font-bold text-rose-700"
+                                >
+                                  {item.costSource === 'missing' ? 'Sin costo real' : 'Estimado (70% precio)'}
+                                </span>
+                              )}
+                            </td>
                             <td className="p-4 text-right text-slate-900">{formatPrice(item.subtotal)}</td>
                           </tr>
                         );

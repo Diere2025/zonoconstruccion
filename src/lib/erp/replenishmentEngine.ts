@@ -88,6 +88,8 @@ export interface ReplenishmentItemResult {
   quantitySuggested: number;
   quantityDefaultSuggested: number;
   unitCost: number;
+  costSource: 'cost_price' | 'unified_cost' | 'supplier' | 'estimated_70_price' | 'missing';
+  isEstimatedCost: boolean;
   subtotal: number;
   abcClass: 'A' | 'B' | 'C';
   totalQtySold: number;
@@ -667,12 +669,25 @@ export function buildReplenishmentAnalysis(params: {
 
     // Determine unit cost
     let purchaseCost = 0;
+    let costSource: ReplenishmentItemResult['costSource'] = 'missing';
+    let isEstimatedCost = false;
     if (p.cost_price && Number(p.cost_price) > 0) {
       purchaseCost = Number(p.cost_price);
+      costSource = 'cost_price';
+    } else if (p.unified_cost && Number(p.unified_cost) > 0) {
+      purchaseCost = Number(p.unified_cost);
+      costSource = 'unified_cost';
     } else if (chosenSupplier && chosenSupplier.purchaseCost > 0) {
       purchaseCost = chosenSupplier.purchaseCost;
+      costSource = 'supplier';
+    } else if (Number(p.price) > 0) {
+      purchaseCost = Math.round(Number(p.price) * 0.7 * 100) / 100;
+      costSource = 'estimated_70_price';
+      isEstimatedCost = true;
     } else {
-      purchaseCost = Number(p.price) * 0.7;
+      purchaseCost = 0;
+      costSource = 'missing';
+      isEstimatedCost = true;
     }
 
     const includeOutlierSpike = overridesByProduct[p.id]?.includeOutlierSpike ?? !defaultSmoothOutliers;
@@ -722,6 +737,8 @@ export function buildReplenishmentAnalysis(params: {
         outlierInfo,
         includeOutlierSpike,
         unitCost: purchaseCost,
+        costSource,
+        isEstimatedCost,
       },
       historyMode,
       customDays,
