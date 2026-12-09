@@ -1144,7 +1144,11 @@ export default function ComprasAdminPage() {
     }
   };
 
-  const handleCancelPOLine = async (itemId: string, poId: string) => {
+  const handleCancelPOLine = async (itemId: string, poId: string, quantityReceived = 0) => {
+    if (Number(quantityReceived) > 0) {
+      alert(`No podés cancelar esta línea porque ya tiene ${quantityReceived} unidades recibidas.\n\nSi necesitás corregir las cantidades, editá primero la recepción asociada o alineá la cantidad pedida.`);
+      return;
+    }
     const confirm = window.confirm("¿Estás seguro de que deseas cancelar esta línea de pedido?");
     if (!confirm) return;
     
@@ -1157,6 +1161,24 @@ export default function ComprasAdminPage() {
         .eq('id', itemId);
 
       if (error) throw error;
+
+      const { data: allItems, error: allItemsErr } = await supabase
+        .from('purchase_order_items')
+        .select('*')
+        .eq('purchase_order_id', poId);
+      if (allItemsErr) throw allItemsErr;
+
+      const nonCancelled = (allItems || []).filter(i => i.status !== 'Cancelado');
+      const allFulfilled = nonCancelled.length > 0 && nonCancelled.every(i => Number(i.quantity_received) >= Number(i.quantity_ordered) && Number(i.quantity_ordered) > 0);
+      const anyReceived = nonCancelled.some(i => Number(i.quantity_received) > 0);
+      const newPoStatus = nonCancelled.length === 0 ? 'Cancelado' : (allFulfilled ? 'Cumplido' : (anyReceived ? 'Parcial' : 'Pendiente'));
+      const newTotalAmount = nonCancelled.reduce((acc, i) => acc + (Number(i.quantity_ordered) * Number(i.unit_cost)), 0);
+
+      const { error: poUpdErr } = await supabase
+        .from('purchase_orders')
+        .update({ total_amount: newTotalAmount, status: newPoStatus })
+        .eq('id', poId);
+      if (poUpdErr) throw poUpdErr;
 
       // Actualizar localmente el mapa de ítems
       setPoItemsMap(prev => {
@@ -1175,6 +1197,67 @@ export default function ComprasAdminPage() {
     } catch (err: any) {
       console.error("Error al cancelar línea:", err);
       alert("Error al cancelar línea: " + err.message);
+    }
+  };
+
+  const handleReactivatePOLine = async (item: any, poId: string) => {
+    const confirm = window.confirm(`¿Reactivar la línea "${item.raw_product_name}"?\n\nVolverá a sumarse al total de la Orden de Compra y a quedar disponible según lo ya recibido.`);
+    if (!confirm) return;
+
+    try {
+      const qtyOrdered = Number(item.quantity_ordered) || 0;
+      const qtyReceived = Number(item.quantity_received) || 0;
+      const reactivatedStatus = qtyReceived >= qtyOrdered && qtyOrdered > 0
+        ? 'Cumplido'
+        : qtyReceived > 0
+          ? 'Parcial'
+          : 'Pendiente';
+
+      const { error } = await supabase
+        .from('purchase_order_items')
+        .update({ status: reactivatedStatus })
+        .eq('id', item.id);
+
+      if (error) throw error;
+
+      const { data: allItems, error: allItemsErr } = await supabase
+        .from('purchase_order_items')
+        .select('*')
+        .eq('purchase_order_id', poId);
+      if (allItemsErr) throw allItemsErr;
+
+      const nonCancelled = (allItems || []).filter(i => i.status !== 'Cancelado');
+      const allFulfilled = nonCancelled.length > 0 && nonCancelled.every(i => Number(i.quantity_received) >= Number(i.quantity_ordered) && Number(i.quantity_ordered) > 0);
+      const anyReceived = nonCancelled.some(i => Number(i.quantity_received) > 0);
+      const newPoStatus = nonCancelled.length === 0 ? 'Cancelado' : (allFulfilled ? 'Cumplido' : (anyReceived ? 'Parcial' : 'Pendiente'));
+      const newTotalAmount = nonCancelled.reduce((acc, i) => acc + (Number(i.quantity_ordered) * Number(i.unit_cost)), 0);
+
+      const { error: poUpdErr } = await supabase
+        .from('purchase_orders')
+        .update({ total_amount: newTotalAmount, status: newPoStatus })
+        .eq('id', poId);
+      if (poUpdErr) throw poUpdErr;
+
+      setPoItemsMap(prev => {
+        const updated = { ...prev };
+        if (updated[poId]) {
+          updated[poId] = updated[poId].map(it =>
+            it.id === item.id ? { ...it, status: reactivatedStatus } : it
+          );
+        }
+        return updated;
+      });
+      if (selectedPO?.id === poId) {
+        setSelectedPO((prev: any) => prev ? { ...prev, status: newPoStatus, total_amount: newTotalAmount } : prev);
+        setPoItemsDetail(prev => prev.map(it => it.id === item.id ? { ...it, status: reactivatedStatus } : it));
+      }
+
+      const sheetOk = await autoPushPOsToSheet([poId]);
+      alert("Línea reactivada exitosamente." + (sheetOk ? " Reflejada en la planilla." : " La copia en planilla necesita reintento."));
+      loadAllData(true);
+    } catch (err: any) {
+      console.error("Error al reactivar línea:", err);
+      alert("Error al reactivar línea: " + err.message);
     }
   };
 
@@ -1474,6 +1557,7 @@ export default function ComprasAdminPage() {
         unitCost: Number(item.unit_cost),
         catalogCost: Number(item.product?.cost_price || 0),
         status: item.status,
+        shortfall_closed: Boolean(item.shortfall_closed),
         notes: item.notes || "",
         isNew: false
       }));
@@ -5009,12 +5093,25 @@ export default function ComprasAdminPage() {
                                                     type="button"
                                                     onClick={(e) => {
                                                       e.stopPropagation();
-                                                      handleCancelPOLine(item.id, po.id);
+                                                      handleCancelPOLine(item.id, po.id, item.quantity_received);
                                                     }}
                                                     className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-all"
                                                     title="Cancelar Línea"
                                                   >
                                                     <X className="w-3.5 h-3.5" />
+                                                  </button>
+                                                )}
+                                                {item.status === 'Cancelado' && po.status !== 'Cancelado' && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      handleReactivatePOLine(item, po.id);
+                                                    }}
+                                                    className="px-2 py-0.5 text-[9px] font-black uppercase text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded transition-all whitespace-nowrap flex items-center gap-1"
+                                                    title="Reactivar línea cancelada"
+                                                  >
+                                                    <RotateCcw className="w-3 h-3" /> Reactivar
                                                   </button>
                                                 )}
                                               </div>
@@ -5087,34 +5184,50 @@ export default function ComprasAdminPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
-                          {poItemsDetail.map(item => (
-                            <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
-                              <td className="p-3 text-slate-900">
+                          {poItemsDetail.map(item => {
+                            const isCancelled = item.status === 'Cancelado';
+                            return (
+                            <tr key={item.id} className={`hover:bg-slate-50/50 transition-colors ${isCancelled ? 'bg-rose-50/20 text-slate-400' : ''}`}>
+                              <td className={`p-3 ${isCancelled ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
                                 <div>{item.raw_product_name} {item.product?.sku && item.product.sku !== item.raw_product_name && !item.product.sku.endsWith('_OLD') && !item.product.sku.startsWith('AUTO-') ? `(${item.product.sku})` : ''}</div>
-                                {item.notes && <div className="text-[10px] text-slate-400 font-normal italic mt-0.5">Nota: {item.notes}</div>}
+                                {item.notes && <div className="text-[10px] text-slate-400 font-normal italic mt-0.5 no-underline">Nota: {item.notes}</div>}
                               </td>
-                              <td className="p-3 text-right whitespace-nowrap font-mono">{item.quantity_ordered}</td>
-                              <td className="p-3 text-right text-brand-600 whitespace-nowrap font-mono">{item.quantity_received}</td>
-                              <td className="p-3 text-right whitespace-nowrap font-mono">{formatPrice(item.unit_cost)}</td>
-                              <td className="p-3 text-right whitespace-nowrap font-mono">{formatPrice(item.subtotal)}</td>
+                              <td className={`p-3 text-right whitespace-nowrap font-mono ${isCancelled ? 'line-through' : ''}`}>{item.quantity_ordered}</td>
+                              <td className={`p-3 text-right whitespace-nowrap font-mono ${isCancelled ? 'text-slate-400 line-through' : 'text-brand-600'}`}>{item.quantity_received}</td>
+                              <td className={`p-3 text-right whitespace-nowrap font-mono ${isCancelled ? 'line-through' : ''}`}>{formatPrice(item.unit_cost)}</td>
+                              <td className={`p-3 text-right whitespace-nowrap font-mono ${isCancelled ? 'line-through' : ''}`}>{formatPrice(item.subtotal)}</td>
                               <td className="p-3 text-center whitespace-nowrap">
-                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${
-                                  item.status === 'Cumplido' ? 'bg-green-50 text-green-700 border border-green-200' :
-                                  item.status === 'Parcial' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
-                                  item.status === 'Cancelado' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
-                                  'bg-slate-50 text-slate-700 border border-slate-200'
-                                }`}>
-                                  {item.shortfall_closed ? 'Faltante cerrado' : item.status}
-                                </span>
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${
+                                    item.status === 'Cumplido' ? 'bg-green-50 text-green-700 border border-green-200' :
+                                    item.status === 'Parcial' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
+                                    item.status === 'Cancelado' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
+                                    'bg-slate-50 text-slate-700 border border-slate-200'
+                                  }`}>
+                                    {item.shortfall_closed ? 'Faltante cerrado' : item.status}
+                                  </span>
+                                  {isCancelled && selectedPO.status !== 'Cancelado' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReactivatePOLine(item, selectedPO.id)}
+                                      className="px-2 py-0.5 text-[9px] font-black uppercase text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded transition-all whitespace-nowrap flex items-center gap-1"
+                                      title="Reactivar línea para volver a sumarla a la OC"
+                                    >
+                                      <RotateCcw className="w-3 h-3" /> Reactivar
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                         <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-black text-slate-900 text-xs">
                           {(() => {
-                            const totOrd = poItemsDetail.reduce((acc, it) => acc + (Number(it.quantity_ordered) || 0), 0);
-                            const totRec = poItemsDetail.reduce((acc, it) => acc + (Number(it.quantity_received) || 0), 0);
-                            const totAmt = poItemsDetail.reduce((acc, it) => acc + (Number(it.subtotal) || (Number(it.quantity_ordered) * Number(it.unit_cost)) || 0), 0);
+                            const activeItems = poItemsDetail.filter(it => it.status !== 'Cancelado');
+                            const totOrd = activeItems.reduce((acc, it) => acc + (Number(it.quantity_ordered) || 0), 0);
+                            const totRec = activeItems.reduce((acc, it) => acc + (Number(it.quantity_received) || 0), 0);
+                            const totAmt = activeItems.reduce((acc, it) => acc + (Number(it.subtotal) || (Number(it.quantity_ordered) * Number(it.unit_cost)) || 0), 0);
                             return (
                               <tr>
                                 <td className="p-3 uppercase text-slate-500 whitespace-nowrap">TOTALES ORDEN</td>
@@ -5134,10 +5247,11 @@ export default function ComprasAdminPage() {
 
                     {/* Resumen Valorizado de la Orden */}
                     {(() => {
-                      const totOrd = poItemsDetail.reduce((acc, it) => acc + (Number(it.quantity_ordered) || 0), 0);
-                      const totRec = poItemsDetail.reduce((acc, it) => acc + (Number(it.quantity_received) || 0), 0);
-                      const totAmt = poItemsDetail.reduce((acc, it) => acc + (Number(it.subtotal) || (Number(it.quantity_ordered) * Number(it.unit_cost)) || 0), 0);
-                      const totRecAmt = poItemsDetail.reduce((acc, it) => acc + ((Number(it.quantity_received) || 0) * (Number(it.unit_cost) || 0)), 0);
+                      const activeItems = poItemsDetail.filter(it => it.status !== 'Cancelado');
+                      const totOrd = activeItems.reduce((acc, it) => acc + (Number(it.quantity_ordered) || 0), 0);
+                      const totRec = activeItems.reduce((acc, it) => acc + (Number(it.quantity_received) || 0), 0);
+                      const totAmt = activeItems.reduce((acc, it) => acc + (Number(it.subtotal) || (Number(it.quantity_ordered) * Number(it.unit_cost)) || 0), 0);
+                      const totRecAmt = activeItems.reduce((acc, it) => acc + ((Number(it.quantity_received) || 0) * (Number(it.unit_cost) || 0)), 0);
                       const totPendAmt = Math.max(0, totAmt - totRecAmt);
                       return (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-slate-900 text-white rounded-2xl shadow-sm">
@@ -5940,9 +6054,32 @@ export default function ComprasAdminPage() {
                             return (
                               <tr key={item.id || `new-${idx}`} className="hover:bg-slate-50/50">
                                 <td className="p-3 text-slate-900">
-                                  <div className="font-bold">{item.rawProductName} {item.sku ? `(${item.sku})` : ''}</div>
+                                  <div className={`font-bold ${item.status === 'Cancelado' ? 'line-through text-slate-400' : ''}`}>{item.rawProductName} {item.sku ? `(${item.sku})` : ''}</div>
                                   {item.status && (
-                                    <span className="text-[10px] text-slate-400 font-normal">Estado: {item.shortfall_closed ? 'Faltante cerrado' : item.status}</span>
+                                    <div className="flex items-center gap-2 mt-0.5">
+                                      <span className={`text-[10px] font-bold ${item.status === 'Cancelado' ? 'px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200' : 'text-slate-400 font-normal'}`}>
+                                        Estado: {item.shortfall_closed ? 'Faltante cerrado' : item.status}
+                                      </span>
+                                      {item.status === 'Cancelado' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const updated = [...editPoItems];
+                                            const qtyRec = Number(item.quantityReceived) || 0;
+                                            const qtyOrd = Number(item.quantityOrdered) || 0;
+                                            updated[idx] = {
+                                              ...updated[idx],
+                                              status: qtyRec >= qtyOrd && qtyOrd > 0 ? 'Cumplido' : qtyRec > 0 ? 'Parcial' : 'Pendiente'
+                                            };
+                                            setEditPoItems(updated);
+                                          }}
+                                          className="text-[10px] px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded font-black uppercase flex items-center gap-1"
+                                          title="Reactivar esta línea para volver a incluirla en la OC"
+                                        >
+                                          <RotateCcw className="w-3 h-3" /> Reactivar
+                                        </button>
+                                      )}
+                                    </div>
                                   )}
                                 </td>
                                 <td className="p-3 text-center">
@@ -6057,7 +6194,7 @@ export default function ComprasAdminPage() {
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="text-slate-600 text-xs">Total Modificado:</span>
                       <span className="text-slate-900 text-base font-black">
-                        {formatPrice(editPoItems.filter(i => !i.isDeleted).reduce((acc, i) => acc + (i.quantityOrdered * i.unitCost), 0))}
+                        {formatPrice(editPoItems.filter(i => !i.isDeleted && i.status !== 'Cancelado').reduce((acc, i) => acc + (i.quantityOrdered * i.unitCost), 0))}
                       </span>
                     </div>
                   </div>
