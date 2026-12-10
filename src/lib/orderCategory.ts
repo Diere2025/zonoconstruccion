@@ -82,12 +82,14 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
   let baseCount = 0;
   let escalerasCount = 0;
   let colombraroCount = 0;
+  let thronCount = 0;
   let herramientasCount = 0;
   let otrosCount = 0;
 
   orderItems.forEach(item => {
     const nameLower = (item.name || item.product_name || "").toLowerCase();
     const skuLower = (item.sku || "").toLowerCase();
+    const categoryLower = (item.category || "").toLowerCase();
     const full = `${nameLower} ${skuLower}`;
 
     if (full.includes("instalaci") || full.includes("mano de obra")) {
@@ -110,6 +112,8 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
       escalerasCount += item.quantity;
     } else if (full.includes("colombraro")) {
       colombraroCount += item.quantity;
+    } else if ((/\bbicicleta(?:s)?\b|\bthron\b/.test(full) || /\bbicicleta(?:s)?\b/.test(categoryLower)) && !/descuento|bonificaci/.test(full)) {
+      thronCount += item.quantity;
     } else if (full.includes("kld") || full.includes("caterpillar") || full.includes("herramienta") || full.includes("morsa") || full.includes("taladro") || full.includes("amoladora")) {
       herramientasCount += item.quantity;
     } else {
@@ -128,6 +132,7 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
     { cat: "MEP", count: mepCount },
     { cat: "ESCALERAS", count: escalerasCount },
     { cat: "COLOMBRARO", count: colombraroCount },
+    { cat: "THRON", count: thronCount },
     { cat: "HERRAMIENTAS ELÉCTRICAS", count: herramientasCount },
     { cat: "OTRO", count: otrosCount }
   ];

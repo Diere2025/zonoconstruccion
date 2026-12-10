@@ -61,16 +61,21 @@ test('el resumen crea un mensaje por fecha y edita ese mismo mensaje con los nue
   return query;
  }};
  assert.equal((await exports.sendPersonalOrderAlert(db,'a')).sent,true);
- orders.push({category:'tanques <agua>',total_amount:200},{category:'MEP',total_amount:350});
+ orders.push(
+  {category:'tanques <agua>',total_amount:200},
+  {category:'MEP',total_amount:350},
+  {category:'OTRO',total_amount:249000,order_items:[{product_name:'Bicicleta MTB THRON 21 velocidades – Talle 18',quantity:1}]},
+ );
  assert.equal((await exports.sendPersonalOrderAlert(db,'b')).sent,true);
  assert.equal(messages[0].method,'sendMessage');
  assert.equal(messages[1].method,'editMessageText');
  assert.equal(messages[1].message_id,1);
  const text=messages[1].text;
  assert.match(text,/Pedidos del 01\/10\/2026/);
- assert.match(text,/Cantidad de pedidos:<\/b> 3/);
- assert.match(text,/MEP: 1 pedido · \$\s350,00\n• TANQUES &lt;AGUA&gt;: 2 pedidos · \$\s300,00/);
- assert.match(text,/Acumulado.*650,00/);
+ assert.match(text,/Cantidad de pedidos:<\/b> 4/);
+ assert.match(text,/THRON: 1 pedido · \$\s249\.000,00\n• MEP: 1 pedido · \$\s350,00\n• TANQUES &lt;AGUA&gt;: 2 pedidos · \$\s300,00/);
+ assert.ok(!text.includes('• OTRO:'));
+ assert.match(text,/Acumulado.*249\.650,00/);
  assert.ok(!text.includes('Privado'));
 
  date='2026-10-02';

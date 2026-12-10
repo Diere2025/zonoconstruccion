@@ -16,6 +16,24 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+type TelegramOrderItem = {
+  product_name?: string | null;
+  quantity?: number | null;
+  products?:
+    | { name?: string | null; sku?: string | null; category?: string | null }
+    | Array<{ name?: string | null; sku?: string | null; category?: string | null }>
+    | null;
+};
+
+function isBicycleOrder(items?: TelegramOrderItem[] | null): boolean {
+  return (items || []).some(item => {
+    if (item.quantity != null && Number(item.quantity) <= 0) return false;
+    const product = Array.isArray(item.products) ? item.products[0] : item.products;
+    const text = `${item.product_name || ''} ${product?.name || ''} ${product?.sku || ''} ${product?.category || ''}`.toLowerCase();
+    return /\bbicicleta(?:s)?\b|\bthron\b/.test(text) && !/descuento|bonificaci/.test(text);
+  });
+}
+
 export async function sendPersonalOrderAlert(
   db: SupabaseClient,
   orderId: string
@@ -37,7 +55,7 @@ export async function sendPersonalOrderAlert(
   // PostgREST limita las respuestas; recorrer todas las páginas evita truncar el acumulado.
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from('orders')
-      .select('category,total_amount')
+      .select('category,total_amount,order_items(product_name,quantity,products(name,sku,category))')
       .eq('employee_withdrawal', false)
       .gte('order_date', `${date}T00:00:00.000Z`)
       .lt('order_date', nextDate.toISOString())
@@ -46,7 +64,10 @@ export async function sendPersonalOrderAlert(
       .range(from, from + 999);
     if (error) throw new Error(`No se pudo calcular el acumulado diario: ${error.message}`);
     for (const row of data || []) {
-      const category = row.category?.trim().toUpperCase() || 'OTRO';
+      let category = row.category?.trim().toUpperCase() || 'OTRO';
+      if (category === 'OTRO' && isBicycleOrder((row as { order_items?: TelegramOrderItem[] }).order_items)) {
+        category = 'THRON';
+      }
       const amount = Number(row.total_amount || 0);
       const totals = categories.get(category) ?? { count: 0, revenue: 0 };
       totals.count++;

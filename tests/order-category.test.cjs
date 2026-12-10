@@ -130,3 +130,11 @@ test('JS26123 / JS26124: biodigestor included at $0 belongs to the installation'
     {name:'BioFort - Biodigestor 600L',quantity:1,unit_price:0}
   ]), 'BIODIGESTOR');
 });
+
+test('bicycles are classified as THRON instead of OTRO', () => {
+  assert.equal(detect([{ name: 'Bicicleta MTB THRON 21 velocidades – Talle 18', quantity: 1 }]), 'THRON');
+  assert.equal(detect([{ name: 'Bicicleta Rodado 29', quantity: 1 }]), 'THRON');
+  assert.equal(detect([{ name: 'Producto genérico', category: 'Bicicletas', quantity: 1 }]), 'THRON');
+  assert.equal(resolve([{ name: 'Bicicleta MTB THRON 21 velocidades – Talle 18', quantity: 1 }], 'auto'), 'THRON');
+  assert.equal(detect([{ name: 'Descuento Bicicleta', quantity: 1 }]), 'OTRO');
+});
