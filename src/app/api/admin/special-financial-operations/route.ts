@@ -1,7 +1,7 @@
 import {withInternalPaymentMethod} from '@/lib/financialOperations/formDefaults';
 import {NextResponse} from 'next/server';
 import {financialContext} from '@/lib/financialOperations/server';
-import {buildSpecialPlan,type SpecialInput,type Resources} from '@/lib/financialOperations/specialized';
+import {buildSpecialPlan,isSpecialType,type SpecialInput,type Resources} from '@/lib/financialOperations/specialized';
 import {isUuid,OperationError} from '@/lib/financialOperations/validation';
 export const runtime='edge';export const dynamic='force-dynamic';
 const json=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{'Cache-Control':'no-store'}});
@@ -38,7 +38,8 @@ export async function GET(request:Request){try{
   if(!isUuid(id))throw new OperationError('Operación inválida.');
   const r=await db.from('financial_operations').select('id,operation_type,detail,version,status').eq('id',id).single();if(r.error)throw r.error;return json({operation:r.data});
  }
- try{const r=await resources(db);const [ops,usdSetting]=await Promise.all([db.from('financial_operations').select('id,operation_type,detail,version,status').in('operation_type',['custody_fund','currency_exchange','financing','partner_equity','asset_trade','cash_count']).order('created_at',{ascending:false}).order('id').limit(100),db.from('site_settings').select('value').eq('id','usd_exchange_rate').maybeSingle()]);if(ops.error)throw ops.error;const permission=actor?await db.rpc('can_manage_financial_operations',{p_user_id:actor}):{data:false,error:null};if(permission.error)throw permission.error;return json({available:true,can_write:Boolean(permission.data),...r,operations:ops.data,usd_exchange_rate:usdSetting.data?.value||null});}catch(e){const error=e as {code:string;message:string};if(['42P01','PGRST205'].includes(error.code)&&/financial_(custody_funds|financing|cash_counts)/.test(error.message))return json({available:false,funds:[],loans:[],counts:[],operations:[]});throw e;}
+ const kind=u.searchParams.get('kind');
+ try{const r=await resources(db);const opsQuery=db.from('financial_operations').select('id,operation_type,detail,version,status');const [ops,usdSetting]=await Promise.all([(kind&&isSpecialType(kind)?opsQuery.eq('operation_type',kind):opsQuery.in('operation_type',['custody_fund','currency_exchange','financing','partner_equity','asset_trade','cash_count'])).order('created_at',{ascending:false}).order('id').limit(100),db.from('site_settings').select('value').eq('id','usd_exchange_rate').maybeSingle()]);if(ops.error)throw ops.error;const permission=actor?await db.rpc('can_manage_financial_operations',{p_user_id:actor}):{data:false,error:null};if(permission.error)throw permission.error;return json({available:true,can_write:Boolean(permission.data),...r,operations:ops.data,usd_exchange_rate:usdSetting.data?.value||null});}catch(e){const error=e as {code:string;message:string};if(['42P01','PGRST205'].includes(error.code)&&/financial_(custody_funds|financing|cash_counts)/.test(error.message))return json({available:false,funds:[],loans:[],counts:[],operations:[]});throw e;}
 }catch(e){return fail(e);}}
 function canonical(v:unknown):string {if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';if(v&&typeof v==='object')return '{'+Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+canonical(x)).join(',')+'}';return JSON.stringify(v);}
 export async function POST(request:Request){try{
@@ -46,6 +47,11 @@ export async function POST(request:Request){try{
  if(body.action==='cancel'){
   if(!isUuid(body.operation_id)||!Number.isInteger(body.version)||typeof body.reason!=='string'||body.reason.trim().length<3||body.reason.length>1000)throw new OperationError('Referencia o motivo inválido.');
   const r=await db.rpc('cancel_special_financial_operation',{p_actor:actor,p_key:body.key,p_operation:body.operation_id,p_version:body.version,p_reason:body.reason});if(r.error)throw r.error;return json({result:r.data});
+ }
+ if(body.action==='attach_vouchers'){
+  const voucherIds=Array.isArray(body.voucher_ids)?body.voucher_ids:[];
+  if(!isUuid(body.operation_id)||!voucherIds.length||voucherIds.length>20||voucherIds.some((id:unknown)=>!isUuid(id)))throw new OperationError('Adjuntá al menos un comprobante válido.');
+  const r=await db.rpc('attach_partner_reimbursement_vouchers',{p_actor:actor,p_key:body.key,p_operation:body.operation_id,p_voucher_ids:voucherIds});if(r.error)throw r.error;return json({result:r.data});
  }
  if(!body.payload||body.action!=='save')throw new OperationError('Solicitud inválida.');
  const methods=await db.from('payment_methods').select('id,name').order('id');if(methods.error)throw methods.error;

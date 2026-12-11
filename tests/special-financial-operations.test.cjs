@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),ts=require('typescript');
 function compile(file,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Date,require:n=>imports[n]||require(n)});return exports;}
 const types=compile('src/lib/financialOperations/types.ts'),validation=compile('src/lib/financialOperations/validation.ts',{'./types':types});
-const {buildSpecialPlan}=compile('src/lib/financialOperations/specialized.ts',{'./validation':validation});
+const {buildSpecialPlan,isPartnerCompensationConcept}=compile('src/lib/financialOperations/specialized.ts',{'./validation':validation});
 const ids=[1,2,3,4].map(n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`);
 const resources=()=>({accounts:ids.slice(0,3).map((id,i)=>({id,name:String(i),currency:i===2?'USD':'ARS',is_active:true})),funds:[],loans:[],counts:[]});
 const base={effective_date:'2026-10-01',account_id:ids[0],payment_method_id:ids[3],amount:'100',concept:'Operación de prueba',counterparty:'Contraparte',reference:'DOC-1'};
@@ -35,8 +35,15 @@ test('a partner cash refund creates one income and a documented offset moves no 
  assert.deepEqual(Array.from(buildSpecialPlan(input,resources()).lines,line=>[line.direction,line.amount,line.category]),[['ingreso','100.00','Extracciones']]);
  assert.deepEqual(Array.from(buildSpecialPlan({...input,reimbursement_category:'Socios'},resources()).lines,line=>[line.direction,line.amount,line.category]),[['ingreso','100.00','Socios']]);
  const compensation={...input,reimbursement_mode:'compensation',account_id:''};
- assert.throws(()=>buildSpecialPlan(compensation,resources()),/comprobante/);
- assert.equal(buildSpecialPlan({...compensation,voucher_ids:[ids[2]]},resources()).lines.length,0);
+ assert.throws(()=>buildSpecialPlan({...compensation,reference:''},resources()),/referencia del gasto/);
+ assert.throws(()=>buildSpecialPlan(compensation,resources()),/categoría y concepto/);
+ assert.equal(buildSpecialPlan({...compensation,financial_concept_id:ids[2]},resources()).lines.length,0);
+ assert.equal(buildSpecialPlan({...compensation,financial_concept_id:ids[2],voucher_ids:[ids[2]]},resources()).lines.length,0);
+ assert.equal(isPartnerCompensationConcept({movement_type:'Egreso',category:'Gastos Operativos',efe_category:'Gastos Generales y de Oficina'}),true);
+ assert.equal(isPartnerCompensationConcept({movement_type:'Mov. Financiero',category:'Compra de muebles y equipos',efe_category:'Compra de Bs de Uso'}),true);
+ assert.equal(isPartnerCompensationConcept({movement_type:'Ingreso',category:'Recaudación',efe_category:'Ventas'}),false);
+ assert.equal(isPartnerCompensationConcept({movement_type:'Egreso',category:'Extracciones',efe_category:'Extracciones'}),false);
+ assert.equal(isPartnerCompensationConcept({movement_type:'Mov. Financiero',category:'Movimiento de cuentas',efe_category:'Fondos a Rendir / Movimientos'}),false);
 });
 test('count records no money, adjustment requires unchanged cut and explicit reason, opening rejects history',()=>{const r=resources(),cut={balance:'100',fingerprint:'version1',has_history:true},cutoff=new Date(Date.now()-60000).toISOString();const p=buildSpecialPlan({...base,operation_type:'cash_count',action:'record',cutoff,counted:'90'},r,cut);assert.equal(p.lines.length,0);r.counts=[{id:ids[3],account_id:ids[0],cutoff,expected:'100',counted:'90',fingerprint:'version1',version:1,status:'recorded'}];const input={...base,operation_type:'cash_count',action:'adjust',resource_id:ids[3],confirm:true,notes:'Faltante verificado'};assert.throws(()=>buildSpecialPlan(input,r,{...cut,fingerprint:'version2'}),/cambiaron/);const adjust=buildSpecialPlan(input,r,cut);assert.equal(adjust.lines[0].direction,'egreso');assert.equal(adjust.lines[0].amount,'10.00');assert.throws(()=>buildSpecialPlan({...base,operation_type:'cash_count',action:'opening',cutoff,counted:'100',confirm:true},r,cut),/nueva apertura/);});
 

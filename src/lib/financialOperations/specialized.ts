@@ -3,7 +3,15 @@ import type {OperationType} from './types';
 export const specialTypes=['custody_fund','currency_exchange','financing','partner_equity','asset_trade','cash_count'] as const;
 export type SpecialType=typeof specialTypes[number];
 export const isSpecialType=(type:OperationType|string):type is SpecialType=>(specialTypes as readonly string[]).includes(type);
-export type SpecialInput={operation_type:SpecialType;action:string;effective_date:string;account_id:string;payment_method_id:string;amount:string;concept:string;notes?:string;destination_account_id?:string;destination_amount?:string;exchange_rate?:string;reference_rate?:string;exchange_difference_ars?:string;exchange_difference_category?:string;fee?:string;fee_account_id?:string;counterparty?:string;reference?:string;asset_name?:string;purpose?:string;resource_id?:string;cutoff?:string;counted?:string;confirm?:boolean;personal_paid?:boolean;document_not_registered?:boolean;voucher_ids?:string[];auto_custody?:boolean;reimbursement_mode?:'cash'|'compensation';reimbursement_category?:string};
+export type SpecialInput={operation_type:SpecialType;action:string;effective_date:string;account_id:string;payment_method_id:string;amount:string;concept:string;notes?:string;destination_account_id?:string;destination_amount?:string;exchange_rate?:string;reference_rate?:string;exchange_difference_ars?:string;exchange_difference_category?:string;fee?:string;fee_account_id?:string;counterparty?:string;reference?:string;asset_name?:string;purpose?:string;resource_id?:string;cutoff?:string;counted?:string;confirm?:boolean;personal_paid?:boolean;document_not_registered?:boolean;voucher_ids?:string[];auto_custody?:boolean;reimbursement_mode?:'cash'|'compensation';reimbursement_category?:string;financial_concept_id?:string;category?:string;sub_category?:string;efe_category?:string;business_unit?:string};
+const excludedCompensationCategories=new Set(['extracciones','socios','movimiento de cuentas','fondos a rendir','recaudación','cobranza']);
+const assetCompensationCategories=new Set(['compra de muebles y equipos','compra de maquinaria','compra de rodado']);
+export function isPartnerCompensationConcept(c:{movement_type?:string|null;category?:string|null;efe_category?:string|null}){
+ const category=(c.category||'').trim().toLocaleLowerCase('es-AR');
+ if(!category||excludedCompensationCategories.has(category))return false;
+ if(c.movement_type==='Egreso')return true;
+ return (c.efe_category||'').trim().toLocaleLowerCase('es-AR')==='compra de bs de uso'||assetCompensationCategories.has(category);
+}
 export type Account={id:string;name:string;currency:string;is_active:boolean;type?:string;is_custody?:boolean};
 export type PartnerWithdrawal={id:string;effective_date:string;counterparty:string;reference:string;currency:string;amount:string;remaining:string};
 export type Fund={id:string;custodian:string;purpose:string;account_id:string;currency:string;balance:string;pending:string;version:number;status:string};
@@ -67,7 +75,8 @@ export function buildSpecialPlan(p:SpecialInput,r:Resources,cut?:{balance:string
   if(!isUuid(p.resource_id))throw new OperationError('Elegí la extracción original.');
   const amount=moneyValue(p.amount);
   if(compensation){
-   if(!p.reference?.trim()||!p.voucher_ids?.length)throw new OperationError('Ingresá la referencia del gasto y adjuntá su comprobante.');
+   if(!p.reference?.trim())throw new OperationError('Ingresá la referencia del gasto.');
+   if(!isUuid(p.financial_concept_id))throw new OperationError('Elegí la categoría y concepto del gasto.');
   }else{
    if(p.reimbursement_mode!=='cash')throw new OperationError('Elegí cómo se devuelve el importe.');
    const destination=account(p.account_id);

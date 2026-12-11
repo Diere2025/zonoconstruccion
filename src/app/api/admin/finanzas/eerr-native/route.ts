@@ -64,6 +64,34 @@ export async function GET(request:Request){
     }
     if((fxOps.data||[]).length<500)break;
   }
+  for(let offset=0;;offset+=500){
+    const compOps=await db.from('financial_operations').select('id,effective_date,detail').eq('operation_type','partner_equity').eq('status','posted').gte('effective_date',p.start).lte('effective_date',p.cutoff).order('id').range(offset,offset+499);
+    if(compOps.error)break;
+    for(const op of compOps.data||[]){
+      const detail=(op.detail as Record<string,unknown>|null)||{};
+      const input=(detail.input as Record<string,unknown>|undefined)||{};
+      if(input.action!=='reimbursement'||input.reimbursement_mode!=='compensation')continue;
+      const day=typeof input.effective_date==='string'&&input.effective_date?input.effective_date:String(op.effective_date||'');
+      const amount=Number(input.amount||0);
+      const category=String(detail.expense_category||input.category||'').trim();
+      if(!day||day<p.start||day>p.cutoff||!Number.isFinite(amount)||amount<=0||!category)continue;
+      const conceptLabel=[detail.expense_concept||input.concept,input.reference].map(v=>String(v||'').trim()).filter(Boolean).join(' · ')||'Compensación por gasto de socio';
+      movements.push({
+        id:op.id,
+        code:`COMP-${op.id.slice(0,8).toUpperCase()}`,
+        day,
+        concept:conceptLabel,
+        category,
+        type:'egreso',
+        amount,
+        personal:0,
+        currency:String(detail.withdrawal_currency||'ARS'),
+        businessUnit:String(detail.business_unit||input.business_unit||'ZONO'),
+        reversed:false,
+      });
+    }
+    if((compOps.data||[]).length<500)break;
+  }
   const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults);
   const allExclusions=(margin.exclusions||[]) as {code:string;reason:string;scope:string;affectsResult?:boolean}[];
   const exclusions=allExclusions.filter(e=>e.affectsResult!==false);
