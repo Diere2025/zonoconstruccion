@@ -24,8 +24,10 @@ export function purchaseIdentity(value:unknown):string {const n=normalize(value)
 export function identifyingSku(value:unknown):string|null {
   const sku=String(value||'').trim();return sku&&!/^AUTO[-_]/i.test(sku)&&!/_OLD$/i.test(sku)?sku:null;
 }
-export function resolvePurchaseArticle(articles:Article[],name:string):Article|undefined {
-  const n=normalize(name),matches=articles.filter(a=>a.aliases.some(alias=>normalize(alias)===n));
+export function resolvePurchaseArticle(articles:Article[],name:string,vendor?:string):Article|undefined {
+  let n=normalize(name);
+  if(vendor&&normalize(vendor).includes('fibrosur')&&/^aquafortcisterna(1000|3000)l$/.test(n))n=n.replace('aquafortcisterna','tachocamarabio');
+  const matches=articles.filter(a=>a.aliases.some(alias=>normalize(alias)===n));
   if(matches.length===1)return matches[0];
   const exact=matches.filter(a=>normalize(a.name)===n);if(exact.length===1)return exact[0];
   if(matches.length&&matches.every(a=>purchaseIdentity(a.sku||a.name)===purchaseIdentity(matches[0].sku||matches[0].name)&&a.unit===matches[0].unit&&a.factor===matches[0].factor))return [...matches].sort((a,b)=>a.code.localeCompare(b.code))[0];

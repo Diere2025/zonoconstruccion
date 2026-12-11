@@ -21,5 +21,17 @@ function db(lines){return{from(table){let limit='9999-12-31';return{select(){ret
   const historical=result.filter(p=>p.date<='2026-09-30'&&(!p.validUntil||p.validUntil>'2026-09-30'));assert.equal(historical.reduce((sum,p)=>sum+p.quantity,0),10);
   const before=await mod.databasePurchases(db([reconciled]),def,[{id:'P',name:'Producto'}],[],'2026-09-30',[]);assert.equal(before[0].quantity,10);
   const reversed=await mod.databasePurchases(db([]),def,[{id:'P',name:'Producto'}],[],'2026-10-17',[]);assert.equal(reversed.length,1);assert.equal(reversed[0].quantity,10);assert.equal(reversed[0].cost,100);
-  console.log('Reconciled costs: net price, partial quantities, Sheet deduplication, historical cutoffs and reversal: OK');
+  // Free/bonified reconciled line ($0 net) closes billed quantity without injecting a $0 cost
+  const freeLine={id:'free-line',receipt_item_id:'item',quantity:10,net_amount:0,bill:{number:'FC-FREE',bill_date:'2026-10-17',currency:'ARS',updated_at:'2026-10-17T16:00:00Z'},item:{...item,receipt}};
+  const freeResult=await mod.databasePurchases(db([freeLine]),def,[{id:'P',name:'Producto'}],[],'2026-10-17',[]);
+  assert.equal(freeResult.length,0,'Bonified $0 invoice line never injects a zero cost nor leaves unbilled receipt');
+  // Fibrosur AquaFort Cisterna 1000L maps to Tacho Cámara/Bio 1000L consistently with Sheets
+  const fibReceipt={id:'fib-rec',reception_date:'2026-12-10',delivery_slip_number:'R-FIB',suppliers:{name:'Fibrosur'}};
+  const fibItem={id:'fib-item',product_id:'FIB',product_name:'AquaFort - CISTERNA 1000L',quantity_received:8,unit_cost:100000,purchase_receptions:fibReceipt};
+  const fibDef={articles:[{code:'ART-00139',name:'Tacho Cámara/Bio 1000L',aliases:['Tacho Cámara/Bio 1000L'],unit:'unidad',factor:1,fallback:null}],products:[],recipes:[],captured:'2026-09-01'};
+  const fibDb={from(table){return{select(){return this;},eq(){return this;},lte(){return this;},order(){return this;},async range(){return{data:table==='purchase_reception_items'?[fibItem]:[],error:null};}};}};
+  const fibResult=await mod.databasePurchases(fibDb,fibDef,[{id:'FIB',name:'AquaFort - CISTERNA 1000L'}],[],'2026-12-11',[]);
+  assert.equal(fibResult.length,1,'Fibrosur Cisterna 1000L resolves to Tacho Cámara/Bio 1000L');
+  assert.equal(fibResult[0].code,'ART-00139');assert.equal(fibResult[0].cost,100000);
+  console.log('Reconciled costs: net price, partial quantities, Sheet deduplication, historical cutoffs, reversal, bonified $0 guard and Fibrosur alias: OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});

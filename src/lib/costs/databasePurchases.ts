@@ -15,17 +15,20 @@ export async function databasePurchases(db:SupabaseClient,def:Definition,catalog
     for(const line of response.data as unknown as ReconciledLine[]){
       if(line.bill.currency!=='ARS'){unsupported++;continue;}
       const item=line.item,receipt=item.receipt,name=products.get(item.product_id||'')?.name||item.product_name;
-      const article=name?resolvePurchaseArticle(def.articles,name):undefined;if(!article)continue;
-      const when=date(line.bill.bill_date),receiptDate=date(receipt.reception_date);if(!when||!receiptDate||receiptDate>asOf)continue;
       const vendor=receipt.suppliers?.name||'Proveedor del sistema';
+      const article=name?resolvePurchaseArticle(def.articles,name,vendor):undefined;if(!article)continue;
+      const when=date(line.bill.bill_date),receiptDate=date(receipt.reception_date);if(!when||!receiptDate||receiptDate>asOf)continue;
+      const qty=Number(line.quantity),net=Number(line.net_amount);if(!(qty>0))continue;
       // Use an explicit remito identity, or the existing exact date/quantity/price equivalence.
       for(let i=existing.length-1;i>=0;i--){const p=existing[i];if(p.code===article.code&&normalize(p.vendor)===normalize(vendor)
         &&((!!receipt.delivery_slip_number&&normalize(p.receipt)===normalize(receipt.delivery_slip_number))
         ||(p.date===receiptDate&&Math.abs(p.quantity-Number(item.quantity_received))<.001&&Math.abs(p.cost-Number(item.unit_cost))<.01)))existing.splice(i,1);}
-      billed.set(line.receipt_item_id,(billed.get(line.receipt_item_id)||0)+Number(line.quantity));
+      billed.set(line.receipt_item_id,(billed.get(line.receipt_item_id)||0)+qty);
+      // Free/bonified invoice lines ($0 net) close the billed quantity without injecting a zero cost.
+      if(!(net>0))continue;
       const effective=when<receiptDate?receiptDate:when;
-      if(receiptDate<effective)result.push({key:'RECEPCION-PREVIA|'+line.id,source:'Recepción pendiente de comprobante',row:0,receipt:receipt.delivery_slip_number||line.bill.number,name:name!,code:article.code,date:receiptDate,validUntil:effective,vendor,quantity:Number(line.quantity),unit:article.unit,cost:Number(item.unit_cost)});
-      result.push({key:'CONCILIADO|'+line.id,source:'Comprobantes conciliados',row:0,receipt:receipt.delivery_slip_number||line.bill.number,name:name!,code:article.code,date:effective,vendor,quantity:Number(line.quantity),unit:article.unit,cost:Number(line.net_amount)/Number(line.quantity),observed:line.bill.updated_at});
+      if(receiptDate<effective&&Number(item.unit_cost)>0)result.push({key:'RECEPCION-PREVIA|'+line.id,source:'Recepción pendiente de comprobante',row:0,receipt:receipt.delivery_slip_number||line.bill.number,name:name!,code:article.code,date:receiptDate,validUntil:effective,vendor,quantity:qty,unit:article.unit,cost:Number(item.unit_cost)});
+      result.push({key:'CONCILIADO|'+line.id,source:'Comprobantes conciliados',row:0,receipt:receipt.delivery_slip_number||line.bill.number,name:name!,code:article.code,date:effective,vendor,quantity:qty,unit:article.unit,cost:net/qty,observed:line.bill.updated_at});
     }
     if(response.data.length<500)break;
   }
@@ -36,7 +39,8 @@ export async function databasePurchases(db:SupabaseClient,def:Definition,catalog
       const purchase=item.supplier_purchases,product=products.get(item.product_id);if(!purchase||!product||purchase.purchase_reception_id||/nc|credit/.test(normalize(purchase.document_type)))continue;
       const when=date(purchase.purchase_date);if(!when||when>asOf||!(item.quantity>0)||!(item.unit_cost>0))continue;
       if(purchase.currency&&purchase.currency!=='ARS'){unsupported++;continue;}
-      const article=resolvePurchaseArticle(def.articles,product.name);if(!article){unsupported++;continue;}const vendor=purchase.suppliers?.name||'Proveedor del sistema';
+      const vendor=purchase.suppliers?.name||'Proveedor del sistema';
+      const article=resolvePurchaseArticle(def.articles,product.name,vendor);if(!article){unsupported++;continue;}
       if(existing.some(p=>p.code===article.code&&p.date===when&&normalize(p.vendor)===normalize(vendor)&&Math.abs(p.cost-Number(item.unit_cost))<.01&&Math.abs(p.quantity-Number(item.quantity))<.001))continue;
       result.push({key:'SISTEMA|'+item.id,source:'Compras del sistema',row:0,receipt:purchase.invoice_number||purchase.id,name:product.name,code:article.code,date:when,vendor,quantity:Number(item.quantity),unit:article.unit,cost:Number(item.unit_cost)});
     }
@@ -54,7 +58,8 @@ export async function databasePurchases(db:SupabaseClient,def:Definition,catalog
       if(receipt.currency&&receipt.currency!=='ARS')continue;
       const remaining=Number(item.quantity_received)-(billed.get(item.id)||0);
       const when=date(receipt.reception_date);if(!when||when>asOf||remaining<=.00001||!(item.unit_cost>0))continue;
-      const article=resolvePurchaseArticle(def.articles,name);if(!article)continue;const vendor=receipt.suppliers?.name||'Proveedor del sistema';
+      const vendor=receipt.suppliers?.name||'Proveedor del sistema';
+      const article=resolvePurchaseArticle(def.articles,name,vendor);if(!article)continue;
       // Unbilled receptions synced from OC sheets carry estimated/VAT-inclusive prices; do not override reconciled polymer sheets.
       const polymerSheetMatch=existing.some(p=>polymerSources.has(p.source)&&p.code===article.code&&normalize(p.vendor)===normalize(vendor)&&withinDays(p.date,when,3));
       const duplicate=polymerSheetMatch||[...existing,...result.filter(p=>!p.key.startsWith('CONCILIADO|')&&!p.key.startsWith('RECEPCION-PREVIA|'))].some(p=>p.code===article.code&&normalize(p.vendor)===normalize(vendor)&&((normalize(p.receipt)===normalize(receipt.delivery_slip_number)&&!!receipt.delivery_slip_number)||(p.date===when&&Math.abs(p.cost-Number(item.unit_cost))<.01&&Math.abs(p.quantity-Number(item.quantity_received))<.001)));
