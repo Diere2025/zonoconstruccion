@@ -428,6 +428,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
     if (hasRole('fletero')) allowedPaths.add('/admin/cobros-mp');
     if (hasRole('administracion')) {
       allowedPaths.add('/admin/logistica-planificacion');
+      allowedPaths.add('/admin/compras');
       ['/admin/cobros-mp', '/admin/finanzas', '/admin/finanzas/extractos', '/admin/finanzas/clasificar', '/admin/finanzas/clasificacion/configuracion', '/admin/rendiciones', '/admin/comprobantes-tesoreria']
         .forEach(route => allowedPaths.add(route));
     }
@@ -445,9 +446,14 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
     });
     if (!pathAllowed) return false;
 
-    if (path === '/admin/compras' && hasRole('compras')) {
+    if (path === '/admin/compras') {
       const tab = new URLSearchParams(search).get('tab') || 'purchase_orders';
-      return ['purchase_orders', 'purchase_calculator', 'alerts'].includes(tab);
+      if (hasRole('compras')) {
+        return ['purchase_orders', 'purchase_calculator', 'alerts'].includes(tab);
+      }
+      if (hasRole('administracion')) {
+        return tab === 'purchase_orders';
+      }
     }
     return true;
   }, [hasRole, isAdminRole]);

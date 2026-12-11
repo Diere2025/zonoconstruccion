@@ -287,6 +287,7 @@ export default function ComprasAdminPage() {
   const [purchaseAccessLoaded, setPurchaseAccessLoaded] = useState(false);
   const [isPurchaseAdmin, setIsPurchaseAdmin] = useState(false);
   const [isPurchaseOperator, setIsPurchaseOperator] = useState(false);
+  const [isPurchaseOrderViewer, setIsPurchaseOrderViewer] = useState(false);
 
   // Costos & BOM (Recetas) States
   const [selectedBomProductId, setSelectedBomProductId] = useState("");
@@ -854,8 +855,10 @@ export default function ComprasAdminPage() {
         ].map(role => String(role || '').trim().toLowerCase()).filter(Boolean)));
         const active = seller?.is_active !== false;
         const admin = active && (roles.includes('admin') || email === 'diego.boveda@gmail.com' || email === 'caroibarra.93@gmail.com');
+        const operator = active && (admin || roles.includes('compras'));
         setIsPurchaseAdmin(admin);
-        setIsPurchaseOperator(active && (admin || roles.includes('compras')));
+        setIsPurchaseOperator(operator);
+        setIsPurchaseOrderViewer(active && (operator || roles.includes('administracion')));
       } catch (error) {
         console.error('No se pudieron verificar los permisos de Compras:', error);
       } finally {
@@ -869,25 +872,46 @@ export default function ComprasAdminPage() {
   useEffect(() => {
     if (!purchaseAccessLoaded) return;
     if (isPurchaseOperator) void loadAllData();
+    else if (isPurchaseOrderViewer) void loadPurchaseOrdersViewOnly();
     else setLoading(false);
-  }, [purchaseAccessLoaded, isPurchaseOperator]);
+  }, [purchaseAccessLoaded, isPurchaseOperator, isPurchaseOrderViewer]);
 
   useEffect(() => {
     if (!purchaseAccessLoaded) return;
     const tab = searchParams.get('tab');
     const validTabs = ['suppliers', 'pricelists', 'relations', 'purchases_history', 'alerts', 'hold_orders', 'claims_exchanges', 'boms', 'production', 'insumos', 'make_vs_buy', 'bom_explorer', 'purchase_orders', 'receptions', 'purchase_calculator'];
     const operatorTabs = ['purchase_orders', 'purchase_calculator', 'alerts'];
-    if (tab && validTabs.includes(tab) && (isPurchaseAdmin || operatorTabs.includes(tab))) {
+    if (tab && validTabs.includes(tab) && (isPurchaseAdmin || (isPurchaseOperator && operatorTabs.includes(tab)))) {
       setActiveSubTab(tab as any);
     } else {
       setActiveSubTab('purchase_orders');
     }
-  }, [purchaseAccessLoaded, isPurchaseAdmin, searchParams]);
+  }, [purchaseAccessLoaded, isPurchaseAdmin, isPurchaseOperator, searchParams]);
 
   function navigateSubTab(tab: typeof activeSubTab) {
     const params = new URLSearchParams(searchParams.toString());
     params.set('tab', tab);
     router.push(`/admin/compras?${params.toString()}`, { scroll: false });
+  }
+
+  async function loadPurchaseOrdersViewOnly(silent = false) {
+    try {
+      if (!silent) setLoading(true);
+      const [{ data: sups }, { data: pos }] = await Promise.all([
+        supabase.from("suppliers").select("*").order("name"),
+        supabase
+          .from("purchase_orders")
+          .select("*, supplier:suppliers(name)")
+          .order("order_date", { ascending: false })
+          .order("oc_code", { ascending: false }),
+      ]);
+      if (sups) setSuppliers(sups);
+      if (pos) setPurchaseOrders(pos);
+    } catch (e) {
+      console.error("Error loading purchase orders in view-only mode:", e);
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function loadAllData(silent = false) {
@@ -4483,12 +4507,12 @@ export default function ComprasAdminPage() {
     );
   }
 
-  if (purchaseAccessLoaded && !isPurchaseOperator) {
+  if (purchaseAccessLoaded && !isPurchaseOrderViewer) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 text-center">
         <AlertTriangle className="w-10 h-10 text-amber-500" />
         <h2 className="text-lg font-black text-slate-900">Sin acceso al módulo de Compras</h2>
-        <p className="max-w-md text-sm text-slate-500">Tu usuario no tiene asignado el rol Compras. Si necesitás operar este módulo, solicitá el permiso a un administrador.</p>
+        <p className="max-w-md text-sm text-slate-500">Tu usuario no tiene permisos para acceder a este módulo. Si necesitás habilitarlo, solicitá el permiso a un administrador.</p>
       </div>
     );
   }
@@ -4603,13 +4627,13 @@ export default function ComprasAdminPage() {
               setCalcResults([]);
               setCalcSupplierId("");
             }}
-            className={`px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'purchase_calculator' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+            className={`${isPurchaseOperator ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'purchase_calculator' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
           >
             Asistente de Compra
           </button>
           <button hidden={productionTabs.includes(activeSubTab) || activeSubTab === 'hold_orders' || activeSubTab === 'claims_exchanges'}
             onClick={() => navigateSubTab('alerts')}
-            className={`px-3 py-1.5 rounded-lg font-bold text-xs transition-all flex items-center gap-1.5 ${
+            className={`${isPurchaseOperator ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all flex items-center gap-1.5 ${
               activeSubTab === 'alerts' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'
             }`}
           >
@@ -4697,9 +4721,21 @@ export default function ComprasAdminPage() {
         <div className="space-y-4">
           <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-slate-200/60 shadow-sm">
             <div>
-              <h3 className="font-black text-slate-900 text-sm">Órdenes de Compra (OC)</h3>
-              <p className="text-xs text-slate-400">Gestioná los pedidos emitidos a tus proveedores y realizá el seguimiento de su entrega.</p>
+              <div className="flex items-center gap-2">
+                <h3 className="font-black text-slate-900 text-sm">Órdenes de Compra (OC)</h3>
+                {!isPurchaseOperator && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-600 border border-slate-200">
+                    Solo lectura
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400">
+                {isPurchaseOperator
+                  ? 'Gestioná los pedidos emitidos a tus proveedores y realizá el seguimiento de su entrega.'
+                  : 'Consultá las órdenes de compra emitidas, sus artículos solicitados y los montos para planificación.'}
+              </p>
             </div>
+            {isPurchaseOperator && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 onClick={() => void handleOpenSheetContrast()}
@@ -4735,6 +4771,7 @@ export default function ComprasAdminPage() {
                 <Plus className="w-3.5 h-3.5" /> Nueva OC
               </Button>
             </div>
+            )}
           </div>
 
           {/* Filtros de Búsqueda y Control */}
@@ -4855,7 +4892,7 @@ export default function ComprasAdminPage() {
             </div>
           </div>
 
-          {selectedReceiptPOIds.length > 0 && (
+          {isPurchaseOperator && selectedReceiptPOIds.length > 0 && (
             <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-brand-200 bg-brand-50 p-3">
               <span className="text-xs font-bold">{selectedReceiptPOIds.length} OC seleccionadas · {purchaseOrders.find(po => po.id === selectedReceiptPOIds[0])?.supplier?.name}</span>
               <Button type="button" disabled={selectedReceiptPOIds.length < 2 || receptionOrdersLoading} onClick={() => void handleOpenReceptionForOrders(selectedReceiptPOIds.map(id => purchaseOrders.find(po => po.id === id)).filter(Boolean))}><Truck className="mr-2 h-4 w-4" />{receptionOrdersLoading ? 'Cargando...' : 'Recibir en conjunto'}</Button>
@@ -4868,7 +4905,7 @@ export default function ComprasAdminPage() {
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b text-slate-400 font-bold uppercase tracking-wider">
-                    <th className="p-4"><span className="sr-only">Seleccionar OC para recibir en conjunto</span></th>
+                    {isPurchaseOperator && <th className="p-4"><span className="sr-only">Seleccionar OC para recibir en conjunto</span></th>}
                     <th className="p-4">Código OC</th>
                     <th className="p-4">Fecha</th>
                     <th className="p-4">Proveedor</th>
@@ -4881,7 +4918,7 @@ export default function ComprasAdminPage() {
                 <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
                   {filteredPurchaseOrders.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="p-8 text-center text-slate-400">No hay Órdenes de Compra que coincidan con los filtros.</td>
+                      <td colSpan={isPurchaseOperator ? 8 : 7} className="p-8 text-center text-slate-400">No hay Órdenes de Compra que coincidan con los filtros.</td>
                     </tr>
                   ) : (
                     filteredPurchaseOrders.map(po => (
@@ -4890,9 +4927,11 @@ export default function ComprasAdminPage() {
                           onClick={() => togglePoExpand(po.id)}
                           className="hover:bg-slate-50/50 transition-colors cursor-pointer select-none"
                         >
-                          <td className="p-4" onClick={e => e.stopPropagation()}>
-                            {po.status !== 'Cumplido' && po.status !== 'Cancelado' && <input type="checkbox" aria-label={'Seleccionar ' + po.oc_code} checked={selectedReceiptPOIds.includes(po.id)} disabled={receptionOrdersLoading || (!selectedReceiptPOIds.includes(po.id) && selectedReceiptPOIds.length > 0 && purchaseOrders.find(order => order.id === selectedReceiptPOIds[0])?.supplier_id !== po.supplier_id)} onChange={() => toggleReceiptPO(po)} className="h-4 w-4 rounded border-slate-300" />}
-                          </td>
+                          {isPurchaseOperator && (
+                            <td className="p-4" onClick={e => e.stopPropagation()}>
+                              {po.status !== 'Cumplido' && po.status !== 'Cancelado' && <input type="checkbox" aria-label={'Seleccionar ' + po.oc_code} checked={selectedReceiptPOIds.includes(po.id)} disabled={receptionOrdersLoading || (!selectedReceiptPOIds.includes(po.id) && selectedReceiptPOIds.length > 0 && purchaseOrders.find(order => order.id === selectedReceiptPOIds[0])?.supplier_id !== po.supplier_id)} onChange={() => toggleReceiptPO(po)} className="h-4 w-4 rounded border-slate-300" />}
+                            </td>
+                          )}
                           <td className="p-4 text-brand-600 font-black flex items-center gap-1.5">
                             <span className="text-[9px] text-slate-400 font-normal">
                               {expandedPoIds[po.id] ? '▼' : '▶'}
@@ -4915,7 +4954,7 @@ export default function ComprasAdminPage() {
                           </td>
                           <td className="p-4 text-center" onClick={e => e.stopPropagation()}>
                             <div className="flex items-center justify-center gap-1.5">
-                              {po.status !== 'Cumplido' && po.status !== 'Cancelado' && (
+                              {isPurchaseOperator && po.status !== 'Cumplido' && po.status !== 'Cancelado' && (
                                 <>
                                   <button
                                     onClick={() => handleFulfillPOWithoutStock(po.id, po.oc_code)}
@@ -4935,7 +4974,7 @@ export default function ComprasAdminPage() {
                                   </button>
                                 </>
                               )}
-                              {po.status !== 'Cancelado' && (
+                              {isPurchaseOperator && po.status !== 'Cancelado' && (
                                 <button
                                   onClick={() => handleOpenEditPO(po)}
                                   className="p-1.5 text-amber-700 hover:text-amber-900 bg-amber-50/80 hover:bg-amber-100 rounded-lg transition-all flex items-center gap-1 border border-amber-300 shadow-sm"
@@ -4945,7 +4984,7 @@ export default function ComprasAdminPage() {
                                   <span className="text-[10px] font-black uppercase">Editar</span>
                                 </button>
                               )}
-                              {po.status === 'Cumplido' && (poReceptionsMap.get(po.id)?.length ? (
+                              {isPurchaseOperator && po.status === 'Cumplido' && (poReceptionsMap.get(po.id)?.length ? (
                                 <button
                                   onClick={() => {
                                     const linked = poReceptionsMap.get(po.id) || [];
@@ -4976,12 +5015,15 @@ export default function ComprasAdminPage() {
                                   setSelectedPO(po);
                                   fetchPoDetails(po.id);
                                 }}
-                                className="p-1.5 text-slate-400 hover:text-brand-600 hover:bg-slate-100 rounded-lg transition-all"
+                                className={isPurchaseOperator
+                                  ? "p-1.5 text-slate-400 hover:text-brand-600 hover:bg-slate-100 rounded-lg transition-all"
+                                  : "p-1.5 px-2.5 text-brand-700 hover:text-brand-900 bg-brand-50 hover:bg-brand-100 rounded-lg transition-all flex items-center gap-1 border border-brand-200 shadow-sm"}
                                 title="Ver Detalle Completo"
                               >
                                 <Eye className="w-4 h-4" />
+                                {!isPurchaseOperator && <span className="text-[10px] font-black uppercase">Ver detalle</span>}
                               </button>
-                              {po.status !== 'Cumplido' && po.status !== 'Cancelado' && (
+                              {isPurchaseOperator && po.status !== 'Cumplido' && po.status !== 'Cancelado' && (
                                 <button
                                   onClick={() => handleCancelWholePO(po.id)}
                                   className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-all"
@@ -4995,7 +5037,7 @@ export default function ComprasAdminPage() {
                         </tr>
                         {expandedPoIds[po.id] && (
                           <tr>
-                            <td colSpan={8} className="bg-slate-50/50 p-4 border-t border-b border-slate-100">
+                            <td colSpan={isPurchaseOperator ? 8 : 7} className="bg-slate-50/50 p-4 border-t border-b border-slate-100">
                               {loadingPoItemsMap[po.id] ? (
                                 <div className="flex items-center justify-center p-4">
                                   <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
@@ -5011,6 +5053,7 @@ export default function ComprasAdminPage() {
                                     <span className="text-xs font-bold text-slate-500">
                                       Artículos de la Orden <span className="text-slate-900 font-black">{po.oc_code}</span>
                                     </span>
+                                    {isPurchaseOperator && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -5022,6 +5065,7 @@ export default function ComprasAdminPage() {
                                       <Edit className="w-3.5 h-3.5" />
                                       <span>Modificar Orden</span>
                                     </button>
+                                    )}
                                   </div>
                                   <table className="w-full text-left text-xs border-collapse">
                                     <thead>
@@ -5033,7 +5077,7 @@ export default function ComprasAdminPage() {
                                         <th className="p-2.5 text-right">Costo Unit.</th>
                                         <th className="p-2.5 text-right">Subtotal</th>
                                         <th className="p-2.5 text-center">Estado</th>
-                                        <th className="p-2.5 text-center pr-4">Acción</th>
+                                        {isPurchaseOperator && <th className="p-2.5 text-center pr-4">Acción</th>}
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
@@ -5062,6 +5106,7 @@ export default function ComprasAdminPage() {
                                                 {item.shortfall_closed ? 'Faltante cerrado' : item.status}
                                               </span>
                                             </td>
+                                            {isPurchaseOperator && (
                                             <td className="p-2.5 text-center pr-4">
                                               <div className="flex items-center justify-center gap-1">
                                                 {pendingQty > 0 && Number(item.quantity_received) > 0 && (
@@ -5116,6 +5161,7 @@ export default function ComprasAdminPage() {
                                                 )}
                                               </div>
                                             </td>
+                                            )}
                                           </tr>
                                         );
                                       })}
@@ -5206,7 +5252,7 @@ export default function ComprasAdminPage() {
                                   }`}>
                                     {item.shortfall_closed ? 'Faltante cerrado' : item.status}
                                   </span>
-                                  {isCancelled && selectedPO.status !== 'Cancelado' && (
+                                  {isPurchaseOperator && isCancelled && selectedPO.status !== 'Cancelado' && (
                                     <button
                                       type="button"
                                       onClick={() => handleReactivatePOLine(item, selectedPO.id)}
@@ -5274,7 +5320,7 @@ export default function ComprasAdminPage() {
                       );
                     })()}
 
-                    {selectedPO.status !== 'Cumplido' && selectedPO.status !== 'Cancelado' && (
+                    {isPurchaseOperator && selectedPO.status !== 'Cumplido' && selectedPO.status !== 'Cancelado' && (
                       <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-4 border-t border-slate-100">
                         <div className="flex flex-wrap items-center gap-2">
                           <Button
@@ -5325,7 +5371,7 @@ export default function ComprasAdminPage() {
                       </div>
                     )}
 
-                    {selectedPO.status === 'Cumplido' && (
+                    {isPurchaseOperator && selectedPO.status === 'Cumplido' && (
                       <div className="flex justify-between items-center pt-4 border-t border-slate-100">
                         <Button
                           type="button"

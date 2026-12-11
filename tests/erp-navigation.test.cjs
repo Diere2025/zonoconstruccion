@@ -134,3 +134,30 @@ test('Administración can open and configure unclassified movements without acce
     assert.equal(canOpen(['administracion'], route), false, route);
   }
 });
+
+test('Administración can view purchase orders without accessing other Compras tabs', () => {
+  const adminLinks = urls(visibleErpModules(identity(['administracion'])));
+  assert.ok(adminLinks.includes('/admin/compras?tab=purchase_orders'));
+  assert.ok(!adminLinks.includes('/admin/compras?tab=purchase_calculator'));
+  assert.ok(!adminLinks.includes('/admin/compras?tab=alerts'));
+  assert.ok(!adminLinks.includes('/admin/compras?tab=suppliers'));
+
+  const layout = fs.readFileSync('src/components/ui/AdminLayout.tsx', 'utf8');
+  const guard = layout.match(/const canAccessSpecializedRoute = useCallback\(\(path: string, search: string\) => \{([\s\S]*?)\}, \[hasRole, isAdminRole\]\);/)[1];
+  const compiled = ts.transpileModule(`function canAccess(path: string, search: string) {${guard}}`, {}).outputText;
+  const canOpen = (roles, search) => vm.runInNewContext(`${compiled}\ncanAccess('/admin/compras', ${JSON.stringify(search)})`, {
+    isAdminRole: roles.includes('admin'), hasRole: role => roles.includes(role), Set, Array, URLSearchParams,
+    EMPLOYEE_WITHDRAWALS_PATH: withdrawalsPath
+  });
+
+  assert.equal(canOpen(['administracion'], ''), true);
+  assert.equal(canOpen(['administracion'], '?tab=purchase_orders'), true);
+  for (const tab of ['purchase_calculator', 'alerts', 'suppliers', 'receptions', 'purchases_history']) {
+    assert.equal(canOpen(['administracion'], `?tab=${tab}`), false, tab);
+  }
+  assert.equal(canOpen(['compras'], '?tab=purchase_calculator'), true);
+  assert.equal(canOpen(['administracion', 'compras'], '?tab=alerts'), true);
+  for (const role of ['logistica', 'fletero']) {
+    assert.equal(canOpen([role], '?tab=purchase_orders'), false, role);
+  }
+});

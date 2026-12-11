@@ -99,7 +99,7 @@ export const erpModules: ErpModule[] = [
     { id: "logistica-10", name: "Categorías de impresión", href: "/admin/configuracion-impresion", icon: Printer, allowedRoles: ['admin', 'logistica'] },
   ] },
   { id: 'compras', title: 'Compras y Proveedores', description: 'Abastecimiento, proveedores y control de costos.', icon: ShoppingCart, links: [
-    { id: "compras-1", name: "Órdenes de Compra", href: "/admin/compras?tab=purchase_orders", icon: ClipboardList, allowedRoles: ['admin', 'compras'] },
+    { id: "compras-1", name: "Órdenes de Compra", href: "/admin/compras?tab=purchase_orders", icon: ClipboardList, allowedRoles: ['admin', 'compras', 'administracion'] },
     { id: "compras-2", name: "Asistente de Compra", href: "/admin/compras?tab=purchase_calculator", icon: ShoppingCart, allowedRoles: ['admin', 'compras'] },
     { id: "compras-3", name: "Alertas de Costos", href: "/admin/compras?tab=alerts", icon: AlertTriangle, allowedRoles: ['admin', 'compras'] },
     { id: "compras-4", name: "Proveedores", href: "/admin/compras?tab=suppliers", icon: Users, adminOnly: true },
