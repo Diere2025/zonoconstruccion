@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { captureSupportTelegramGroup } from '@/lib/support/telegram';
+import { captureSupportTelegramGroup, handleSupportTelegramCommand } from '@/lib/support/telegram';
 import { buildZonoTelegramReport } from '@/lib/metaZonoBalance.mjs';
 import { extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
 
@@ -80,8 +80,9 @@ export async function POST(request: Request) {
 
   try {
     if (await captureSupportTelegramGroup(update)) return NextResponse.json({ ok: true });
+    if (await handleSupportTelegramCommand(update)) return NextResponse.json({ ok: true });
   } catch {
-    return NextResponse.json({ error: 'No se pudo registrar el grupo de incidencias.' }, { status: 503 });
+    return NextResponse.json({ error: 'No se pudo procesar el comando de incidencias.' }, { status: 503 });
   }
 
   const message = update.message || update.edited_message;

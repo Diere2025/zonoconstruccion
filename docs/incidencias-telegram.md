@@ -6,7 +6,7 @@ Al crear una incidencia, el grupo configurado recibe su código y título, el no
 
 Aplicar `database/db_migration_v235_support_telegram.sql`. La configuración inicial está desactivada y no genera avisos retroactivos. El token se toma exclusivamente del servidor: `SUPPORT_TELEGRAM_BOT_TOKEN`, o el bot existente de `LOGISTICS_TELEGRAM_BOT_TOKEN`.
 
-El webhook existente conserva su secreto y sus demás funciones. Un mensaje `/incidencias` en un grupo llamado «Incidencias» registra su ID y nombre en `support_telegram_candidates`. Esto solo permite identificar el grupo: no activa los avisos ni cambia su destino. Después de verificar el grupo mediante Telegram y la indicación del administrador, configurar el ID numérico en la fila única de `support_telegram_settings` y habilitar `enabled`. Los destinos no se deducen automáticamente del nombre.
+El webhook existente conserva su secreto y sus demás funciones. Un mensaje `/incidencias` en un grupo llamado «Incidencias» registra su ID y nombre en `support_telegram_candidates`. Esto solo permite identificar el grupo: no activa los avisos ni cambia su destino. Después de verificar el grupo mediante Telegram y la indicación del administrador, configurar el ID numérico en la fila única de `support_telegram_settings` y habilitar `enabled`. Los destinos no se deducen automáticamente del nombre. En el grupo habilitado, el comando `/pendientes` responde con el listado de incidencias pendientes (y las que están en revisión / esperando respuesta) con su enlace directo al ERP.
 
 Las tablas de configuración, identificación y envíos están reservadas al servidor. No almacenar tokens en ellas. Para desactivar los avisos, establecer `enabled=false`; las incidencias siguen funcionando.
 

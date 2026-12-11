@@ -15,6 +15,27 @@ function senderDb(item=job){const patches=[];let claimed=false;return {patches,r
  assert.equal(await m.captureSupportTelegramGroup({message:{text:'/incidencias',chat:{id:-123,title:'Incidencias',type:'group'}}},discovery),true);assert.equal(candidate.chat_id,'-123');assert(!('enabled' in candidate));
  candidate=null;assert.equal(await m.captureSupportTelegramGroup({message:{text:'/incidencias',chat:{id:-123,title:'Otro grupo',type:'group'}}},discovery),false);assert.equal(candidate,null);
  assert.equal(await m.captureSupportTelegramGroup({message:{text:'saldo',chat:{id:-123,title:'Incidencias',type:'group'}}},discovery),false);
+ // /pendientes command formatting & chat authorization
+ const emptyChunks=m.formatPendingSupportTelegramMessages([]);
+ assert.equal(emptyChunks.length,1);assert(emptyChunks[0].includes('No hay incidencias pendientes'));
+ const listChunks=m.formatPendingSupportTelegramMessages([
+  {id:id(30),number:5502,title:'Error en <Tesorería> & Socios',priority:'medium',status:'new'},
+  {id:id(31),number:5501,title:'Revisar saldo',priority:'high',status:'waiting_validation'},
+ ]);
+ assert.equal(listChunks.length,1);
+ assert(listChunks[0].includes('Incidencias pendientes (1)'));
+ assert(listChunks[0].includes('https://erp.zono.com.ar/incidencias/'+id(30)));
+ assert(listChunks[0].includes('Error en &lt;Tesorería&gt; &amp; Socios'));
+ assert(listChunks[0].includes('En revisión / Esperando respuesta (1)'));
+ assert(listChunks[0].includes('https://erp.zono.com.ar/incidencias/'+id(31)));
+ let sentPendingBody=null;
+ const cmdDb=(chatId='-123',enabled=true)=>({
+  from(table){assert.equal(table,'support_telegram_settings');return {select(){return {eq(){return {maybeSingle:async()=>({data:{enabled,chat_id:chatId},error:null})}}}}};},
+  rpc:async name=>{assert.equal(name,'support_telegram_pending_incidents');return {data:[{id:id(30),number:5502,title:'Test pendiente',priority:'high',status:'new'}],error:null};}
+ });
+ assert.equal(await m.handleSupportTelegramCommand({message:{text:'/pendientes',chat:{id:-999},message_id:77}},{db:cmdDb('-123',true),token:'fixture',fetcher:async()=>{throw Error('must not send to wrong chat')}}),false);
+ assert.equal(await m.handleSupportTelegramCommand({message:{text:'/pendientes@ModificacionesZono_Bot',chat:{id:-123},message_id:77}},{db:cmdDb('-123',true),token:'fixture',fetcher:async(url,options)=>{assert(url.endsWith('/sendMessage'));sentPendingBody=JSON.parse(options.body);return {ok:true,json:async()=>({ok:true,result:{message_id:999}})}}}),true);
+ assert.equal(sentPendingBody.chat_id,'-123');assert.equal(sentPendingBody.reply_to_message_id,77);assert.equal(sentPendingBody.parse_mode,'HTML');assert(sentPendingBody.text.includes('INC-005502'));assert(sentPendingBody.text.includes('https://erp.zono.com.ar/incidencias/'+id(30)));
  let requests=0;const db=senderDb(),fetcher=async(url,options)=>{requests++;assert(url.endsWith('/sendMessage'));assert.equal(JSON.parse(options.body).chat_id,'-123');return {ok:true,json:async()=>({ok:true,result:{message_id:123}})}};
  assert.equal((await m.dispatchSupportTelegram(job.ticket_id,{db,fetcher,token:'fixture'})).sent,1);await m.dispatchSupportTelegram(job.ticket_id,{db,fetcher,token:'fixture'});assert.equal(requests,1);assert.equal(db.patches[0].state,'sent');
  const editJob={...job,status:'closed',telegram_message_id:123};
@@ -49,12 +70,13 @@ function senderDb(item=job){const patches=[];let claimed=false;return {patches,r
  try{
   await sql.exec(`create role anon;create role authenticated;create role service_role bypassrls;
    create table sellers(id uuid primary key,full_name text);create table support_profiles(user_id uuid primary key,seller_id uuid);
-   create table support_tickets(id uuid primary key,number bigint,created_by uuid,assignee_id uuid,sector_id uuid,title text,priority text,status text default 'new',workflow text);
+   create table support_tickets(id uuid primary key,number bigint,created_by uuid,assignee_id uuid,sector_id uuid,title text,priority text,status text default 'new',workflow text,created_at timestamptz default now());
    create or replace function public.support_notification_subscribed(p_user uuid,p_creator uuid,p_assignee uuid,p_sector uuid) returns boolean language sql as $$ select true $$;
    insert into sellers values('${id(10)}','Carolina Ibarra');insert into support_profiles values('${id(11)}','${id(10)}');`);
   const migration=fs.readFileSync('database/db_migration_v235_support_telegram.sql','utf8');await sql.exec(migration);await sql.exec(migration);
   const statusMigration=fs.readFileSync('database/db_migration_v292_support_telegram_status_sync.sql','utf8');await sql.exec(statusMigration);await sql.exec(statusMigration);
-  const create=async(n,workflow='incident',status='new')=>sql.query('insert into support_tickets(id,number,created_by,assignee_id,sector_id,title,priority,status,workflow) values($1,$2,$3,null,null,$4,$5,$6,$7)',[id(n),n,id(11),'Ticket de prueba','critical',status,workflow]);
+  const pendingMigration=fs.readFileSync('database/db_migration_v293_support_telegram_pending_command.sql','utf8');await sql.exec(pendingMigration);await sql.exec(pendingMigration);
+  const create=async(n,workflow='incident',status='new')=>sql.query('insert into support_tickets(id,number,created_by,assignee_id,sector_id,title,priority,status,workflow,created_at) values($1,$2,$3,null,null,$4,$5,$6,$7,now())',[id(n),n,id(11),'Ticket de prueba','critical',status,workflow]);
   await create(20);assert.equal((await sql.query('select * from support_telegram_jobs')).rows.length,0);
   await sql.exec("update support_telegram_settings set enabled=true,chat_id='-123' where id");await create(21);await create(22,'shipping');
   let jobs=(await sql.query('select * from support_telegram_jobs')).rows;assert.equal(jobs.length,1);assert.equal(jobs[0].creator_name,'Carolina Ibarra');assert.equal(jobs[0].priority,'critical');assert.equal(jobs[0].status,'new');
@@ -74,7 +96,10 @@ function senderDb(item=job){const patches=[];let claimed=false;return {patches,r
   await sql.exec(`update support_telegram_jobs set state='sent' where ticket_id='${id(21)}'`);
   await create(23);await sql.exec("update support_telegram_jobs set state='error',next_attempt_at=now()+interval '1 hour' where state='pending'");assert.equal((await sql.query('select * from support_claim_telegram_jobs()')).rows.length,0);
   await sql.exec("update support_telegram_jobs set next_attempt_at=now()-interval '1 second' where state='error'");assert.equal((await sql.query('select * from support_claim_telegram_jobs()')).rows.length,1);
-  for(const role of ['anon','authenticated']){const permissions=(await sql.query(`select has_table_privilege('${role}','support_telegram_jobs','select') r,has_function_privilege('${role}','support_claim_telegram_jobs(uuid,integer)','execute') x`)).rows[0];assert.equal(permissions.r,false);assert.equal(permissions.x,false);}
+  for(const role of ['anon','authenticated']){const permissions=(await sql.query(`select has_table_privilege('${role}','support_telegram_jobs','select') r,has_function_privilege('${role}','support_claim_telegram_jobs(uuid,integer)','execute') x,has_function_privilege('${role}','support_telegram_pending_incidents()','execute') p`)).rows[0];assert.equal(permissions.r,false);assert.equal(permissions.x,false);assert.equal(permissions.p,false);}
+  const pendingRows=(await sql.query('select number,status from support_telegram_pending_incidents()')).rows;
+  assert(pendingRows.some(r=>Number(r.number)===21&&r.status==='waiting_validation'));
+  assert(!pendingRows.some(r=>Number(r.number)===22));
   await sql.exec('begin');await create(24);await sql.exec('rollback');assert.equal((await sql.query('select * from support_telegram_jobs where ticket_id=$1',[id(24)])).rows.length,0);
  }finally{await sql.close()}
  console.log('PASS support Telegram: creator/priority/status/link, create & action handlers nonblocking, editMessageText sync, durable queue, incident-only, retries and atomic claims, ambiguous sends held, private jobs and rollback.');

@@ -54,6 +54,7 @@ function loadWebhook(context = {}) {
     require: module => module === '@/lib/metaZonoBalance.mjs' ? zonoBalance : ({
       NextResponse: { json: (body, options) => Response.json(body, options) },
       captureSupportTelegramGroup: async () => false,
+      handleSupportTelegramCommand: async () => false,
     }),
     ...context,
   });
