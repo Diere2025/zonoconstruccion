@@ -1,6 +1,6 @@
 # Avisos de nuevas incidencias por Telegram
 
-Al crear una incidencia, el grupo configurado recibe su código y título, el nombre de quien la creó, su prioridad en español y el enlace privado al ERP con el botón «Abrir incidencia». El acceso al enlace conserva los permisos normales del ERP. No se envían descripciones, notas internas ni archivos. Las solicitudes de envío y los cambios posteriores del ticket no generan este aviso.
+Al crear una incidencia, el grupo configurado recibe su código y título, el nombre de quien la creó, su prioridad y estado actual en español y el enlace privado al ERP con el botón «Abrir incidencia». El acceso al enlace conserva los permisos normales del ERP. No se envían descripciones, notas internas ni archivos. A medida que cambia el estado (o el título/prioridad) de una incidencia ya publicada, el mismo mensaje de Telegram se edita automáticamente (`editMessageText`) para reflejar el estado vigente (Pendiente, En atención, Esperando respuesta, En revisión por quien la generó, Cerrada o Cancelada). Las solicitudes de envío quedan excluidas.
 
 ## Configuración
 

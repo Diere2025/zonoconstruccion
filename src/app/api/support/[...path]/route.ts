@@ -158,6 +158,10 @@ async function handle(request: NextRequest, context: Context): Promise<NextRespo
                 ? await db.rpc('support_edit_ticket', { p_ticket: id, p_key: op.key, p_version: op.version, p_data: op.data })
                 : await db.rpc('support_command', { p_command: command, p_ticket: id, p_key: op.key, p_version: op.version, p_data: op.data });
             databaseError(result.error);
+            if (path[2] === 'actions') {
+                try { await dispatchSupportTelegram(id); }
+                catch { console.warn('[support] La actualización del aviso de Telegram quedó pendiente de revisión.'); }
+            }
             return json(result.data);
         }
     }
