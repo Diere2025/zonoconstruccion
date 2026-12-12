@@ -269,6 +269,13 @@ export function findRecommendedBase(
   recommendedBaseCm?: number
 ): CatalogProduct | undefined {
   if (!recommendedBaseCm) return undefined;
+  if ([70, 98, 113].includes(recommendedBaseCm)) {
+    const exactName = `base hierro reforzada mallada ${recommendedBaseCm} cms`;
+    const mallada = products.find(
+      (p) => p.is_active !== false && p.name.trim().toLowerCase() === exactName
+    );
+    if (mallada) return mallada;
+  }
   const cmStr = `${recommendedBaseCm}`;
 
   const bases = products.filter((p) => {

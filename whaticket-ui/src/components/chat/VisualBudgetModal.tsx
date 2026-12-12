@@ -775,7 +775,7 @@ export const VisualBudgetModal: React.FC<VisualBudgetModalProps> = ({
                                 />
                                 <div>
                                   <p className="font-bold text-xs text-slate-800 dark:text-slate-100">
-                                    Base de Hierro Reforzada ({selectedItem.recommendedBaseCm} cm)
+                                    {resolvedBaseProduct.name || `Base de Hierro Mallada Reforzada (${selectedItem.recommendedBaseCm} cm)`}
                                   </p>
                                   <p className="text-[10px] text-slate-400">
                                     Medida exacta y recomendada para este tanque
