@@ -51,7 +51,10 @@ export function deliveryLabel(sale,now=new Date()){
 }
 export function hasNewMessages(messages,existing){
  if(!existing.length)return true;
- const threshold=Math.min(...existing.map(s=>Date.parse(s.updated_at)));
+ const open=existing.filter(s=>s.status==='pending'||s.status==='review');
+ const threshold=open.length
+  ? Math.min(...open.map(s=>Date.parse(s.updated_at)))
+  : Math.max(...existing.map(s=>Math.max(Date.parse(s.updated_at)||0,Date.parse(s.created_at)||0)));
  return messages.some(m=>Date.parse(m.createdAt)>threshold&&!/(?:resuelto la conversaci|asignado autom[aá]ticamente|transferido a)/i.test(m.body||'')&&!/^(?:muchas gracias|gracias|a vos|ok|dale|👍|🤝)[ !.]*$/i.test(m.body||''));
 }
 export function renderNotice(sale,now=new Date()){
@@ -64,13 +67,41 @@ export function renderNotice(sale,now=new Date()){
  return `${notice}\n👤 ${escape(sale.seller_name)}${link}`;
 }
 export async function hash(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))).map(x=>x.toString(16).padStart(2,'0')).join('');}
+const LOCALITY_NOISE=new Set(['de','del','la','las','los','el','en','y','barrio','bo','partido','municipio','localidad','ciudad','provincia','buenos','aires','bs','as','gba','zona','norte','sur','oeste','este','sector']);
+const LOCALITY_ABBREV={
+ villa:['v','va'],general:['gral','g'],ingeniero:['ing'],florencio:['fcio','f'],
+ presidente:['pte','pres'],almirante:['alte','alm'],coronel:['cnel','cor'],
+ doctor:['dr'],san:['s'],santa:['sta','s'],santo:['sto','s'],jose:['j'],
+ lomas:['l'],monte:['m'],bahia:['b'],capital:['cap','caba'],caba:['capital','cap']
+};
+export function localityInEvidence(locality,evidenceText){
+ const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+ const target=normalize(locality);
+ if(!target)return false;
+ const haystack=' '+normalize(evidenceText)+' ';
+ if(haystack.includes(' '+target+' ')||haystack.includes(target))return true;
+ if(target==='caba'&&haystack.includes(' capital '))return true;
+ if((target==='capital'||target==='capital federal')&&haystack.includes(' caba '))return true;
+ let tokens=target.split(' ').filter(t=>t&&!LOCALITY_NOISE.has(t));
+ const nonCaba=tokens.filter(t=>t!=='caba'&&t!=='capital'&&t!=='federal');
+ if(nonCaba.length)tokens=nonCaba;
+ if(!tokens.length)return false;
+ const hasToken=tok=>{
+  if(haystack.includes(' '+tok+' ')||(tok.length>=4&&haystack.includes(tok)))return true;
+  const alts=LOCALITY_ABBREV[tok];
+  return Boolean(alts&&alts.some(a=>haystack.includes(' '+a+' ')));
+ };
+ const hasExactCore=tokens.some(t=>t.length>=4&&(haystack.includes(' '+t+' ')||haystack.includes(t)))
+  ||(tokens.every(t=>t.length<4)&&tokens.every(t=>haystack.includes(' '+t+' ')));
+ return hasExactCore&&tokens.every(hasToken);
+}
 export function validateSale(sale,messages,existing=[]){
  const ids=new Set(messages.map(m=>m.id));
  if(!sale.summary?.trim()||!sale.locality?.trim()||!sale.date_label?.trim())throw Error('Venta incompleta');
  if(/no explicit|sin localidad|desconocid|unknown|no especificad|no consta/i.test(sale.locality))sale.status='review';
  const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
- const evidenceText=normalize(messages.map(m=>m.body).join(' ')+' '+existing.map(s=>s.locality).join(' '));
- if(!evidenceText.includes(normalize(sale.locality)))sale.status='review';
+ const evidenceText=messages.map(m=>m.body).join(' ')+' '+existing.map(s=>s.locality).join(' ');
+ if(!localityInEvidence(sale.locality,evidenceText))sale.status='review';
  if(!['pending','review','cancelled'].includes(sale.status))throw Error('Estado inválido');
  if(!sale.evidence_ids?.length||sale.evidence_ids.some(id=>!ids.has(id)))throw Error('Evidencia inexistente');
  if(!ids.has(sale.sale_key)&&!existing.some(s=>s.source_key===sale.sale_key))throw Error('Identidad de venta sin respaldo');

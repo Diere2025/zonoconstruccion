@@ -51,3 +51,30 @@ test('rechazo explícito permite reintento; edición borrada no genera mensaje n
 test('IA rechazada o salida incompleta no se interpreta como venta',async()=>{const {interpret}=await import('../workers/route-sales/interpret.mjs');const messages=[{id:'m1',body:'Hola'}];await assert.rejects(()=>interpret({},{messages,existing:[],model:'test'},async()=>new Response('',{status:403})),/HTTP 403/);await assert.rejects(()=>interpret({},{messages,existing:[],model:'test'},async()=>Response.json({status:'incomplete'})),/incompleta/);});
 test('audio usa redirección compatible con Cloudflare y no permite hosts arbitrarios',async()=>{const {transcribe}=await import('../workers/route-sales/interpret.mjs');let calls=0;const fetcher=async(url,options)=>{calls++;if(calls===1){assert.equal(options.redirect,'manual');return new Response(new Blob(['test'],{type:'audio/ogg'}));}assert.ok(String(url).endsWith('/audio/transcriptions'));return Response.json({text:'Hola'});};assert.equal(await transcribe({OPENAI_API_KEY:'test'},{mediaUrl:'https://storage.googleapis.com/whaticket-media/test.ogg'},fetcher),'Hola');assert.equal(calls,2);await assert.rejects(()=>transcribe({},{mediaUrl:'https://evil.test/audio'},fetcher),/fuera/);assert.equal(calls,2);});
 test('audio no sigue redirecciones ni descarga archivos excesivos',async()=>{const {transcribe}=await import('../workers/route-sales/interpret.mjs');const m={mediaUrl:'https://storage.googleapis.com/whaticket-media/test.ogg'};await assert.rejects(()=>transcribe({},m,async()=>new Response('',{status:302})),/inaccesible/);await assert.rejects(()=>transcribe({},m,async()=>new Response('',{headers:{'content-length':'25000000'}})),/grande/);});
+test('acepta localidades con abreviaturas y prefijos habituales pero frena localidades ausentes',async()=>{
+ const {validateSale,localityInEvidence}=await core;
+ assert.equal(localityInEvidence('CABA, barrio Villa Luro','Virgilio 844. Localidad / Barrio: V. Luro. CABA'),true);
+ assert.equal(localityInEvidence('General Rodriguez','BARRIO FIGUEROA ALCORTA. G. RODRIGUEZ'),true);
+ assert.equal(localityInEvidence('Ingeniero Maschwitz','Soy de Ing. Maschwitz'),true);
+ assert.equal(localityInEvidence('CABA','Envío a Capital Federal'),true);
+ assert.equal(localityInEvidence('La Plata','https://maps.app.goo.gl/abc123'),false);
+ assert.equal(localityInEvidence('Quilmes','Vivo en Bernal'),false);
+ const s1={sale_key:'m1',summary:'Tanque 1000L',locality:'CABA, barrio Villa Luro',date_label:'15/12 al 18/12',available_from:'2026-12-15',status:'pending',evidence_ids:['m1']};
+ validateSale(s1,[{id:'m1',body:'V. Luro. CABA'}]);
+ assert.equal(s1.status,'pending');
+ const s2={sale_key:'m1',summary:'Tanque 500L',locality:'General Rodriguez',date_label:'Lo antes posible',available_from:'2026-12-14',status:'pending',evidence_ids:['m1']};
+ validateSale(s2,[{id:'m1',body:'BARRIO FIGUEROA ALCORTA. G. RODRIGUEZ'}]);
+ assert.equal(s2.status,'pending');
+ const s3={sale_key:'m1',summary:'Tanque 500L',locality:'La Plata',date_label:'15/12',available_from:'2026-12-15',status:'pending',evidence_ids:['m1']};
+ validateSale(s3,[{id:'m1',body:'Te paso la ubicación por link'}]);
+ assert.equal(s3.status,'review');
+});
+test('recompras en chats con ventas cargadas usan el cierre más reciente como umbral',async()=>{
+ const {hasNewMessages}=await core;
+ const closed=[
+  {status:'loaded',created_at:'2026-11-17T15:32:00Z',updated_at:'2026-11-17T19:31:00Z'},
+  {status:'loaded',created_at:'2026-12-07T18:05:00Z',updated_at:'2026-12-07T18:05:00Z'},
+ ];
+ assert.equal(hasNewMessages([{createdAt:'2026-12-07T18:00:00Z',body:'Confirmado'}],closed),false);
+ assert.equal(hasNewMessages([{createdAt:'2026-12-14T15:22:00Z',body:'Tu reserva ya está confirmada'}],closed),true);
+});

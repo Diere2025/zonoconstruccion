@@ -87,9 +87,12 @@ export async function execute(env,{key,preview=false}){
    let retry=false;
    try{
     const existing=await db('route_sales?ticket_id=eq.'+id);
-    if(existing.length&&existing.every(s=>s.status==='loaded'||s.status==='cancelled'))continue;
+    const activeExisting=existing.filter(s=>s.status==='pending'||s.status==='review');
     const from=Date.parse(source.detect_from);
-    const confirmationFrom=!item.tagged&&!existing.length?Math.max(from,Date.parse(item.first_seen_at||new Date(started).toISOString())-24*3600000):null;
+    const lastClosedAt=existing.length?Math.max(...existing.map(s=>Math.max(Date.parse(s.created_at)||0,Date.parse(s.updated_at)||0))):0;
+    const confirmationFrom=!item.tagged&&!activeExisting.length
+     ? Math.max(from,lastClosedAt,Date.parse(item.first_seen_at||new Date(started).toISOString())-24*3600000)
+     : null;
     const history=await messagesFor(env,id,confirmationFrom,stopProcessing);
     metric.read++;
     const messages=history.messages.filter(m=>!m.isDeleted&&!m.isNote).map(m=>({id:m.id,createdAt:m.createdAt,fromMe:m.fromMe,body:m.body||'',mediaType:m.mediaType,mediaUrl:m.mediaUrl}));
@@ -119,10 +122,11 @@ export async function execute(env,{key,preview=false}){
     for(const s of sales){
      const old=existing.find(x=>x.source_key===s.sale_key);
      if(old?.status==='loaded')continue;
-     if(!old&&existing.length){summary.review++;continue;}
+     if(!old&&activeExisting.length){summary.review++;continue;}
      if(!old){
       const evidence=new Set([s.sale_key,...s.evidence_ids]);
-      if(!messages.some(m=>evidence.has(m.id)&&Date.parse(m.createdAt)>=from))continue;
+      const minEvidenceAt=existing.length?Math.max(from,...existing.map(x=>Date.parse(x.created_at)||0)):from;
+      if(!messages.some(m=>evidence.has(m.id)&&Date.parse(m.createdAt)>=minEvidenceAt))continue;
       owner??=await whaticket(env,'/tickets/'+id);
       if((owner.ticket||owner).userId!==source.whaticket_user_id)continue;
      }
