@@ -281,7 +281,13 @@ export function evaluateDiscountSuggestions(
     }
   }
 
-  if (pumpUnits > 0 && mainProductUnits > 0) {
+  const hasAntiCortesComboDiscount = orderItems.some(i => {
+    const n = (i.name || "").toLowerCase();
+    const s = (i.sku || "").toLowerCase();
+    return (n.includes("descuento") || s.includes("descuento")) && (n.includes("anti-cortes") || n.includes("anticortes") || s.includes("anti-cortes") || s.includes("anticortes"));
+  });
+
+  if (pumpUnits > 0 && mainProductUnits > 0 && !hasAntiCortesComboDiscount) {
     const qualifyingPumpQty = Math.min(pumpUnits, mainProductUnits);
 
     const targetPumpDiscount = allProducts.find(p => {
