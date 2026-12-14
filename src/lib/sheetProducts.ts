@@ -164,6 +164,9 @@ export const VALID_SHEET_PRODUCTS: readonly string[] = [
   "Descuento - Barniz",
   "Descuento - Bombas",
   "Descuento - Color 4L",
+  "Descuento - Combo Anti-Cortes 600L Doble Bomba",
+  "Descuento - Combo Anti-Cortes 600L Elevador",
+  "Descuento - Combo Anti-Cortes 600L Presión",
   "Descuento - Combo Latex / MEP Enduído Fijador",
   "Descuento - Enduido",
   "Descuento - Escaleras",
@@ -397,6 +400,11 @@ export function normalizeProductNameForSheet(name: string, sku?: string): string
   const lowerSku = trimmedSku.toLowerCase();
 
   // 1. Descuentos y bonificaciones especiales de planilla
+  if (lowerName.includes('descuento') && (lowerName.includes('anti-cortes') || lowerName.includes('anticortes')) && lowerName.includes('600')) {
+    if (lowerName.includes('doble')) return 'Descuento - Combo Anti-Cortes 600L Doble Bomba';
+    if (lowerName.includes('presi')) return 'Descuento - Combo Anti-Cortes 600L Presión';
+    if (lowerName.includes('elevad')) return 'Descuento - Combo Anti-Cortes 600L Elevador';
+  }
   if (lowerName.includes('descuento combo biodigestor') || lowerName.includes('descuento combo bio')) {
     return 'Descuento Combo Biodigestor';
   }
