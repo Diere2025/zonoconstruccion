@@ -78,3 +78,23 @@ test('recompras en chats con ventas cargadas usan el cierre más reciente como u
  assert.equal(hasNewMessages([{createdAt:'2026-12-07T18:00:00Z',body:'Confirmado'}],closed),false);
  assert.equal(hasNewMessages([{createdAt:'2026-12-14T15:22:00Z',body:'Tu reserva ya está confirmada'}],closed),true);
 });
+test('interpret excluye source_key de ventas loaded/cancelled del enum de sale_key',async()=>{
+ const {interpret}=await import('../workers/route-sales/interpret.mjs');
+ let sentSchema;
+ const fetcher=async(_,opts)=>{
+  sentSchema=JSON.parse(opts.body).text.format.schema;
+  return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({sales:[]})}]}]});
+ };
+ await interpret({OPENAI_API_KEY:'test'},{
+  messages:[{id:'m-new',body:'De diez'}],
+  existing:[
+   {source_key:'erp:JS27739',status:'loaded'},
+   {source_key:'m-open',status:'pending'},
+  ],
+  model:'test'
+ },fetcher);
+ const allowed=sentSchema.properties.sales.items.properties.sale_key.enum;
+ assert.ok(allowed.includes('m-new'));
+ assert.ok(allowed.includes('m-open'));
+ assert.ok(!allowed.includes('erp:JS27739'));
+});
