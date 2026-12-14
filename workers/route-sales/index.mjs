@@ -119,19 +119,19 @@ export async function execute(env,{key,preview=false}){
     retry=missing;
     if(preview)summary.proposals.push({ticket_id:id,complete:history.complete,missingAudio:missing,sales});
     let owner;
+    const minEvidenceAt=existing.length?Math.max(from,...existing.map(x=>Date.parse(x.created_at)||0)):from;
     for(const s of sales){
      const old=existing.find(x=>x.source_key===s.sale_key);
      if(old?.status==='loaded')continue;
      if(!old&&activeExisting.length){summary.review++;continue;}
      if(!old){
       const evidence=new Set([s.sale_key,...s.evidence_ids]);
-      const minEvidenceAt=existing.length?Math.max(from,...existing.map(x=>Date.parse(x.created_at)||0)):from;
       if(!messages.some(m=>evidence.has(m.id)&&Date.parse(m.createdAt)>=minEvidenceAt))continue;
       owner??=await whaticket(env,'/tickets/'+id);
       if((owner.ticket||owner).userId!==source.whaticket_user_id)continue;
      }
      // Never auto-publish a second identity while a chat has an existing sale.
-     if(!history.complete)s.status='review';
+     if(!history.complete&&!messages.some(m=>isSaleConfirmation(m)&&Date.parse(m.createdAt)>=minEvidenceAt))s.status='review';
      if(s.status==='review')summary.review++;
      if(preview)continue;
      const value={source:'whaticket',source_key:s.sale_key,ticket_id:id,seller_id:old?.seller_id||source.seller_id,seller_name:old?.seller_name||source.seller_name,
