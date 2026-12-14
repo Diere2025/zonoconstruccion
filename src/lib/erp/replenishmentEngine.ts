@@ -667,16 +667,16 @@ export function buildReplenishmentAnalysis(params: {
       }
     }
 
-    // Determine unit cost
+    // Determine unit cost (prioritize unified_cost over legacy cost_price to match ERP cost model)
     let purchaseCost = 0;
     let costSource: ReplenishmentItemResult['costSource'] = 'missing';
     let isEstimatedCost = false;
-    if (p.cost_price && Number(p.cost_price) > 0) {
-      purchaseCost = Number(p.cost_price);
-      costSource = 'cost_price';
-    } else if (p.unified_cost && Number(p.unified_cost) > 0) {
+    if (p.unified_cost && Number(p.unified_cost) > 0) {
       purchaseCost = Number(p.unified_cost);
       costSource = 'unified_cost';
+    } else if (p.cost_price && Number(p.cost_price) > 0) {
+      purchaseCost = Number(p.cost_price);
+      costSource = 'cost_price';
     } else if (chosenSupplier && chosenSupplier.purchaseCost > 0) {
       purchaseCost = chosenSupplier.purchaseCost;
       costSource = 'supplier';

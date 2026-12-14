@@ -135,6 +135,7 @@ interface Product {
   labor_cost?: number;
   overhead_cost?: number;
   cost_price?: number;
+  unified_cost?: number | null;
   is_generic?: boolean;
   mapped_real_product_id?: string | null;
 }
@@ -969,7 +970,7 @@ export default function ComprasAdminPage() {
       if (lists) setPricelists(lists);
 
       // Fetch products (specifically SKU, price, fixed_price, and new cost/BOM details)
-      const { data: prods } = await supabase.from("products").select("id, name, sku, price, fixed_price, markup_percentage, markup_wholesale_percentage, production_type, is_insumo, insumo_use, labor_cost, overhead_cost, cost_price, is_generic, mapped_real_product_id, category").order("name");
+      const { data: prods } = await supabase.from("products").select("id, name, sku, price, fixed_price, markup_percentage, markup_wholesale_percentage, production_type, is_insumo, insumo_use, labor_cost, overhead_cost, cost_price, unified_cost, is_generic, mapped_real_product_id, category").order("name");
       if (prods) setProducts(prods);
 
       // Fetch current supplier-product relations
@@ -1565,7 +1566,7 @@ export default function ComprasAdminPage() {
     try {
       const { data, error } = await supabase
         .from('purchase_order_items')
-        .select('*, product:products(id, name, sku, cost_price, price)')
+        .select('*, product:products(id, name, sku, cost_price, unified_cost, price)')
         .eq('purchase_order_id', po.id)
         .order('created_at', { ascending: true });
 
@@ -1579,7 +1580,7 @@ export default function ComprasAdminPage() {
         quantityOrdered: Number(item.quantity_ordered),
         quantityReceived: Number(item.quantity_received || 0),
         unitCost: Number(item.unit_cost),
-        catalogCost: Number(item.product?.cost_price || 0),
+        catalogCost: Number(item.product?.unified_cost) > 0 ? Number(item.product?.unified_cost) : Number(item.product?.cost_price || 0),
         status: item.status,
         shortfall_closed: Boolean(item.shortfall_closed),
         notes: item.notes || "",
@@ -6016,7 +6017,11 @@ export default function ComprasAdminPage() {
                                           sku: p.sku,
                                           quantityOrdered: 1,
                                           quantityReceived: 0,
-                                          unitCost: (p.cost_price && Number(p.cost_price) > 0) ? Number(p.cost_price) : (Number(p.price) || 0),
+                                          unitCost: (p.unified_cost && Number(p.unified_cost) > 0)
+                                            ? Number(p.unified_cost)
+                                            : (p.cost_price && Number(p.cost_price) > 0)
+                                              ? Number(p.cost_price)
+                                              : (Number(p.price) || 0),
                                           status: 'Pendiente',
                                           isNew: true
                                         }]);
@@ -6918,7 +6923,7 @@ export default function ComprasAdminPage() {
                             quantityOrdered: 0,
                             quantityReceivedPrior: 0,
                             quantityReceivedNew: 1,
-                            unitCost: Number(prod.cost_price || 0),
+                            unitCost: Number(prod.unified_cost) > 0 ? Number(prod.unified_cost) : Number(prod.cost_price || 0),
                           }]);
                         }}
                         className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 max-w-xs"
