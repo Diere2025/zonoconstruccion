@@ -35,6 +35,9 @@ import {
   includeInstallationKitCuplas,
   includeCompleteBioCombos,
   promoteTermotanqueLines,
+  organizeTankVisualCatalog,
+  isTankFamily,
+  isTankLineSubgroup,
   findVisualProductOption,
   findRecommendedBase,
   findFlotanteProduct
@@ -44,6 +47,7 @@ import TankBaseWarning from './TankBaseWarning';
 import { evaluateDiscountSuggestions, DiscountSuggestion } from "@/lib/discountRules";
 import { formatPrice, normalizeText } from "@/lib/utils";
 import { BioComboTitle, BioComboExtras } from './BioComboPresentation';
+import { TankFamilyOverview, TankLineCapacityView } from './TankVisualCatalog';
 import VisualSelectorQuickProducts from './VisualSelectorQuickProducts';
 import RetailProductPicker from './RetailProductPicker';
 
@@ -240,7 +244,7 @@ export default function VisualProductSelectorModal({
                   }))
                 }))
               }));
-              setConfig(promoteTermotanqueLines(includeCompleteBioCombos(includeInstallationKitCuplas({ ...parsed, families: normalizedFamilies }, products), products)));
+              setConfig(organizeTankVisualCatalog(promoteTermotanqueLines(includeCompleteBioCombos(includeInstallationKitCuplas({ ...parsed, families: normalizedFamilies }, products), products))));
               setLoading(false);
               return;
             }
@@ -334,13 +338,18 @@ export default function VisualProductSelectorModal({
   }, [products, searchQuery, isWholesaleContext]);
 
   // Product resolution for selected item options
+  const resolvedCiegoProduct = useMemo(() => {
+    if (!selectedItem || !selectedItem.ciegoProductId) return undefined;
+    return products.find(p => p.id === selectedItem.ciegoProductId);
+  }, [products, selectedItem]);
+
   const resolvedMainProduct = useMemo(() => {
     if (!selectedItem || !selectedItem.productId) return undefined;
-    if (isCiego && selectedItem.ciegoProductId) {
-      return products.find(p => p.id === selectedItem.ciegoProductId);
+    if (isCiego && resolvedCiegoProduct) {
+      return resolvedCiegoProduct;
     }
     return products.find(p => p.id === selectedItem.productId);
-  }, [products, selectedItem, isCiego]);
+  }, [products, selectedItem, isCiego, resolvedCiegoProduct]);
 
   const resolvedBaseProduct = useMemo(() => {
     if (!selectedItem || !selectedItem.recommendedBaseCm) return undefined;
@@ -1040,6 +1049,27 @@ export default function VisualProductSelectorModal({
 
                   {/* LEVEL 2: SUBGRUPOS (LÍNEAS / MODELOS) */}
                   {selectedFamilyId && !selectedSubgroupId && currentFamily && (
+                    isTankFamily(currentFamily) ? (
+                      <div className="space-y-4">
+                        {!isWholesaleContext && (
+                          <VisualSelectorQuickProducts
+                            config={config}
+                            products={products}
+                            family={currentFamily}
+                            onAddProduct={handleShortcutProduct}
+                          />
+                        )}
+                        <TankFamilyOverview
+                          subgroups={activeSubgroups}
+                          products={products}
+                          isWholesaleContext={isWholesaleContext}
+                          formatMoney={fmt}
+                          getItemPrice={getItemPrice}
+                          onSelectSubgroup={subgroupId => setSelectedSubgroupId(subgroupId)}
+                          onQuickAddCombo={handleQuickAdd}
+                        />
+                      </div>
+                    ) : (
                     <div className="space-y-4">
                       <div className="text-center max-w-md mx-auto mb-3">
                         <h4 className="text-sm font-black text-slate-800 uppercase tracking-wide">
@@ -1088,10 +1118,33 @@ export default function VisualProductSelectorModal({
                         ))}
                       </div>
                     </div>
+                    )
                   )}
 
                   {/* LEVEL 3: ITEMS / LITRAJES / COMBOS */}
                   {selectedSubgroupId && !selectedItem && currentSubgroup && (
+                    isTankLineSubgroup(currentFamily, currentSubgroup) ? (
+                      <TankLineCapacityView
+                        currentSubgroup={currentSubgroup}
+                        siblingSubgroups={activeSubgroups}
+                        items={activeItems}
+                        products={products}
+                        viewMode={viewMode}
+                        isWholesaleContext={isWholesaleContext}
+                        formatMoney={fmt}
+                        getItemPrice={getItemPrice}
+                        onToggleViewMode={handleToggleViewMode}
+                        onSwitchSubgroup={subgroupId => setSelectedSubgroupId(subgroupId)}
+                        onSelectItem={item => {
+                          setSelectedItem(item);
+                          setIsCiego(false);
+                          setIncludeBase(false);
+                          setIncludeFlotante(false);
+                        }}
+                        onQuickAdd={handleQuickAdd}
+                        onQuickVariantAdd={handleQuickVariantAdd}
+                      />
+                    ) : (
                     <div className="space-y-4">
                       <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                         <div>
@@ -1370,6 +1423,7 @@ export default function VisualProductSelectorModal({
                         </div>
                       )}
                     </div>
+                    )
                   )}
 
                   {/* LEVEL 4: OPCIONES Y ACCESORIOS (COMPLETO / CIEGO / BASE / FLOTANTE) */}
@@ -1379,7 +1433,7 @@ export default function VisualProductSelectorModal({
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
                         <div className="w-16 h-16 bg-white rounded-lg border border-slate-200 p-1.5 flex items-center justify-center shrink-0">
                           <img
-                            src={resolvedMainProduct?.image_url || selectedItem.imageUrl || currentSubgroup?.imageUrl}
+                            src={resolvedMainProduct?.image_url || currentSubgroup?.imageUrl || selectedItem.imageUrl}
                             alt={selectedItem.label}
                             className="max-h-full max-w-full object-contain"
                           />
@@ -1402,7 +1456,7 @@ export default function VisualProductSelectorModal({
                       </div>
 
                       {/* 1. Variante Ciego vs Estándar */}
-                      {selectedItem.allowCiego && (
+                      {selectedItem.allowCiego && resolvedCiegoProduct && (
                         <div className="space-y-1.5">
                           <label className="text-[9.5px] font-black uppercase tracking-wider text-slate-500">
                             1. Perforaciones de Fábrica

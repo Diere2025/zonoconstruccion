@@ -20,12 +20,16 @@ import {
   includeInstallationKitCuplas,
   includeCompleteBioCombos,
   promoteTermotanqueLines,
+  organizeTankVisualCatalog,
+  isTankFamily,
+  isTankLineSubgroup,
   findRecommendedBase,
   findFlotanteProduct,
   findVisualProductOption
 } from "@/lib/visualSelectorConfig";
 import { supabase } from "@/lib/supabase";
 import { BioComboTitle, BioComboExtras } from './BioComboPresentation';
+import { TankFamilyOverview, TankLineCapacityView } from './TankVisualCatalog';
 import VisualSelectorQuickProducts from './VisualSelectorQuickProducts';
 
 interface InlineVisualProductSelectorProps {
@@ -101,7 +105,7 @@ export default function InlineVisualProductSelector({
                   }))
                 }))
               }));
-              setConfig(promoteTermotanqueLines(includeCompleteBioCombos(includeInstallationKitCuplas({ ...parsed, families: normalizedFamilies }, products), products)));
+              setConfig(organizeTankVisualCatalog(promoteTermotanqueLines(includeCompleteBioCombos(includeInstallationKitCuplas({ ...parsed, families: normalizedFamilies }, products), products))));
               setLoading(false);
               return;
             }
@@ -152,14 +156,18 @@ export default function InlineVisualProductSelector({
   }, [currentSubgroup]);
 
   // Product resolution from database
+  const resolvedCiegoProduct = useMemo(() => {
+    if (!selectedItem || !selectedItem.ciegoProductId) return undefined;
+    return products.find(p => p.id === selectedItem.ciegoProductId);
+  }, [products, selectedItem]);
+
   const resolvedMainProduct = useMemo(() => {
     if (!selectedItem) return undefined;
-    if (isCiego && selectedItem.ciegoProductId) {
-      const ciegoMatch = products.find(p => p.id === selectedItem.ciegoProductId);
-      if (ciegoMatch) return ciegoMatch;
+    if (isCiego && resolvedCiegoProduct) {
+      return resolvedCiegoProduct;
     }
     return products.find(p => p.id === selectedItem.productId);
-  }, [products, selectedItem, isCiego]);
+  }, [products, selectedItem, isCiego, resolvedCiegoProduct]);
 
   const resolvedBaseProduct = useMemo(() => {
     if (!selectedItem || !selectedItem.recommendedBaseCm) return undefined;
@@ -435,6 +443,20 @@ export default function InlineVisualProductSelector({
 
         {/* PASO 2: SUBGRUPOS (LÍNEA / MODELO) */}
         {selectedFamilyId && !selectedSubgroupId && currentFamily && (
+          isTankFamily(currentFamily) ? (
+            <div className="space-y-3">
+              <VisualSelectorQuickProducts config={config} products={products} family={currentFamily} onAddProduct={handleShortcutProduct} />
+              <TankFamilyOverview
+                subgroups={activeSubgroups}
+                products={products}
+                compact
+                formatMoney={fmt}
+                getItemPrice={getItemPrice}
+                onSelectSubgroup={subgroupId => setSelectedSubgroupId(subgroupId)}
+                onQuickAddCombo={handleQuickAdd}
+              />
+            </div>
+          ) : (
           <div className="space-y-2">
             <VisualSelectorQuickProducts config={config} products={products} family={currentFamily} onAddProduct={handleShortcutProduct} />
             <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
@@ -472,10 +494,32 @@ export default function InlineVisualProductSelector({
               ))}
             </div>
           </div>
+          )
         )}
 
         {/* PASO 3: ITEMS / LITRAJES */}
         {selectedSubgroupId && !selectedItem && currentSubgroup && (
+          isTankLineSubgroup(currentFamily, currentSubgroup) ? (
+            <TankLineCapacityView
+              currentSubgroup={currentSubgroup}
+              siblingSubgroups={activeSubgroups}
+              items={activeItems}
+              products={products}
+              viewMode={viewMode}
+              compact
+              formatMoney={fmt}
+              getItemPrice={getItemPrice}
+              onToggleViewMode={handleToggleViewMode}
+              onSwitchSubgroup={subgroupId => setSelectedSubgroupId(subgroupId)}
+              onSelectItem={item => {
+                setSelectedItem(item);
+                setIsCiego(false);
+                setIncludeBase(false);
+                setIncludeFlotante(false);
+              }}
+              onQuickAdd={handleQuickAdd}
+            />
+          ) : (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
               <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
@@ -678,6 +722,7 @@ export default function InlineVisualProductSelector({
               </div>
             )}
           </div>
+          )
         )}
 
         {/* PASO 4: CONFIGURACIÓN RÁPIDA (CIEGO / BASE / FLOTANTE) */}
@@ -688,7 +733,7 @@ export default function InlineVisualProductSelector({
             <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-3">
               <div className="w-12 h-12 bg-white rounded border border-slate-200 p-1 flex items-center justify-center shrink-0">
                 <img 
-                  src={resolvedMainProduct?.image_url || selectedItem.imageUrl || currentSubgroup?.imageUrl} 
+                  src={resolvedMainProduct?.image_url || currentSubgroup?.imageUrl || selectedItem.imageUrl} 
                   alt={selectedItem.label}
                   className="max-h-full max-w-full object-contain"
                 />
@@ -707,7 +752,7 @@ export default function InlineVisualProductSelector({
             </div>
 
             {/* OPCIÓN CIEGO */}
-            {selectedItem.allowCiego && (
+            {selectedItem.allowCiego && resolvedCiegoProduct && (
               <div className="space-y-1">
                 <span className="text-[9px] font-black uppercase text-slate-400">Tipo de Tanque:</span>
                 <div className="grid grid-cols-2 gap-2">

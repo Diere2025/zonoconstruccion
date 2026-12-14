@@ -225,6 +225,111 @@ export function includeInstallationKitCuplas(config: VisualCatalogConfig, produc
   };
 }
 
+export const TANK_COMBOS_SUBGROUP_ID = 'combos_tanques';
+export const BEIGE_TANK_IMAGE_URL = 'https://ckvbyfgsbjbfaqotmeld.supabase.co/storage/v1/object/public/product-images/visual-selector/1788809550467_pij3c_opt.jpg';
+export const LEGACY_GRAY_TANK_IMAGE_URL = 'https://ckvbyfgsbjbfaqotmeld.supabase.co/storage/v1/object/public/product-images/products/0.31942131611064806.jpg';
+
+export function isTankFamily(family?: Pick<VisualFamily, 'id' | 'name'> | null): boolean {
+  if (!family) return false;
+  return family.id === 'tanques' || family.name.trim().toLowerCase().includes('tanques');
+}
+
+export function isTankCombosSubgroup(subgroup?: Pick<VisualSubGroup, 'id' | 'name'> | null): boolean {
+  return Boolean(subgroup && subgroup.id === TANK_COMBOS_SUBGROUP_ID);
+}
+
+export function isTankLineSubgroup(
+  family?: Pick<VisualFamily, 'id' | 'name'> | null,
+  subgroup?: Pick<VisualSubGroup, 'id' | 'name'> | null
+): boolean {
+  return isTankFamily(family) && Boolean(subgroup) && !isTankCombosSubgroup(subgroup);
+}
+
+/**
+ * Keeps tank lines focused on capacities (without repeating per-size tank thumbnails),
+ * replaces the stale gray image on Tricapa Beige, and moves all tank combos into a
+ * dedicated subgroup directly inside the "Tanques de Agua" family.
+ */
+export function organizeTankVisualCatalog(config: VisualCatalogConfig): VisualCatalogConfig {
+  const families = config.families.map(family => {
+    if (!isTankFamily(family)) return family;
+
+    const existingCombosGroup = family.subgroups.find(isTankCombosSubgroup);
+    const seenComboIds = new Set<string>();
+    const collectedCombos: VisualItemOption[] = [];
+
+    const pushCombo = (item: VisualItemOption) => {
+      if (seenComboIds.has(item.id)) return;
+      seenComboIds.add(item.id);
+      collectedCombos.push(item);
+    };
+
+    for (const item of existingCombosGroup?.items || []) {
+      pushCombo(item);
+    }
+
+    const cleanedLines = family.subgroups
+      .filter(subgroup => !isTankCombosSubgroup(subgroup))
+      .map(subgroup => {
+        const isBeigeLine =
+          subgroup.id === 'tricapa_beige' ||
+          subgroup.name.trim().toLowerCase().includes('beige');
+        const resolvedSubgroupImage =
+          isBeigeLine && (!subgroup.imageUrl || subgroup.imageUrl === LEGACY_GRAY_TANK_IMAGE_URL)
+            ? BEIGE_TANK_IMAGE_URL
+            : subgroup.imageUrl;
+
+        const capacityItems: VisualItemOption[] = [];
+        for (const item of subgroup.items || []) {
+          const isComboItem = Boolean(item.isCombo || (item.comboItems && item.comboItems.length > 0));
+          if (isComboItem) {
+            pushCombo(item);
+            continue;
+          }
+          const fixedImageUrl =
+            isBeigeLine && item.imageUrl === LEGACY_GRAY_TANK_IMAGE_URL
+              ? resolvedSubgroupImage
+              : item.imageUrl;
+          capacityItems.push(fixedImageUrl !== item.imageUrl ? { ...item, imageUrl: fixedImageUrl } : item);
+        }
+
+        return {
+          ...subgroup,
+          imageUrl: resolvedSubgroupImage,
+          showItemImages: false,
+          items: capacityItems
+        };
+      });
+
+    if (!existingCombosGroup && collectedCombos.length === 0) {
+      return { ...family, subgroups: cleanedLines };
+    }
+
+    const combosSubgroup: VisualSubGroup = {
+      id: TANK_COMBOS_SUBGROUP_ID,
+      name: existingCombosGroup?.name || 'Combos de Tanques',
+      description:
+        existingCombosGroup?.description ||
+        'Combos promocionales con base, flotante o bombas listos en 1 clic',
+      badgeColor: existingCombosGroup?.badgeColor || 'bg-amber-500 text-white',
+      imageUrl:
+        existingCombosGroup?.imageUrl ||
+        collectedCombos.find(item => item.imageUrl)?.imageUrl ||
+        BEIGE_TANK_IMAGE_URL,
+      isActive: existingCombosGroup?.isActive ?? true,
+      showItemImages: true,
+      items: collectedCombos
+    };
+
+    return {
+      ...family,
+      subgroups: [...cleanedLines, combosSubgroup]
+    };
+  });
+
+  return { ...config, families };
+}
+
 export const DEFAULT_FAMILY_IMAGES: Record<string, string> = {
   tanques: 'https://ckvbyfgsbjbfaqotmeld.supabase.co/storage/v1/object/public/product-images/0.20177720182888725.jpg',
   termotanques: 'https://placehold.co/400x400/f59e0b/ffffff?text=Termotanques',
@@ -438,7 +543,7 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
       name: 'Tricapa Beige',
       description: '3 Capas Térmicas y Estéticas Arena',
       badgeColor: 'bg-amber-100 text-amber-900 border border-amber-300',
-      imageUrl: 'https://ckvbyfgsbjbfaqotmeld.supabase.co/storage/v1/object/public/product-images/products/0.31942131611064806.jpg',
+      imageUrl: BEIGE_TANK_IMAGE_URL,
       matchFn: (name: string) => name.includes('tric') && name.includes('beige')
     },
     {
@@ -526,6 +631,7 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
       description: colorDef.description,
       badgeColor: colorDef.badgeColor,
       imageUrl: colorDef.imageUrl,
+      showItemImages: false,
       isActive: true,
       items
     };
@@ -963,7 +1069,7 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
     }
   ];
 
-  return promoteTermotanqueLines(includeCompleteBioCombos({
+  return organizeTankVisualCatalog(promoteTermotanqueLines(includeCompleteBioCombos({
     version: 2,
     updatedAt: new Date().toISOString(),
     showItemImages: true,
@@ -994,7 +1100,7 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
         subgroups: bioSubgroups
       }
     ]
-  }, products));
+  }, products)));
 }
 
 export function generateWholesaleVisualConfig(products: Product[], retailConfig?: VisualCatalogConfig): VisualCatalogConfig {

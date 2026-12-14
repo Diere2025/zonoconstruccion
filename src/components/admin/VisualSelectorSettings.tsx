@@ -36,7 +36,8 @@ import {
   includeInstallationKitCuplas,
   includeCompleteBioCombos,
   moveSubgroupToTopLevel,
-  promoteTermotanqueLines
+  promoteTermotanqueLines,
+  organizeTankVisualCatalog
 } from "@/lib/visualSelectorConfig";
 
 interface VisualSelectorSettingsProps {
@@ -128,10 +129,10 @@ export default function VisualSelectorSettings({ products = [] }: VisualSelector
                 }))
               }));
 
-              const normalizedConfig: VisualCatalogConfig = promoteTermotanqueLines(includeCompleteBioCombos(includeInstallationKitCuplas({
+              const normalizedConfig: VisualCatalogConfig = organizeTankVisualCatalog(promoteTermotanqueLines(includeCompleteBioCombos(includeInstallationKitCuplas({
                 ...parsed,
                 families: normalizedFamilies
-              }, prods), prods));
+              }, prods), prods)));
 
               setConfig(normalizedConfig);
               if (normalizedConfig.families[0]) {
