@@ -35,10 +35,11 @@ export function buildMatrix(report: Report) {
 
   function expense(category: MatrixExpense) {
     const amounts = expensesByDay.get(category);
-    const provision = report.groups.find(group => group.category === category)?.mode.startsWith('Precarga');
+    const mode = report.groups.find(group => group.category === category)?.mode;
+    const provision = mode?.startsWith('Precarga');
     const label = labels[category] ?? category;
     return row(label, days.map(day => (amounts?.get(day.day) ?? 0) / 100), undefined,
-      provision ? 'Precarga al corte · lunes a sábado' : undefined);
+      mode === 'Liquidación de sueldos' ? 'Liquidación al corte · lunes a sábado' : provision ? 'Precarga al corte · lunes a sábado' : undefined);
   }
 
   const revenue = row('Facturación', days.map(day => day.revenue), totals.revenue);

@@ -32,6 +32,24 @@ export async function GET(request:Request){
   const assignments=await partnerAssignments(db,raw.map(r=>r.id));
   const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Buenos_Aires',year:'numeric',month:'2-digit',day:'2-digit'});
   const movements:Movement[]=raw.map(r=>({id:r.id,code:r.movement_code||r.id,day:fmt.format(new Date(r.created_at)),concept:r.concept||'',category:r.category||'',type:r.type,amount:Number(r.amount),personal:(assignments.get(r.id)||[]).reduce((n,a)=>n+a.amount,0),currency:r.currency||'',businessUnit:r.business_unit||'',reversed:!!r.reversal_of_transaction_id||reversed.has(r.id)}));
+  const payroll=await db.from('payroll_months').select('costs,closed').eq('month',p.month).maybeSingle();
+  const missingPayroll=!!payroll.error&&['42P01','PGRST205'].includes(payroll.error.code);
+  if(payroll.error&&!missingPayroll)throw new Error('No se pudo verificar la liquidación de sueldos.');
+  if(!missingPayroll){
+    const candidates=movements.filter(m=>!m.reversed&&m.type==='egreso'&&['Sueldos','Eventuales','Impuestos','IIGG','Gastos Operativos'].includes(m.category));
+    const byId=new Map(candidates.map(m=>[m.id,m]));
+    await readBatches(candidates.map(m=>m.id),async ids=>{
+      const links=await db.from('payroll_payments').select('id,month,target,payroll').eq('closed',true).in('id',ids);
+      if(links.error)throw new Error('No se pudieron conciliar los pagos de sueldos.');
+      for(const link of links.data){
+        const payment=byId.get(link.id);
+        if(payment&&(link.target||link.payroll)){
+          payment.payrollMonth=link.month;
+          payment.unmatchedPayroll=!link.target;
+        }
+      }
+    });
+  }
   const sales=margin.orders as Sale[];
   const reviews=new Map<string,ExchangeReview>();
   let canReviewExchanges=true;
@@ -92,7 +110,9 @@ export async function GET(request:Request){
     }
     if((compOps.data||[]).length<500)break;
   }
-  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults);
+  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults,payroll.data?.closed?payroll.data.costs:{});
+  if(missingPayroll)report.notices.push('El módulo de sueldos aún no está instalado. Se mantienen las precargas y los movimientos.');
+  else if(payroll.data?.closed===false)report.notices.push('Hay una liquidación en borrador. El EERR usa las precargas y los movimientos hasta que confirmes el período.');
   const allExclusions=(margin.exclusions||[]) as {code:string;reason:string;scope:string;affectsResult?:boolean}[];
   const exclusions=allExclusions.filter(e=>e.affectsResult!==false);
   const omittedOrders=allExclusions.filter(e=>e.affectsResult===false);

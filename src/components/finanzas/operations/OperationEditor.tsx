@@ -65,7 +65,7 @@ function RegisteredApplications({reference}:{reference:MovementReference}) {
    {!payment&&!other.length&&<p>Sin vínculos registrados.</p>}
  </section>;
 }
-type Props={initialSupplierId?:string;initialPurchaseId?:string;initialAmount?:string;initialCurrency?:string;inline?:boolean;compact?:boolean;onMoreOperations?:()=>void;operationId?:string;initialAction?:string;initialResourceId?:string;linkedTransactionId?:string;kind:OperationType;payrollKind?:string;transactionId?:string;sourceAccountId?:string;duplicate?:boolean;linkSupplier?:boolean;mode?:'save'|'link';onClose:()=>void;onSaved:()=>void;requestOverride?:typeof request;preview?:boolean;realDataPreview?:boolean;readOnly?:boolean};
+type Props={initialPayroll?:{employeeId:string;period:string};initialSupplierId?:string;initialPurchaseId?:string;initialAmount?:string;initialCurrency?:string;inline?:boolean;compact?:boolean;onMoreOperations?:()=>void;operationId?:string;initialAction?:string;initialResourceId?:string;linkedTransactionId?:string;kind:OperationType;payrollKind?:string;transactionId?:string;sourceAccountId?:string;duplicate?:boolean;linkSupplier?:boolean;mode?:'save'|'link';onClose:()=>void;onSaved:()=>void;requestOverride?:typeof request;preview?:boolean;realDataPreview?:boolean;readOnly?:boolean};
 function defaults(kind:OperationType,payrollKind?:string):OperationInput {
  return {operation_type:kind,effective_date:treasuryToday(),account_id:'',direction:kind==='customer_collection'?'ingreso':'egreso',amount:'',payment_method_id:'',concept:'',
   category:kind==='supplier_payment'?'Proveedores':kind==='customer_collection'?'Cobranza':kind==='payroll_payment'?'Sueldos':kind==='tax_payment'?'Impuestos':kind==='internal_transfer'?'Movimiento de cuentas':kind==='operating_expense'?'Gastos Operativos':'',
@@ -75,13 +75,13 @@ export default function OperationEditor(props:Props){
  if(isSpecialType(props.kind))return <SpecialOperationEditor {...props} kind={props.kind}/>;
  return <CoreEditor {...props}/>;
 }
-function CoreEditor({initialSupplierId,initialPurchaseId,initialAmount,initialCurrency,inline=false,compact=false,onMoreOperations,kind,payrollKind,transactionId,sourceAccountId,duplicate=false,linkSupplier=false,mode:initialMode='save',onClose,onSaved,requestOverride,preview=false,realDataPreview=false,readOnly=false}:Props) {
+function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialAmount,initialCurrency,inline=false,compact=false,onMoreOperations,kind,payrollKind,transactionId,sourceAccountId,duplicate=false,linkSupplier=false,mode:initialMode='save',onClose,onSaved,requestOverride,preview=false,realDataPreview=false,readOnly=false}:Props) {
  const api=requestOverride || request;
  const [supplierApplication,setSupplierApplication]=useState(linkSupplier);
  const [supplierDraft,setSupplierDraft]=useState<OperationInput|null>(null);
  const mode=supplierApplication?'link':initialMode;
  const [reference,setReference]=useState<MovementReference|null>(null);
- const [value,setValue]=useState<OperationInput>(()=>({...defaults(kind,payrollKind),...(kind==='supplier_payment'&&initialSupplierId?{supplier_id:initialSupplierId,amount:initialAmount||'',...(initialPurchaseId&&initialAmount?{detail:{supplier_allocation_mode:'documents' as const},allocations:[{purchase_id:initialPurchaseId,amount:initialAmount}]}:{})}:{})}));
+ const [value,setValue]=useState<OperationInput>(()=>({...defaults(kind,payrollKind),...(kind==='payroll_payment'&&initialPayroll?{employee_id:initialPayroll.employeeId,amount:initialAmount||'',detail:{period:initialPayroll.period,payroll_kind:payrollKind||'salary'}}:{}),...(kind==='supplier_payment'&&initialSupplierId?{supplier_id:initialSupplierId,amount:initialAmount||'',...(initialPurchaseId&&initialAmount?{detail:{supplier_allocation_mode:'documents' as const},allocations:[{purchase_id:initialPurchaseId,amount:initialAmount}]}:{})}:{})}));
  const [helpers,setHelpers]=useState<Helpers|null>(null),[options,setOptions]=useState<Options|null>(null);
  const [loadAttempt,setLoadAttempt]=useState(0),[loadFailed,setLoadFailed]=useState(false);
  const [target,setTarget]=useState<OperationTarget|undefined>(),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[savedNotice,setSavedNotice]=useState('');
@@ -145,7 +145,7 @@ function CoreEditor({initialSupplierId,initialPurchaseId,initialAmount,initialCu
     } else {
       const available=h.financialAccounts.filter((a:Account)=>a.is_active&&!a.is_custody);
       const account=defaultCashAccount(initialCurrency?available.filter((a:Account)=>a.currency===initialCurrency):available);
-      setValue(v=>({...v,account_id:account?.id || '',...(kind==='internal_transfer'?transferDefaults(available,sourceAccountId):{})}));
+      setValue(v=>({...v,account_id:account?.id || '',...(v.employee_id?{person_id:h.employees.find((e:EmployeeOption)=>e.id===v.employee_id)?.person_id}:{}),...(kind==='internal_transfer'?transferDefaults(available,sourceAccountId):{})}));
     }
    }catch(e){if(active){setLoadFailed(true);setError(e instanceof Error?e.message:'No se pudo abrir el formulario.');}}
    finally{if(active)setLoading(false);}
@@ -173,6 +173,7 @@ function CoreEditor({initialSupplierId,initialPurchaseId,initialAmount,initialCu
    if(compact&&!value.financial_concept_id)throw new Error('Elegí una clasificación de la lista.');
    if(!compact&&value.operation_type==='general'&&!value.category.trim())throw new Error('Elegí una clasificación o una categoría.');
    let prepared=prepareOperationForm({...value,refund_order_id:isRefund?value.refund_order_id:undefined},options?.paymentMethods || [],supplierApplication);
+   if(initialPayroll && (account?.currency!=='ARS'||prepared.employee_id!==initialPayroll.employeeId||prepared.detail.period!==initialPayroll.period))throw new Error('Para aplicar este pago, mantené la persona y el período de la liquidación y elegí una cuenta en ARS.');
    if(prepared.operation_type==='payroll_payment'&&!prepared.employee_id)throw new Error('Seleccioná un empleado o eventual habilitado. Podés darlo de alta desde este formulario.');
    validateOperation(files.length?{...prepared,voucher_ids:[...(prepared.voucher_ids||[]),"00000000-0000-0000-0000-000000000001"]}:prepared);
    if(needsSupplierVoucher(prepared,files.length)&&!allowWithoutVoucher){setMissingVoucher(true);return;}

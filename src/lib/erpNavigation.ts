@@ -78,6 +78,7 @@ export const erpModules: ErpModule[] = [
     { id: "tesoreria-cc-clientes", name: "CC Clientes", href: "/admin/finanzas?tab=cc-clientes", icon: BookOpen, allowedRoles: ['admin', 'administracion'] },
     { id: "tesoreria-7", name: "Comprobantes a validar", href: "/admin/finanzas?tab=validations", icon: ShieldCheck, allowedRoles: ['admin', 'administracion'] },
     { id: "tesoreria-8", name: "Comprobantes de Tesorería", href: "/admin/comprobantes-tesoreria", icon: FileText, allowedRoles: ['admin', 'administracion'] },
+    { id: "tesoreria-sueldos", name: "Sueldos", href: "/admin/finanzas/sueldos", icon: Calculator, adminOnly: true },
     { id: "tesoreria-9", name: "Comisiones de Vendedores", href: "/admin/comisiones", icon: Coins, adminOnly: true },
     { id: "tesoreria-caja-personal", name: "Mi Caja", href: "/vendedores/caja", icon: Wallet, sellerOnly: true },
   ] },

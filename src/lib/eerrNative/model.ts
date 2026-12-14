@@ -16,7 +16,8 @@ export function provisionFieldErrors(value:unknown):Partial<Record<keyof Provisi
  else if(v.note.length>500)errors.note='El fundamento admite hasta 500 caracteres.';
  return errors;
 }
-export type Movement = {id:string;day:string;code:string;concept:string;category:string;type:string;amount:number;personal:number;currency:string;businessUnit:string;reversed:boolean};
+export type PayrollCosts = Partial<Record<'Sueldos'|'Eventuales',number>>;
+export type Movement = {payrollMonth?:string;unmatchedPayroll?:boolean;id:string;day:string;code:string;concept:string;category:string;type:string;amount:number;personal:number;currency:string;businessUnit:string;reversed:boolean};
 export type ExcludedMovement = Pick<Movement, 'id' | 'day' | 'code' | 'concept' | 'category' | 'amount'> & { reason: string };
 export type Sale = {id:string;code:string;day:string;sales:number;freightCharged:number;surchargesCharged:number;cost:number|null;knownCost:number;exchange:boolean;status:string;lines?:{name:string;quantity:number;discount?:boolean}[]};
 export function localToday(now=new Date()) {return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Buenos_Aires',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);}
@@ -49,7 +50,13 @@ export function validateProvisions(value:unknown):Provisions {
 const cents=(x:number)=>{if(!Number.isFinite(x))throw new Error('Importe inválido en la fuente.');return Math.round(x*100);};
 const excluded=new Set(['Recaudación','Cobranza','Proveedores','Proveedores (Deuda)','Movimiento de cuentas','Fondos a rendir','Extracciones','Socios','1.Inicial Caja','Compra de dólares','Cambio de moneda','Ajustes de saldo','Compra de maquinaria','Compra de rodado','Compra de muebles y equipos','Deuda Bancaria','Deuda bancaria']);
 export type CurrencyExchangeResult = { id: string; day: string; code: string; concept: string; amountArs: number; category?: string };
-export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[]) {
+export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={}) {
+ const fromPayroll=(category:string)=>Object.hasOwn(payroll,category);
+ const monthlyCosts={...provisions};
+ for(const [category,amount] of Object.entries(payroll)){
+  if(!['Sueldos','Eventuales'].includes(category)||!Number.isSafeInteger(amount)||amount<0)throw Error('Costo de personal inválido.');
+  monthlyCosts[category as ExpenseCategory]={amount:amount/100,status:'confirmed',note:'Liquidación confirmada · incluye cargas y provisiones registradas. Pagos vinculados excluidos.'};
+ }
  const p=period(month,latestDay,until),daily=new Map(p.days.map(day=>[day,{day,revenue:0,cardSurcharges:0,cmv:0,expenses:0,otherIncome:0,missingCosts:0}]));
  const entries:{day:string;kind:string;category:string;amount:number;reference:string;source:string;note:string}[]=[];
  const issues:{reference:string;reason:string}[]=[],excludedMovements:ExcludedMovement[]=[];
@@ -121,6 +128,17 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
    id: m.id, day: m.day, code: m.code, concept: m.concept, category: m.category, amount: m.amount, reason,
   });
   if(m.reversed){skip('Anulación u original anulado');continue;}
+  if(m.payrollMonth){
+   const label=m.payrollMonth.slice(5)+'/'+m.payrollMonth.slice(0,4);
+   if(m.unmatchedPayroll){
+    issues.push({reference:m.code,reason:'Pago de personal sin vincular. Revisá la liquidación de '+label+'.'});
+    skip('Pendiente de conciliación de sueldos · '+label);
+   }else{
+    excludedExpenseByProvision[m.category]=(excludedExpenseByProvision[m.category]||0)+cents(m.amount);
+    skip('Pago aplicado a la liquidación de '+label);
+   }
+   continue;
+  }
   if(purchaseReferences.has(m.code)||m.category==='Compra de USDT'||/^(?:Binance - Carga de saldo|Compra de USDT · Binance)$/i.test(m.concept.trim())){
    skip('Compra de USDT · fondos de Binance');continue;
   }
@@ -155,7 +173,7 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
   }
   if(!(expenseCategories as readonly string[]).includes(m.category)){issues.push({reference:m.code,reason:'Categoría sin correspondencia con el EERR: '+(m.category||'Sin clasificar')});continue;}
   const signed=m.type==='egreso'?amount:-amount;
-  if(provisions[m.category as ExpenseCategory]){excludedExpenseByProvision[m.category]=(excludedExpenseByProvision[m.category]||0)+signed;skip('Reemplazado por precarga mensual de este rubro');continue;}
+  if(!fromPayroll(m.category)&&provisions[m.category as ExpenseCategory]){excludedExpenseByProvision[m.category]=(excludedExpenseByProvision[m.category]||0)+signed;skip('Reemplazado por precarga mensual de este rubro');continue;}
   d.expenses+=signed;entries.push({day:m.day,kind:'expense',category:m.category,amount:signed/100,reference:m.code,source:'Movimiento financiero (fecha de caja)',note:m.concept+(m.personal?' · parte personal excluida':'')});
  }
  for (const charge of advertising?.redot ?? []) {
@@ -193,7 +211,7 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  }
  const workingDays = period(month, p.end).days.filter(day => new Date(day + 'T00:00:00Z').getUTCDay() !== 0);
  const workingDaysThroughCutoff = workingDays.filter(day => day <= p.cutoff);
- for(const [category,v] of Object.entries(provisions)){
+ for(const [category,v] of Object.entries(monthlyCosts)){
   if(metaCategory(category))continue;
   const total = cents(v.amount);
   const base = Math.floor(total / workingDays.length);
@@ -201,7 +219,7 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
   workingDaysThroughCutoff.forEach((day, index) => {
    const amount = base + (index < remainder ? 1 : 0);
    daily.get(day)!.expenses += amount;
-   entries.push({day,kind:'expense',category,amount:amount/100,reference:'Precarga '+month.slice(5)+'/'+month.slice(0,4),source:v.status==='estimated'?'Precarga estimada':'Precarga confirmada',note:v.note});
+   entries.push({day,kind:'expense',category,amount:amount/100,reference:(fromPayroll(category)?'Liquidación ':'Precarga ')+month.slice(5)+'/'+month.slice(0,4),source:fromPayroll(category)?'Sueldos devengados':v.status==='estimated'?'Precarga estimada':'Precarga confirmada',note:v.note});
   });
  }
  const days=[...daily.values()].map(d=>({day:d.day,revenue:d.revenue/100,cardSurcharges:d.cardSurcharges/100,cmv:d.cmv/100,expenses:d.expenses/100,otherIncome:d.otherIncome/100,missingCosts:d.missingCosts,result:d.missingCosts?null:(d.revenue+d.otherIncome-d.cmv-d.expenses)/100}));
@@ -210,8 +228,8 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  const identifiedBalance=(sum('revenue')+sum('otherIncome')-sum('cmv')-sum('expenses'))/100;
  const totals={revenue:sum('revenue')/100,cmv:sum('cmv')/100,expenses:sum('expenses')/100,otherIncome:sum('otherIncome')/100,result:hasIssues?null:identifiedBalance,identifiedBalance};
  const hasFxLoss = entries.some(e => e.kind === 'expense' && e.category === fxDiffCategory);
- const groups=[...expenseCategories,tiktokCategory,...(hasFxLoss?[fxDiffCategory]:[])].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:category===fxDiffCategory?'Diferencia de cambio':category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
- return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:['Resultado gerencial provisional: los gastos sin precarga se imputan por fecha de caja, no por devengamiento.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Sus fuentes sincronizadas aún pueden depender de planillas.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
+ const groups=[...expenseCategories,tiktokCategory,...(hasFxLoss?[fxDiffCategory]:[])].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:fromPayroll(category)?'Liquidación de sueldos':category===fxDiffCategory?'Diferencia de cambio':category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
+ return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye de lunes a sábado hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Sus fuentes sincronizadas aún pueden depender de planillas.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
 }
 
 /** Chart values retain identified amounts even when the full result is pending. */
