@@ -1,9 +1,16 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {buildSeed,key}=require('../scripts/financial-people-seed.cjs');
 const fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript'),React=require('react');
-function manager(initial,request){let cursor=0;const state=[...initial];const hooks={...React,useState:value=>{const i=cursor++;if(!(i in state))state[i]=typeof value==='function'?value():value;return[state[i],value=>{state[i]=typeof value==='function'?value(state[i]):value;}];},useEffect:()=>{},useRef:value=>({current:value})};const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/components/finanzas/operations/PeopleManager.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{exports,crypto:globalThis.crypto,require:n=>n==='react'?hooks:n==='@/lib/supabase'?{supabase:{}}:n==='@/lib/authenticatedRequest'?{createAuthenticatedRequester:()=>request}:n==='@/components/ui/AdaptiveSelect'?{__esModule:true,default:'select'}:require(n)});return{render:()=>{cursor=0;return exports.default({onClose:()=>{},onChanged:()=>{}});},state};}
+function manager(initial,request){let cursor=0;const state=[...initial];const hooks={...React,useState:value=>{const i=cursor++;if(!(i in state))state[i]=typeof value==='function'?value():value;return[state[i],value=>{state[i]=typeof value==='function'?value(state[i]):value;}];},useEffect:()=>{},useRef:value=>({current:value})};const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/components/finanzas/operations/PeopleManager.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{exports,crypto:globalThis.crypto,require:n=>n==='react'?hooks:n==='@/lib/supabase'?{supabase:{}}:n==='@/lib/authenticatedRequest'?{createAuthenticatedRequester:()=>request}:n==='@/components/ui/AdaptiveSelect'?{__esModule:true,default:'select'}:require(n)});return{render:(payrollOnly=false)=>{cursor=0;return exports.default({payrollOnly,onClose:()=>{},onChanged:()=>{}});},state};}
 function findAll(tree,predicate){if(!tree||typeof tree!=='object')return[];return [...(predicate(tree)?[tree]:[]),...React.Children.toArray(tree.props?.children).flatMap(c=>findAll(c,predicate))];}
 const person={id:'00000000-0000-0000-0000-000000000001',full_name:'Persona activa',kinds:['employee'],employee_id:'00000000-0000-0000-0000-000000000002',cuit:null,role:null,base_salary:0,is_active:true,version:1,last_used_at:null};
+test('Sueldos shows employees and temporary workers without changing the general register',()=>{
+ const records=['employee','temporary','carrier','transport','professional'].map((kind,i)=>({...person,id:String(i),full_name:kind,kinds:[kind]}));
+ const m=manager([records,'',false,true,'',false,false]);
+ const names=scope=>findAll(m.render(scope),item=>item.type==='p'&&item.props.className==='font-semibold').map(el=>el.props.children);
+ assert.deepEqual(names(true),['employee','temporary']);
+ assert.equal(names(false).length,5);
+});
 test('register hides disabled people by default and read-only users cannot create',()=>{
  const m=manager([[person,{...person,id:'disabled',full_name:'Persona inactiva',is_active:false}],'',false,false,'',false,false],()=>{throw Error('No request expected');});const tree=m.render();
  assert.equal(findAll(tree,e=>e.type==='p'&&e.props.children==='Persona inactiva').length,0);

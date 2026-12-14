@@ -411,12 +411,23 @@ export default function PayrollPage() {
                   </button>
                   <button className={primary} disabled={busy} onClick={() => start(null)}>
                     <Plus size={16} />
-                    Agregar fila
+                    Cargar liquidación
                   </button>
                 </>
               )}
             </div>
           </div>
+          {tab === 'Liquidación' && lines.length > 0 && (
+            <p className="text-sm text-slate-600">
+              {!closed && (
+                <>
+                  En <strong>Editar</strong> cargá el básico, premios y extras.{' '}
+                </>
+              )}
+              Con <strong>Pagar</strong> elegís caja o banco y registrás un pago total o parcial. No se envía
+              dinero desde el ERP.
+            </p>
+          )}
           {!!pending.length && (
             <button
               className="w-full rounded-lg bg-amber-50 px-4 py-3 text-left text-sm text-amber-900"
@@ -549,7 +560,7 @@ export default function PayrollPage() {
                     <p className="mt-2 text-sm text-slate-500">
                       {lines.length
                         ? 'Probá con otro nombre o área.'
-                        : 'Agregá una persona del padrón, un jornal eventual o una carga del período.'}
+                        : 'Elegí Cargar liquidación para ingresar el básico, premios y extras. En Personal podés dar de alta a quien falte.'}
                     </p>
                   </div>
                 )}
@@ -740,6 +751,7 @@ export default function PayrollPage() {
           )}
           {people && (
             <PeopleManager
+              payrollOnly
               onChanged={() => {}}
               onClose={() => {
                 manage(false);

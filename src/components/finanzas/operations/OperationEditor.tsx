@@ -249,7 +249,7 @@ function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialA
   </div>
   {missingVoucher&&<MissingVoucherModal files={files} onFilesChange={setFiles} busy={busy} error={error} onClose={()=>setMissingVoucher(false)} onSave={without=>{void submit(undefined,without);}}/>}
   {choosingOrder&&<SelectionModal title="Seleccionar pedido o cliente" onClose={()=>setChoosingOrder(false)}>{orderSelection}</SelectionModal>}
-  {managingPeople&&<PeopleManager onClose={()=>setManagingPeople(false)} onChanged={()=>{void refreshPeople();}}/>}
+  {managingPeople&&<PeopleManager payrollOnly={value.operation_type==='payroll_payment'} onClose={()=>setManagingPeople(false)} onChanged={()=>{void refreshPeople();}}/>}
   {fundDraft&&<SpecialOperationEditor kind="custody_fund" initialFundDraft={fundDraft} requestOverride={requestOverride} preview={preview} readOnly={readOnly} onClose={()=>setFundDraft(null)} onSaved={()=>{setFundDraft(null);if(inline){change({amount:'',notes:''});setSavedNotice('Operación del fondo registrada.');}else onClose();onSaved();}}/>}
  </div>;
 }

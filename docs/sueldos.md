@@ -5,7 +5,7 @@ El módulo está en **Tesorería y Finanzas → Sueldos**. El acceso y la API es
 ## Liquidar un período
 
 1. Elegí el mes trabajado. Usá **Personal** para dar de alta empleados o eventuales. **Traer fijos** copia los mensuales activos del mes anterior que aún falten, su jornada, área, convenio e importes fijos. No copia novedades, pagos ni cargas.
-2. En **Agregar fila**, elegí Mensual, Eventual o una carga. Para un eventual registrá cantidad por tarifa. Si hay jornadas con tarifas distintas, registrá el total con cantidad uno y detallá el cálculo en observaciones.
+2. En **Cargar liquidación**, elegí Mensual, Eventual o una carga. Para un eventual registrá cantidad por tarifa. Si hay jornadas con tarifas distintas, registrá el total con cantidad uno y detallá el cálculo en observaciones.
 3. Revisá el desglose y guardá. Los borradores muestran el costo previsto. El botón **Copiar detalle de pago** copia la composición para revisión individual.
 4. Revisá **Movimientos** antes de cerrar. **Pagar** abre el formulario habitual por el saldo de la persona y admite pagos parciales. Registrar un movimiento afecta la caja del ERP. No ordena una transferencia bancaria.
 5. Una vez completa la nómina y las cargas, usá **Confirmar período**. La confirmación no genera movimientos. Podés seguir conciliando pagos. Para corregir importes, reabrí el período, modificá el borrador y volvé a confirmar. Mientras esté abierto vuelven a regir las precargas y el criterio de caja del EERR.
