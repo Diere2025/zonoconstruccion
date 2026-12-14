@@ -1,779 +1,860 @@
 'use client';
-import { useEffect, useState } from 'react';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Building2,
+  Calculator,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Plus,
+  CreditCard,
+  Download,
+  HardHat,
+  Lock,
   RefreshCw,
+  Unlock,
   Users,
-  Copy,
-  Check,
-  Wallet,
-  ArrowUpRight,
+  X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { createAuthenticatedRequester } from '@/lib/authenticatedRequest';
-import { localToday, displayDate } from '@/lib/eerrNative/model';
+import { localToday } from '@/lib/eerrNative/model';
 import {
+  accruals,
+  buildPayrollCsv,
   calculate,
-  cents,
   carryForward,
+  cents,
+  formatArs,
+  formatPeriodName,
+  formatPeriodShort,
   isCharge,
+  MONTH_NAMES,
+  newLine,
   validateLines,
-  type MonthData,
   type Line,
+  type MonthData,
   type Payment,
 } from '@/lib/payroll';
 import OperationEditor from '@/components/finanzas/operations/OperationEditor';
 import PeopleManager from '@/components/finanzas/operations/PeopleManager';
-import LineEditor, { money, button, primary, inputClass } from './LineEditor';
+import ConfirmModal from '@/components/finanzas/sueldos/ConfirmModal';
+import KpiStrip from '@/components/finanzas/sueldos/KpiStrip';
+import MonthlyPayrollTable from '@/components/finanzas/sueldos/MonthlyPayrollTable';
+import EmployeeDetailDrawer from '@/components/finanzas/sueldos/EmployeeDetailDrawer';
+import EventualPayrollTab from '@/components/finanzas/sueldos/EventualPayrollTab';
+import ChargesAndEerrTab from '@/components/finanzas/sueldos/ChargesAndEerrTab';
+import PaymentsReconciliationTab from '@/components/finanzas/sueldos/PaymentsReconciliationTab';
+import EmployeesMasterTab from '@/components/finanzas/sueldos/EmployeesMasterTab';
 
 const request = createAuthenticatedRequester(supabase);
 const endpoint = '/api/admin/finanzas/sueldos';
-const monthLabel = (month: string) => month.slice(5) + '/' + month.slice(0, 4);
-const names = [
-  'Enero',
-  'Febrero',
-  'Marzo',
-  'Abril',
-  'Mayo',
-  'Junio',
-  'Julio',
-  'Agosto',
-  'Septiembre',
-  'Octubre',
-  'Noviembre',
-  'Diciembre',
-];
-const movementLabels: Record<string, string> = {
-  salary: 'Sueldo',
-  temporary: 'Eventual',
-  advance: 'Adelanto',
-  agreement: 'Acuerdo',
+
+type Action = 'save' | 'close' | 'reopen' | 'link' | 'unlink';
+type TabId = 'monthly' | 'eventual' | 'charges' | 'payments' | 'master';
+
+type PendingConfirm = {
+  title: string;
+  description: string;
+  details?: string[];
+  confirmLabel: string;
+  variant?: 'primary' | 'danger' | 'warning';
+  action: () => Promise<void> | void;
 };
-const cell = 'whitespace-nowrap border-b border-slate-100 px-4 py-3 text-right tabular-nums';
-const amountLabels = ['Neto / carga', 'SAC a pagar', 'Pagado', 'Saldo', 'Costo EERR'];
-const panel = 'overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm';
-function shift(month: string, n: number) {
+
+function shiftMonth(month: string, delta: number): string {
   const date = new Date(month + '-01T00:00:00Z');
-  date.setUTCMonth(date.getUTCMonth() + n);
+  date.setUTCMonth(date.getUTCMonth() + delta);
   return date.toISOString().slice(0, 7);
 }
-function Period({
-  value,
-  onChange,
-  disabled,
-  label,
-}: {
-  value: string;
-  onChange: (m: string) => void;
-  disabled: boolean;
-  label: string;
-}) {
-  const year = Number(value.slice(0, 4));
-  return (
-    <fieldset aria-label={label} disabled={disabled} className="flex items-center gap-1">
-      <button
-        className={button}
-        disabled={value === '2020-01'}
-        aria-label="Mes anterior"
-        onClick={() => onChange(shift(value, -1))}
-      >
-        <ChevronLeft size={16} />
-      </button>
-      <select
-        aria-label={'Mes de ' + label}
-        className={inputClass + ' !w-auto'}
-        value={value.slice(5)}
-        onChange={(e) => onChange(value.slice(0, 5) + e.target.value)}
-      >
-        {names.map((name, i) => (
-          <option value={String(i + 1).padStart(2, '0')} key={name}>
-            {name}
-          </option>
-        ))}
-      </select>
-      <select
-        className={inputClass + ' !w-auto'}
-        aria-label={'Año de ' + label}
-        value={year}
-        onChange={(e) => onChange(e.target.value + value.slice(4))}
-      >
-        {Array.from({ length: Math.max(Number(localToday().slice(0, 4)) + 2, year) - 2019 }, (_, i) => (
-          <option key={i}>{2020 + i}</option>
-        ))}
-      </select>
-      <button
-        className={button}
-        disabled={value === '2099-12'}
-        aria-label="Mes siguiente"
-        onClick={() => onChange(shift(value, 1))}
-      >
-        <ChevronRight size={16} />
-      </button>
-    </fieldset>
-  );
-}
-type Action = 'save' | 'close' | 'reopen' | 'link' | 'unlink';
+
 export default function PayrollPage() {
   const [month, setMonth] = useState(() => localToday().slice(0, 7));
-  const [cash, setCash] = useState(month);
+  const [cashMonth, setCashMonth] = useState(() => localToday().slice(0, 7));
   const [data, setData] = useState<MonthData | null>(null);
-  const [reload, refresh] = useState(0),
-    [busy, lock] = useState(false),
-    [error, fail] = useState(''),
-    [notice, notify] = useState('');
-  const [editing, edit] = useState<Line | null | undefined>(undefined);
-  const [people, manage] = useState(false),
-    [pay, setPay] = useState<Line | null>(null);
-  const [tab, show] = useState('Liquidación'),
-    [query, search] = useState('');
-  const [includeOther, include] = useState(false);
-  const [targets, assign] = useState<Record<string, string>>({});
-  const period = monthLabel(month);
-  const reset = () => {
-    setData(null);
-    fail('');
-    assign({});
-    refresh((n) => n + 1);
-  };
+  const [reloadTick, setReloadTick] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const [tab, setTab] = useState<TabId>('monthly');
+  const [drawerState, setDrawerState] = useState<{
+    line: Line | null;
+    initialTab: 'calc' | 'payments' | 'whatsapp';
+  } | null>(null);
+  const [showPeople, setShowPeople] = useState(false);
+  const [payTarget, setPayTarget] = useState<Line | 'general' | null>(null);
+  const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
+
+  const previousMonth = useMemo(() => shiftMonth(month, -1), [month]);
+
+  const reload = useCallback(() => {
+    setError('');
+    setReloadTick((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     let active = true;
-    request(endpoint + '?month=' + month + '&cash=' + cash, { method: 'GET' })
-      .then((result) => {
+    setData(null);
+    request(`${endpoint}?month=${month}&cash=${cashMonth}`, { method: 'GET' })
+      .then((result: MonthData) => {
         if (active) setData(result);
       })
-      .catch((e) => {
-        if (active) fail(e.message);
+      .catch((e: Error) => {
+        if (active) setError(e.message || 'No se pudo cargar el período.');
       });
     return () => {
       active = false;
     };
-  }, [month, cash, reload]);
-  const lines = data?.lines ?? [],
-    payments = data?.payments ?? [],
-    closed = data?.closed ?? false;
-  const rows = lines.map((l) => {
-    const calc = calculate(l);
-    const paid = payments.filter((p) => p.target === l.key).reduce((s, p) => s + cents(p.amount), 0);
-    return { ...calc, l, paid, balance: calc.due - paid };
-  });
-  const sum = (key: 'cost' | 'due' | 'paid' | 'balance' | 'reserve') => rows.reduce((s, r) => s + r[key], 0);
-  const pending = payments.filter((p) => p.payroll && !p.target && (p.period || p.day.slice(0, 7)) === month);
-  const prior =
-    data?.previous.filter(
-      (l) =>
-        l.kind === 'Mensual' && !lines.some((x) => x.key === l.key) && data.people.some((p) => p.id === l.key),
-    ) ?? [];
-  const changeTab = (name: string) => {
-    show(name);
-    search('');
-  };
-  async function save(action: Action, next = lines, link?: { id: string; amount?: number; target?: string }) {
-    if (!data || busy) return;
-    fail('');
-    notify('');
-    lock(true);
-    try {
-      const update =
-        action === 'save' || action === 'close'
-          ? validateLines(next, data.people, lines, action === 'close')
-          : undefined;
-      await request(endpoint, {
-        method: 'PUT',
-        body: JSON.stringify({ action, version: data.version, month, lines: update, ...link }),
-      });
-      edit(undefined);
-      reset();
-      notify(
-        {
-          save: 'Borrador guardado.',
-          close: 'Período confirmado en EERR.',
-          reopen: 'Período reabierto.',
-          link: 'Movimiento vinculado.',
-          unlink: 'Vínculo quitado.',
-        }[action],
-      );
-    } catch (e) {
-      fail(e instanceof Error ? e.message : 'No se pudo guardar.');
-    } finally {
-      lock(false);
+  }, [month, cashMonth, reloadTick]);
+
+  const lines = useMemo(() => data?.lines ?? [], [data]);
+  const payments = useMemo(() => data?.payments ?? [], [data]);
+  const people = useMemo(() => data?.people ?? [], [data]);
+  const withdrawals = useMemo(() => data?.withdrawals ?? [], [data]);
+  const recentProfiles = useMemo(() => data?.recentProfiles ?? {}, [data]);
+  const closed = data?.closed ?? false;
+
+  const monthlyLines = useMemo(() => lines.filter((l) => l.kind === 'Mensual'), [lines]);
+  const eventualLines = useMemo(() => lines.filter((l) => l.kind === 'Eventual'), [lines]);
+  const chargeLines = useMemo(() => lines.filter(isCharge), [lines]);
+
+  const metrics = useMemo(() => {
+    let totalDue = 0;
+    let monthlyDue = 0;
+    let eventualDue = 0;
+    let chargesDue = 0;
+    let totalPaid = 0;
+    let pendingBalance = 0;
+    let pendingPeopleCount = 0;
+    let linkedPaymentsCount = 0;
+
+    for (const l of lines) {
+      const c = calculate(l);
+      const linePayments = payments.filter((p) => p.target === l.key);
+      const paid = linePayments.reduce((s, p) => s + cents(p.amount), 0);
+      const balance = c.due - paid;
+      totalDue += c.due;
+      if (l.kind === 'Mensual') monthlyDue += c.due;
+      else if (l.kind === 'Eventual') eventualDue += c.due;
+      else chargesDue += c.due;
+      totalPaid += paid;
+      linkedPaymentsCount += linePayments.length;
+      if (balance > 0) {
+        pendingBalance += balance;
+        pendingPeopleCount += 1;
+      }
     }
-  }
-  const start = (l: Line | null) => {
-    fail('');
-    notify('');
-    edit(l);
-  };
-  const copy = () => {
-    if (
-      !data ||
-      !confirm(
-        '¿Agregar ' +
-          prior.length +
-          ' personas con sus importes fijos de ' +
-          monthLabel(shift(month, -1)) +
-          '? Las novedades y pagos no se copian.',
-      )
-    )
-      return;
-    void save('save', [
-      ...lines,
-      ...prior.map((l) =>
-        carryForward(
-          l,
-          data.people.find((p) => p.id === l.key)!,
-        ),
+
+    const eerr = accruals(lines);
+    const unlinkedPayroll = payments.filter(
+      (p) => p.payroll && !p.target && (p.period || p.day.slice(0, 7)) === month,
+    );
+
+    return {
+      totalDue,
+      monthlyDue,
+      eventualDue,
+      chargesDue,
+      totalPaid,
+      linkedPaymentsCount,
+      pendingBalance,
+      pendingPeopleCount,
+      eerrSueldos: eerr.Sueldos ?? 0,
+      eerrEventuales: eerr.Eventuales ?? 0,
+      unlinkedCount: unlinkedPayroll.length,
+    };
+  }, [lines, payments, month]);
+
+  const priorMissing = useMemo(
+    () =>
+      (data?.previous ?? []).filter(
+        (l) =>
+          l.kind === 'Mensual' &&
+          !lines.some((x) => x.key === l.key) &&
+          people.some((p) => p.id === l.key),
       ),
-    ]);
-  };
-  const confirmPeriod = () => {
-    if (closed) {
-      if (
-        confirm(
-          '¿Reabrir ' +
-            period +
-            '? EERR volverá a usar movimientos y precargas hasta que confirmes nuevamente.',
-        )
-      )
-        void save('reopen');
-    } else if (
-      confirm(
-        '¿Confirmar la nómina completa de ' +
-          period +
-          '? El costo de ' +
-          money(sum('cost')) +
-          ' reemplazará las precargas de los rubros liquidados en EERR. No se generarán pagos.' +
-          (pending.length
-            ? ' Hay ' + pending.length + ' pagos sin vincular que quedarán pendientes de revisión.'
-            : ''),
-      )
-    )
-      void save('close');
-  };
-  const current = rows.find((r) => r.l.key === pay?.key);
-  const matches = (text: string) =>
-    text
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .includes(
-        query
-          .toLowerCase()
-          .trim()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, ''),
-      );
-  const visible = rows.filter(({ l }) => matches(l.name + ' ' + l.area + ' ' + l.kind));
-  const visiblePayments = payments.filter(
-    (p) =>
-      (p.target || p.payroll || includeOther) &&
-      matches(
-        [
-          p.code,
-          p.concept,
-          lines.find((l) => l.key === p.target)?.name,
-          data?.people.find((e) => e.id === p.employee_id)?.full_name,
-        ].join(' '),
-      ),
+    [data?.previous, lines, people],
   );
-  const paymentsFor = (p: Payment) =>
-    lines.filter((l) => (!p.employee_id || l.key === p.employee_id) && (p.payroll || isCharge(l)));
-  const areaSummary = new Map<string, { count: number; net: number; reserve: number; cost: number }>();
-  for (const r of rows) {
-    const name = r.l.area || (isCharge(r.l) ? 'Cargas generales' : 'Sin área');
-    const area = areaSummary.get(name) ?? { count: 0, net: 0, reserve: 0, cost: 0 };
-    area.count += isCharge(r.l) ? 0 : 1;
-    area.net += r.net;
-    area.reserve += r.reserve;
-    area.cost += r.cost;
-    areaSummary.set(name, area);
-  }
+
+  const activeMissingMonthly = useMemo(
+    () => people.filter((p) => !p.temporary && !lines.some((l) => l.key === p.id)),
+    [people, lines],
+  );
+
+  const commit = useCallback(
+    async (
+      action: Action,
+      nextLines: Line[] = lines,
+      link?: { id: string; amount?: number; target?: string },
+      customNotice?: string,
+    ): Promise<boolean> => {
+      if (!data || busy) return false;
+      setError('');
+      setNotice('');
+      setBusy(true);
+      try {
+        const validated =
+          action === 'save' || action === 'close'
+            ? validateLines(nextLines, data.people, lines, action === 'close')
+            : undefined;
+        await request(endpoint, {
+          method: 'PUT',
+          body: JSON.stringify({
+            action,
+            version: data.version,
+            month,
+            lines: validated,
+            ...link,
+          }),
+        });
+        setDrawerState(null);
+        setConfirmState(null);
+        setReloadTick((n) => n + 1);
+        setNotice(
+          customNotice ??
+            {
+              save: 'Cambios guardados en el borrador.',
+              close: `Período ${formatPeriodShort(month)} confirmado en EERR.`,
+              reopen: `Período ${formatPeriodShort(month)} reabierto para edición.`,
+              link: 'Movimiento vinculado correctamente.',
+              unlink: 'Vínculo quitado (la caja no fue modificada).',
+            }[action],
+        );
+        return true;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'No se pudo procesar la operación.');
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [data, busy, lines, month],
+  );
+
+  const handleSaveSingleLine = async (updatedLine: Line, isNew: boolean): Promise<boolean> => {
+    const next = isNew
+      ? [...lines, updatedLine]
+      : lines.map((x) => (x.key === updatedLine.key ? updatedLine : x));
+    return commit('save', next);
+  };
+
+  const handleQuickSaveMonthlyLines = async (updatedMonthlyLines: Line[]): Promise<boolean> => {
+    const updatedMap = new Map(updatedMonthlyLines.map((l) => [l.key, l]));
+    const next = lines.map((l) => (l.kind === 'Mensual' && updatedMap.has(l.key) ? updatedMap.get(l.key)! : l));
+    return commit('save', next, undefined, 'Liquidación mensual actualizada.');
+  };
+
+  const requestRemoveLine = (targetLine: Line) => {
+    setConfirmState({
+      title: `Quitar a ${targetLine.name}`,
+      description: `Se eliminará esta fila de la liquidación de ${formatPeriodName(month)}. Los movimientos de caja registrados no se modifican.`,
+      confirmLabel: 'Quitar de la nómina',
+      variant: 'danger',
+      action: async () => {
+        await commit(
+          'save',
+          lines.filter((x) => x.key !== targetLine.key),
+          undefined,
+          `${targetLine.name} quitado de la liquidación.`,
+        );
+      },
+    });
+  };
+
+  const requestCopyPrevious = () => {
+    if (!data || priorMissing.length === 0) return;
+    setConfirmState({
+      title: `Traer fijos de ${formatPeriodShort(previousMonth)}`,
+      description: `Se agregarán ${priorMissing.length} ${priorMissing.length === 1 ? 'empleado mensual' : 'empleados mensuales'} con su sueldo básico, jornada, presentismo, viáticos, extra fijo, área y convenio del mes anterior.`,
+      details: ['Las ausencias, horas extra, premios, comisiones y pagos NO se copian.'],
+      confirmLabel: `Traer ${priorMissing.length} ${priorMissing.length === 1 ? 'empleado' : 'empleados'}`,
+      variant: 'primary',
+      action: async () => {
+        const added = priorMissing.map((prev) =>
+          carryForward(
+            prev,
+            data.people.find((p) => p.id === prev.key)!,
+          ),
+        );
+        await commit(
+          'save',
+          [...lines, ...added],
+          undefined,
+          `Se importaron ${added.length} empleados con su estructura fija.`,
+        );
+      },
+    });
+  };
+
+  const requestSeedActive = () => {
+    if (!data || activeMissingMonthly.length === 0) return;
+    setConfirmState({
+      title: `Cargar padrón activo en ${formatPeriodName(month)}`,
+      description: `Se agregarán ${activeMissingMonthly.length} ${activeMissingMonthly.length === 1 ? 'empleado activo' : 'empleados activos'} a la nómina mensual tomando su última estructura fija registrada o sueldo base del padrón.`,
+      details: ['Podrás ajustar cualquier básico, presentismo o novedad en la grilla o en el detalle individual.'],
+      confirmLabel: `Cargar ${activeMissingMonthly.length} ${activeMissingMonthly.length === 1 ? 'empleado' : 'empleados'}`,
+      variant: 'primary',
+      action: async () => {
+        const added = activeMissingMonthly.map((person) => {
+          const recent = recentProfiles[person.id];
+          if (recent) return carryForward(recent, person);
+          return newLine(person, 'Mensual');
+        });
+        await commit(
+          'save',
+          [...lines, ...added],
+          undefined,
+          `Se cargaron ${added.length} empleados activos del padrón.`,
+        );
+      },
+    });
+  };
+
+  const requestCloseOrReopen = () => {
+    if (closed) {
+      setConfirmState({
+        title: `Reabrir ${formatPeriodName(month)}`,
+        description:
+          'Al reabrir el período podrás editar importes y novedades nuevamente. Mientras esté abierto, el EERR volverá a usar precargas y movimientos de caja.',
+        confirmLabel: 'Reabrir período',
+        variant: 'warning',
+        action: async () => {
+          await commit('reopen');
+        },
+      });
+    } else {
+      const eerrTotal = metrics.eerrSueldos + metrics.eerrEventuales;
+      const details = [
+        `Rubro Sueldos en EERR: ${formatArs(metrics.eerrSueldos)}`,
+        ...(metrics.eerrEventuales > 0
+          ? [`Rubro Eventuales en EERR: ${formatArs(metrics.eerrEventuales)}`]
+          : []),
+        'Confirmar el período NO genera movimientos automáticos de caja ni transferencias.',
+      ];
+      if (metrics.unlinkedCount > 0) {
+        details.push(
+          `Atención: hay ${metrics.unlinkedCount} pagos de personal sin vincular que quedarán marcados para revisión en EERR.`,
+        );
+      }
+      setConfirmState({
+        title: `Confirmar período ${formatPeriodName(month)} en EERR`,
+        description: `El costo devengado total de ${formatArs(eerrTotal)} reemplazará las precargas de los rubros liquidados en EERR Sistema.`,
+        details,
+        confirmLabel: 'Confirmar en EERR',
+        variant: 'primary',
+        action: async () => {
+          await commit('close');
+        },
+      });
+    }
+  };
+
+  const handleLinkPayment = async (payment: Payment, target: string) => {
+    await commit('link', lines, {
+      id: payment.id,
+      target,
+      amount: Number(payment.amount),
+    });
+  };
+
+  const requestUnlinkPayment = (transactionId: string, label: string) => {
+    setConfirmState({
+      title: 'Desvincular movimiento',
+      description: `Se quitará la aplicación de ${label} de este período. El movimiento original en Tesorería no se borra ni se modifica.`,
+      confirmLabel: 'Desvincular',
+      variant: 'warning',
+      action: async () => {
+        await commit('unlink', lines, { id: transactionId });
+      },
+    });
+  };
+
+  const handleExportCsv = () => {
+    if (!lines.length) return;
+    const csv = buildPayrollCsv(month, lines, payments);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sueldos-zono-${month}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleChangeMonth = (nextMonth: string) => {
+    setMonth(nextMonth);
+    setCashMonth(nextMonth);
+    setError('');
+    setNotice('');
+  };
+
+  const year = Number(month.slice(0, 4));
+  const currentYear = Number(localToday().slice(0, 4));
+
+  const payTargetBalance = useMemo(() => {
+    if (!payTarget || payTarget === 'general') return '';
+    const c = calculate(payTarget);
+    const paid = payments
+      .filter((p) => p.target === payTarget.key)
+      .reduce((s, p) => s + cents(p.amount), 0);
+    return (Math.max(0, c.due - paid) / 100).toFixed(2);
+  }, [payTarget, payments]);
+
   return (
-    <main className="mx-auto max-w-[1440px] space-y-5 pb-10 text-slate-900">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <main className="mx-auto max-w-[1440px] space-y-5 pb-12 text-slate-900 dark:text-slate-100">
+      {/* Top Header */}
+      <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="mb-1 text-xs font-bold uppercase tracking-wider text-indigo-700">
+          <div className="text-xs font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">
             Tesorería y Finanzas · ZONO
           </div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-bold tracking-tight">Sueldos</h1>
+          <div className="mt-1 flex flex-wrap items-center gap-3">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+              Sueldos y Liquidaciones
+            </h1>
             {data && (
-              <span
-                className={
-                  'rounded-full px-2.5 py-1 text-xs font-semibold ' +
-                  (closed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800')
-                }
-              >
-                {closed ? 'Confirmado' : 'Borrador'}
+              <span className={closed ? 'badge-success' : 'badge-warning'}>
+                <span className={`h-1.5 w-1.5 rounded-full ${closed ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                {closed ? 'Confirmado en EERR' : 'Borrador'}
               </span>
             )}
           </div>
         </div>
+
+        {/* Period Picker & Global Controls */}
         <div className="flex flex-wrap items-center gap-2">
-          <Period
-            label="liquidación"
-            value={month}
-            disabled={busy}
-            onChange={(value) => {
-              setMonth(value);
-              setCash(value);
-              reset();
-              search('');
-              notify('');
-            }}
-          />
+          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-700 dark:bg-slate-900">
+            <button
+              type="button"
+              disabled={busy || month === '2020-01'}
+              onClick={() => handleChangeMonth(shiftMonth(month, -1))}
+              aria-label="Mes anterior"
+              className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:hover:bg-slate-800"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <select
+              aria-label="Mes de liquidación"
+              disabled={busy}
+              value={month.slice(5)}
+              onChange={(e) => handleChangeMonth(month.slice(0, 5) + e.target.value)}
+              className="h-8 rounded-lg bg-transparent px-2 text-sm font-bold text-slate-900 focus:outline-none dark:text-white"
+            >
+              {MONTH_NAMES.map((name, i) => (
+                <option key={name} value={String(i + 1).padStart(2, '0')}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Año de liquidación"
+              disabled={busy}
+              value={year}
+              onChange={(e) => handleChangeMonth(e.target.value + month.slice(4))}
+              className="h-8 rounded-lg bg-transparent px-1.5 text-sm font-bold text-slate-900 focus:outline-none dark:text-white"
+            >
+              {Array.from({ length: Math.max(currentYear + 2, year) - 2019 }, (_, i) => (
+                <option key={2020 + i} value={2020 + i}>
+                  {2020 + i}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={busy || month === '2099-12'}
+              onClick={() => handleChangeMonth(shiftMonth(month, 1))}
+              aria-label="Mes siguiente"
+              className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:hover:bg-slate-800"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
           <button
-            aria-label="Actualizar"
-            className={button}
-            disabled={busy}
-            onClick={() => {
-              reset();
-              notify('');
-            }}
+            type="button"
+            disabled={busy || !lines.length}
+            onClick={handleExportCsv}
+            title="Exportar liquidación a Excel / CSV"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
           >
-            <RefreshCw size={16} />
+            <Download className="h-4 w-4" />
+            <span className="hidden sm:inline">Exportar</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowPeople(true)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <Users className="h-4 w-4" />
+            <span className="hidden sm:inline">Personal</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={reload}
+            aria-label="Actualizar liquidación"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-2xs hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+          >
+            <RefreshCw className={`h-4 w-4 ${!data && !error ? 'animate-spin' : ''}`} />
+          </button>
+
+          {data && (
+            <button
+              type="button"
+              disabled={busy || (!closed && !lines.length)}
+              onClick={requestCloseOrReopen}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold shadow-xs transition disabled:opacity-50 ${
+                closed
+                  ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                  : 'bg-brand-600 text-white hover:bg-brand-700'
+              }`}
+            >
+              {closed ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              {closed ? 'Reabrir período' : 'Confirmar en EERR'}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Alerts */}
+      {error && !drawerState && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError('')}
+            aria-label="Cerrar error"
+            className="rounded-lg p-1 hover:bg-rose-100"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
-      </div>
-      {error && editing === undefined && (
-        <div role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">
-          {error}
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{notice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice('')}
+            aria-label="Cerrar aviso"
+            className="rounded-lg p-1 hover:bg-emerald-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
-      {notice && (
-        <p role="status" className="text-sm font-medium text-emerald-700">
-          {notice}
-        </p>
+
+      {/* Loading skeleton */}
+      {!data && !error && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-28 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+              />
+            ))}
+          </div>
+          <div className="h-72 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+        </div>
       )}
-      {!data && !error && <p className="text-sm text-slate-500">Cargando liquidación…</p>}
+
+      {/* Main Content */}
       {data && (
         <>
-          <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          <KpiStrip
+            totalDue={metrics.totalDue}
+            monthlyDue={metrics.monthlyDue}
+            eventualDue={metrics.eventualDue}
+            chargesDue={metrics.chargesDue}
+            totalPaid={metrics.totalPaid}
+            linkedPaymentsCount={metrics.linkedPaymentsCount}
+            pendingBalance={metrics.pendingBalance}
+            pendingPeopleCount={metrics.pendingPeopleCount}
+            unlinkedCount={metrics.unlinkedCount}
+            eerrSueldos={metrics.eerrSueldos}
+            eerrEventuales={metrics.eerrEventuales}
+            closed={closed}
+            onGoToPayments={() => setTab('payments')}
+            onGoToEerr={() => setTab('charges')}
+          />
+
+          {/* Unlinked payments attention bar */}
+          {metrics.unlinkedCount > 0 && tab !== 'payments' && (
+            <button
+              type="button"
+              onClick={() => setTab('payments')}
+              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-sm text-amber-950 transition hover:bg-amber-100/80 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Hay{' '}
+                  <strong>
+                    {metrics.unlinkedCount}{' '}
+                    {metrics.unlinkedCount === 1 ? 'pago de personal' : 'pagos de personal'}
+                  </strong>{' '}
+                  sin vincular en {formatPeriodName(month)}.
+                </span>
+              </div>
+              <span className="shrink-0 text-xs font-bold text-amber-800 underline dark:text-amber-300">
+                Ir a conciliar →
+              </span>
+            </button>
+          )}
+
+          {/* Main Navigation Tabs */}
+          <nav
+            aria-label="Secciones de Sueldos"
+            className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+          >
             {(
               [
-                ['Total a pagar', sum('due'), 'Neto, SAC y cargas'],
-                ['Pagos aplicados', sum('paid'), 'Incluye adelantos'],
+                ['monthly', 'Liquidación mensual', Calculator, monthlyLines.length, false],
+                ['eventual', 'Personal eventual', HardHat, eventualLines.length, false],
+                ['charges', 'Cargas y EERR', Building2, chargeLines.length, false],
                 [
-                  'Saldo pendiente',
-                  rows.reduce((n, r) => n + Math.max(0, r.balance), 0),
-                  'Sin compensar saldos a favor',
+                  'payments',
+                  'Pagos y conciliación',
+                  CreditCard,
+                  metrics.unlinkedCount > 0 ? metrics.unlinkedCount : payments.filter((p) => p.target).length,
+                  metrics.unlinkedCount > 0,
                 ],
-                [
-                  'Costo mensual EERR',
-                  sum('cost'),
-                  closed ? 'Devengado del período' : 'Estimado sin confirmar',
-                ],
+                ['master', 'Empleados base', Users, people.length, false],
               ] as const
-            ).map(([label, value, detail], i) => (
-              <div
-                key={label}
-                className={
-                  'rounded-2xl border p-4 ' +
-                  (i === 3 ? 'border-indigo-800 bg-indigo-900 text-white' : 'border-slate-200 bg-white')
-                }
-              >
-                <p className="text-xs font-semibold">{label}</p>
-                <p className="my-2 break-words text-lg font-bold tracking-tight tabular-nums sm:text-xl">
-                  {money(value)}
-                </p>
-                <p className={'text-xs ' + (i === 3 ? 'text-indigo-200' : 'text-slate-500')}>{detail}</p>
-              </div>
-            ))}
-          </section>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <nav className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
-              {['Liquidación', 'Movimientos', 'Por área'].map((name) => (
+            ).map(([id, label, Icon, count, alertBadge]) => {
+              const active = tab === id;
+              return (
                 <button
-                  className={
-                    'rounded-lg px-3 py-2 text-sm font-semibold ' +
-                    (tab === name ? 'bg-white text-indigo-800 shadow-sm' : 'text-slate-600')
-                  }
-                  key={name}
-                  aria-pressed={tab === name}
-                  onClick={() => changeTab(name)}
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setTab(id)}
+                  className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition sm:text-sm ${
+                    active
+                      ? 'bg-brand-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+                  }`}
                 >
-                  {name}
-                  {name === 'Movimientos' && pending.length ? ' (' + pending.length + ')' : ''}
+                  <Icon className="h-4 w-4" />
+                  <span>{label}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : alertBadge
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {count}
+                  </span>
                 </button>
-              ))}
-            </nav>
-            <div className="flex flex-wrap gap-2">
-              <button className={button} disabled={busy} onClick={() => manage(true)}>
-                <Users size={16} />
-                Personal
-              </button>
-              {!closed && (
-                <>
-                  <button className={button} disabled={busy || !prior.length} onClick={copy}>
-                    <Copy size={15} />
-                    Traer fijos de {monthLabel(shift(month, -1))}
-                  </button>
-                  <button className={primary} disabled={busy} onClick={() => start(null)}>
-                    <Plus size={16} />
-                    Cargar liquidación
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-          {tab === 'Liquidación' && lines.length > 0 && (
-            <p className="text-sm text-slate-600">
-              {!closed && (
-                <>
-                  En <strong>Editar</strong> cargá el básico, premios y extras.{' '}
-                </>
-              )}
-              Con <strong>Pagar</strong> elegís caja o banco y registrás un pago total o parcial. No se envía
-              dinero desde el ERP.
-            </p>
-          )}
-          {!!pending.length && (
-            <button
-              className="w-full rounded-lg bg-amber-50 px-4 py-3 text-left text-sm text-amber-900"
-              onClick={() => changeTab('Movimientos')}
-            >
-              {pending.length} {pending.length === 1 ? 'pago' : 'pagos'} de personal sin vincular en {period}.
-              Revisar movimientos →
-            </button>
-          )}
-          {data.stale.map((s) => (
-            <div key={s.transaction_id} className="rounded-xl bg-amber-50 p-3 text-sm">
-              Un pago de {lines.find((l) => l.key === s.target)?.name} cambió o fue anulado. Ya no suma al
-              saldo.{' '}
-              <button
-                disabled={busy}
-                className="underline"
-                onClick={() => save('unlink', lines, { id: s.transaction_id })}
-              >
-                Quitar vínculo anterior
-              </button>
-            </div>
-          ))}
-          <section className={panel}>
-            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
-              <div>
-                <h2 className="font-bold">
-                  {tab === 'Liquidación'
-                    ? 'Nómina de ' + period
-                    : tab === 'Por área'
-                      ? 'Distribución del costo'
-                      : 'Pagos y adelantos'}
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  {tab === 'Movimientos'
-                    ? 'Se aplican por persona y período laboral. Para pagos sin período, elegí el mes de caja.'
-                    : lines.filter((l) => !isCharge(l)).length +
-                      ' personas · ' +
-                      lines.filter(isCharge).length +
-                      ' cargas · Importes en ARS'}
-                </p>
-              </div>
-              {tab !== 'Por área' && (
-                <input
-                  type="search"
-                  aria-label="Buscar"
-                  className={inputClass + ' sm:!w-64'}
-                  placeholder={tab === 'Movimientos' ? 'Código, concepto o persona' : 'Buscar persona o área'}
-                  value={query}
-                  onChange={(e) => search(e.target.value)}
-                />
-              )}
-            </header>
-            {tab === 'Liquidación' && (
-              <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm max-md:block">
-                    <thead className="bg-slate-50 text-xs text-slate-600 max-md:sr-only">
-                      <tr>
-                        {['Personal y cargas', ...amountLabels, 'Acciones'].map((label) => (
-                          <th className={cell + ' first:text-left'} key={label}>
-                            {label}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="max-md:block">
-                      {visible.map(({ l, net, due, paid, balance, cost }) => (
-                        <tr
-                          key={l.key}
-                          className="hover:bg-slate-50 max-md:block max-md:border-b max-md:border-slate-200"
-                        >
-                          <td className={cell + ' !text-left max-md:block max-md:whitespace-normal'}>
-                            <button
-                              className="font-bold text-indigo-800 hover:underline"
-                              onClick={() => start(l)}
-                            >
-                              {l.name}
-                            </button>
-                            <p className="mt-1 text-xs text-slate-500">
-                              {[isCharge(l) ? 'Carga' : l.kind, l.area, l.agreement]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          </td>
-                          {[net, due - net, paid, balance, cost].map((n, i) => (
-                            <td
-                              key={i}
-                              className={
-                                cell +
-                                ' max-md:flex max-md:justify-between max-md:py-1.5 max-md:border-0' +
-                                (i === 3
-                                  ? ' font-semibold ' +
-                                    (n > 0 ? 'text-amber-800' : n < 0 ? 'text-red-700' : 'text-emerald-700')
-                                  : '')
-                              }
-                            >
-                              <span className="font-normal text-slate-500 md:hidden">{amountLabels[i]}</span>
-                              {i === 3 && n === 0 && due ? 'Saldado' : money(n)}
-                            </td>
-                          ))}
-                          <td className={cell + ' max-md:block'}>
-                            <button
-                              className="mr-3 font-semibold text-indigo-700"
-                              disabled={busy}
-                              onClick={() => start(l)}
-                            >
-                              {closed ? 'Detalle' : 'Editar'}
-                            </button>
-                            {!isCharge(l) && balance > 0 && (
-                              <button
-                                className={button}
-                                disabled={busy || !data.people.some((p) => p.id === l.key)}
-                                onClick={() => setPay(l)}
-                              >
-                                <Wallet size={14} />
-                                Pagar
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!visible.length && (
-                  <div className="px-4 py-12 text-center">
-                    <h3 className="font-bold">
-                      {lines.length ? 'Sin coincidencias' : 'Todavía no hay liquidaciones para ' + period}
-                    </h3>
-                    <p className="mt-2 text-sm text-slate-500">
-                      {lines.length
-                        ? 'Probá con otro nombre o área.'
-                        : 'Elegí Cargar liquidación para ingresar el básico, premios y extras. En Personal podés dar de alta a quien falte.'}
-                    </p>
-                  </div>
-                )}
-              </>
-            )}
-            {tab === 'Movimientos' && (
-              <>
-                <div className="flex flex-wrap items-center gap-3 p-4 text-sm">
-                  <span>Mes de caja</span>
-                  <Period
-                    value={cash}
-                    onChange={(v) => {
-                      setCash(v);
-                      reset();
-                    }}
-                    label="caja"
-                    disabled={busy}
-                  />
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={includeOther} onChange={(e) => include(e.target.checked)} />
-                    Incluir impuestos y gastos para vincular cargas
-                  </label>
-                  <a href="/admin/finanzas" className="ml-auto inline-flex items-center gap-1 text-indigo-700">
-                    Ir a Movimientos <ArrowUpRight size={16} />
-                  </a>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-slate-50 text-xs text-slate-600">
-                      <tr>
-                        {['Movimiento', 'Fecha de caja', 'Importe', 'Aplicación a ' + period].map((k) => (
-                          <th className={cell + ' first:text-left'} key={k}>
-                            {k}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visiblePayments.map((p) => (
-                        <tr key={p.id}>
-                          <td className={cell + ' !text-left'}>
-                            {p.code} · {movementLabels[p.kind || ''] || p.concept}
-                            <p className="text-xs text-slate-500">
-                              {data.people.find((x) => x.id === p.employee_id)?.full_name}{' '}
-                              {p.kind ? p.concept : ''}
-                            </p>
-                          </td>
-                          <td className={cell}>{displayDate(p.day)}</td>
-                          <td className={cell}>{money(cents(p.amount))}</td>
-                          <td className={cell}>
-                            {p.target ? (
-                              <>
-                                {lines.find((l) => l.key === p.target)?.name}{' '}
-                                {p.manual ? (
-                                  <button
-                                    className="ml-2 text-indigo-700 underline"
-                                    disabled={busy}
-                                    onClick={() => {
-                                      if (confirm('¿Desvincular este pago sin modificar la caja?'))
-                                        void save('unlink', lines, { id: p.id });
-                                    }}
-                                  >
-                                    Desvincular
-                                  </button>
-                                ) : (
-                                  <span className="text-xs text-emerald-700">· Automático</span>
-                                )}
-                              </>
-                            ) : paymentsFor(p).length ? (
-                              <div className="flex justify-end gap-2">
-                                <select
-                                  className={inputClass + ' !w-52'}
-                                  aria-label={'Destino ' + p.code}
-                                  value={targets[p.id] || ''}
-                                  onChange={(e) => assign({ ...targets, [p.id]: e.target.value })}
-                                >
-                                  <option value="">Elegir fila</option>
-                                  {paymentsFor(p).map((l) => (
-                                    <option key={l.key} value={l.key}>
-                                      {l.name}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  className={button}
-                                  disabled={busy || !targets[p.id]}
-                                  onClick={() =>
-                                    save('link', lines, {
-                                      id: p.id,
-                                      target: targets[p.id],
-                                      amount: Number(p.amount),
-                                    })
-                                  }
-                                >
-                                  Vincular
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-xs">Agregá la fila correspondiente</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!visiblePayments.length && (
-                  <p className="p-8 text-center text-sm text-slate-500">
-                    Sin movimientos compatibles en ARS para ZONO.
-                  </p>
-                )}
-              </>
-            )}
-            {tab === 'Por área' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      {['Área', 'Personas', 'Neto y cargas', 'Provisión SAC', 'Costo EERR'].map((k) => (
-                        <th className={cell + ' first:text-left'} key={k}>
-                          {k}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[...areaSummary].map(([area, v]) => (
-                      <tr key={area}>
-                        <td className={cell + ' !text-left'}>{area}</td>
-                        <td className={cell}>{v.count}</td>
-                        {[v.net, v.reserve, v.cost].map((n, i) => (
-                          <td className={cell} key={i}>
-                            {money(n)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="max-w-2xl text-xs leading-5 text-slate-600">
-              {closed
-                ? 'El EERR toma los costos de este período y excluye los pagos vinculados, incluso si se pagan otro mes.'
-                : 'Al confirmar, el costo de personal reemplaza la precarga de cada rubro liquidado. Verificá la nómina completa y los pagos antes del cierre.'}{' '}
-              <a className="font-semibold text-indigo-700 underline" href="/admin/finanzas/eerr/sistema">
-                Ver EERR
-              </a>
-            </p>
-            <button
-              className={closed ? button : primary}
-              disabled={!lines.length || busy}
-              onClick={confirmPeriod}
-            >
-              <Check size={16} />
-              {closed ? 'Reabrir período' : 'Confirmar período'}
-            </button>
-          </div>
-          {editing !== undefined && (
-            <LineEditor
-              initial={editing ?? undefined}
-              period={period}
+              );
+            })}
+          </nav>
+
+          {/* Active Tab Workspace */}
+          {tab === 'monthly' && (
+            <MonthlyPayrollTable
+              key={`${month}-${data.version}`}
+              month={month}
+              previousMonth={previousMonth}
               closed={closed}
-              people={data.people}
-              lines={lines}
+              busy={busy}
+              lines={monthlyLines}
+              payments={payments}
+              people={people}
+              withdrawals={withdrawals}
+              priorCount={priorMissing.length}
+              missingActiveCount={activeMissingMonthly.length}
+              onAddNew={() => {
+                setError('');
+                setDrawerState({ line: null, initialTab: 'calc' });
+              }}
+              onEditLine={(line, initialTab = 'calc') => {
+                setError('');
+                setDrawerState({ line, initialTab });
+              }}
+              onPayLine={(line) => setPayTarget(line)}
+              onCopyPrevious={requestCopyPrevious}
+              onSeedAllActive={requestSeedActive}
+              onOpenPeople={() => setShowPeople(true)}
+              onQuickSaveLines={handleQuickSaveMonthlyLines}
+            />
+          )}
+
+          {tab === 'eventual' && (
+            <EventualPayrollTab
+              month={month}
+              closed={closed}
               busy={busy}
               error={error}
-              onDismiss={() => {
-                edit(undefined);
-                fail('');
+              lines={eventualLines}
+              allLines={lines}
+              payments={payments}
+              people={people}
+              onSaveLine={handleSaveSingleLine}
+              onRemoveLine={requestRemoveLine}
+              onPayLine={(line) => setPayTarget(line)}
+              onOpenPeople={() => setShowPeople(true)}
+              onClearError={() => setError('')}
+            />
+          )}
+
+          {tab === 'charges' && (
+            <ChargesAndEerrTab
+              month={month}
+              closed={closed}
+              busy={busy}
+              lines={lines}
+              payments={payments}
+              unlinkedCount={metrics.unlinkedCount}
+              onSaveCharge={handleSaveSingleLine}
+              onRemoveCharge={requestRemoveLine}
+              onRequestCloseOrReopen={requestCloseOrReopen}
+              onGoToPayments={() => setTab('payments')}
+            />
+          )}
+
+          {tab === 'payments' && (
+            <PaymentsReconciliationTab
+              month={month}
+              cashMonth={cashMonth}
+              busy={busy}
+              lines={lines}
+              people={people}
+              payments={payments}
+              withdrawals={withdrawals}
+              stale={data.stale}
+              onChangeCashMonth={(nextCash) => setCashMonth(nextCash)}
+              onLinkPayment={handleLinkPayment}
+              onUnlinkPayment={requestUnlinkPayment}
+              onRegisterNewPayment={() => setPayTarget('general')}
+            />
+          )}
+
+          {tab === 'master' && (
+            <EmployeesMasterTab
+              month={month}
+              closed={closed}
+              busy={busy}
+              people={people}
+              lines={lines}
+              recentProfiles={recentProfiles}
+              onOpenPeopleManager={() => setShowPeople(true)}
+              onEditExistingLine={(line) => {
+                setError('');
+                if (line.kind === 'Mensual') {
+                  setTab('monthly');
+                  setDrawerState({ line, initialTab: 'calc' });
+                } else if (line.kind === 'Eventual') {
+                  setTab('eventual');
+                }
               }}
-              onSave={(l) =>
-                save('save', editing ? lines.map((x) => (x.key === l.key ? l : x)) : [...lines, l])
-              }
-              onRemove={() => {
-                if (
-                  editing &&
-                  confirm('¿Quitar esta fila de la liquidación? Se conservan los movimientos de caja.')
-                )
-                  void save(
-                    'save',
-                    lines.filter((x) => x.key !== editing.key),
-                  );
+              onAddPersonToMonth={(line) => handleSaveSingleLine(line, true)}
+              onSeedMissingMonthly={requestSeedActive}
+            />
+          )}
+
+          {/* Monthly Employee Detail Drawer */}
+          {drawerState && (
+            <EmployeeDetailDrawer
+              month={month}
+              initial={drawerState.line ?? undefined}
+              initialTab={drawerState.initialTab}
+              closed={closed}
+              busy={busy}
+              error={error}
+              people={people}
+              existingLines={lines}
+              recentProfiles={recentProfiles}
+              payments={payments}
+              withdrawals={withdrawals}
+              onClose={() => {
+                setDrawerState(null);
+                setError('');
+              }}
+              onSave={(savedLine) => {
+                void handleSaveSingleLine(savedLine, !drawerState.line);
+              }}
+              onRemove={(targetLine) => {
+                setDrawerState(null);
+                requestRemoveLine(targetLine);
+              }}
+              onRegisterPayment={(targetLine) => {
+                setDrawerState(null);
+                setPayTarget(targetLine);
               }}
             />
           )}
-          {people && (
+
+          {/* People Manager Modal */}
+          {showPeople && (
             <PeopleManager
               payrollOnly
               onChanged={() => {}}
               onClose={() => {
-                manage(false);
-                reset();
+                setShowPeople(false);
+                reload();
               }}
             />
           )}
-          {pay && current && (
+
+          {/* Payment Registration Modal (OperationEditor) */}
+          {payTarget && (
             <OperationEditor
               kind="payroll_payment"
-              payrollKind={pay.kind === 'Eventual' ? 'temporary' : 'salary'}
-              initialPayroll={{ employeeId: pay.key, period: month }}
-              initialAmount={(current.balance / 100).toFixed(2)}
+              payrollKind={
+                payTarget === 'general'
+                  ? 'salary'
+                  : payTarget.kind === 'Eventual'
+                    ? 'temporary'
+                    : 'salary'
+              }
+              initialPayroll={
+                payTarget === 'general' ? undefined : { employeeId: payTarget.key, period: month }
+              }
+              initialAmount={payTarget === 'general' ? undefined : payTargetBalance}
               initialCurrency="ARS"
-              onClose={() => setPay(null)}
+              onClose={() => setPayTarget(null)}
               onSaved={() => {
-                setPay(null);
-                reset();
-                notify('Movimiento registrado. Verificá el saldo aplicado.');
+                setPayTarget(null);
+                reload();
+                setNotice('Pago registrado en Tesorería y aplicado al período.');
               }}
             />
           )}
+
+          {/* Reusable Confirmation Modal */}
+          <ConfirmModal
+            open={Boolean(confirmState)}
+            title={confirmState?.title ?? ''}
+            description={confirmState?.description ?? ''}
+            details={confirmState?.details}
+            confirmLabel={confirmState?.confirmLabel ?? 'Confirmar'}
+            variant={confirmState?.variant}
+            busy={busy}
+            onCancel={() => setConfirmState(null)}
+            onConfirm={() => {
+              if (confirmState) void confirmState.action();
+            }}
+          />
         </>
       )}
     </main>

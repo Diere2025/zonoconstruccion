@@ -1,13 +1,23 @@
 import { NextResponse } from 'next/server';
 import { requireFinanceAdmin } from '@/lib/financeAdminAccess';
 import { costDatabase } from '@/lib/costs/server';
-import { accruals, validateMonth, validateLines, type Person, type Payment } from '@/lib/payroll';
+import {
+  accruals,
+  validateMonth,
+  validateLines,
+  type Line,
+  type Person,
+  type Payment,
+  type WithdrawalInstallment,
+} from '@/lib/payroll';
 
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
 type Db = ReturnType<typeof costDatabase>;
+
 const reply = (body: unknown, status = 200) =>
   NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
+
 function fail(e: unknown) {
   const code = (e as { code?: string })?.code;
   const message =
@@ -22,21 +32,23 @@ function fail(e: unknown) {
             : 'No se pudo procesar la liquidación.';
   return reply({ error: message }, code === '40001' || code === '23505' ? 409 : code === '42501' ? 403 : 400);
 }
+
 async function roster(db: Db): Promise<Person[]> {
   const [employees, temporary] = await Promise.all([
-    db.from('employees').select('id,full_name,base_salary,is_active').eq('is_active', true).order('full_name'),
+    db.from('employees').select('id,full_name,base_salary,is_active,role,cuit').eq('is_active', true).order('full_name'),
     db.from('financial_people').select('employee_id').contains('kinds', ['temporary']).eq('is_active', true),
   ]);
   if (employees.error || temporary.error) throw employees.error || temporary.error;
-  const ids = new Set(temporary.data.map((p) => p.employee_id));
-  return employees.data.map((p) => ({ ...p, temporary: ids.has(p.id) }));
+  const ids = new Set((temporary.data ?? []).map((p: { employee_id: string | null }) => p.employee_id));
+  return (employees.data ?? []).map((p) => ({ ...p, temporary: ids.has(p.id) }));
 }
-async function payments(db: Db, month: string, other: string) {
+
+async function payments(db: Db, month: string, other: string): Promise<Payment[]> {
   const rows: Payment[] = [];
   for (let offset = 0; ; offset += 500) {
     let query = db
       .from('payroll_payments')
-      .select('id,code,day,concept,amount,employee_id,payroll,kind,period,target,manual');
+      .select('id,code,day,concept,amount,employee_id,payroll,kind,period,target,manual,category');
     query =
       other === month
         ? query.eq('month', month)
@@ -48,10 +60,82 @@ async function payments(db: Db, month: string, other: string) {
       .order('id')
       .range(offset, offset + 499);
     if (result.error) throw result.error;
-    rows.push(...result.data);
-    if (result.data.length < 500) return rows;
+    rows.push(...(result.data ?? []));
+    if ((result.data ?? []).length < 500) break;
+  }
+
+  if (rows.length > 0) {
+    try {
+      const accountById = new Map<string, string>();
+      for (let i = 0; i < rows.length; i += 200) {
+        const ids = rows.slice(i, i + 200).map((r) => r.id);
+        const txQuery = await db
+          .from('cash_transactions')
+          .select('id,financial_accounts(name)')
+          .in('id', ids);
+        if (!txQuery.error && Array.isArray(txQuery.data)) {
+          for (const tx of txQuery.data as Array<{
+            id: string;
+            financial_accounts?: { name?: string | null } | Array<{ name?: string | null }> | null;
+          }>) {
+            const acc = Array.isArray(tx.financial_accounts)
+              ? tx.financial_accounts[0]
+              : tx.financial_accounts;
+            if (acc?.name) accountById.set(tx.id, acc.name);
+          }
+        }
+      }
+      for (const row of rows) {
+        row.account_name = accountById.get(row.id) ?? null;
+      }
+    } catch {
+      // Optional enrichment; keep payments working even if join fails.
+    }
+  }
+  return rows;
+}
+
+async function loadWithdrawals(db: Db, month: string): Promise<WithdrawalInstallment[]> {
+  try {
+    const [year, m] = month.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
+    const start = `${month}-01`;
+    const end = `${month}-${String(lastDay).padStart(2, '0')}`;
+    const res = await db
+      .from('employee_withdrawal_installments')
+      .select(
+        'order_id,number,cadence,period_start,period_end,expected_on,amount,applied_at,employee_withdrawals!inner(employee_id,state,orders!inner(legacy_code))',
+      )
+      .gte('expected_on', start)
+      .lte('expected_on', end)
+      .order('expected_on', { ascending: true });
+    if (res.error || !Array.isArray(res.data)) return [];
+    const items: WithdrawalInstallment[] = [];
+    for (const row of res.data as Array<Record<string, unknown>>) {
+      const ew = (Array.isArray(row.employee_withdrawals)
+        ? row.employee_withdrawals[0]
+        : row.employee_withdrawals) as Record<string, unknown> | undefined;
+      if (!ew || ew.state !== 'approved') continue;
+      const ord = (Array.isArray(ew.orders) ? ew.orders[0] : ew.orders) as Record<string, unknown> | undefined;
+      items.push({
+        order_id: String(row.order_id ?? ''),
+        order_code: String(ord?.legacy_code ?? ''),
+        employee_id: String(ew.employee_id ?? ''),
+        number: Number(row.number ?? 1),
+        cadence: String(row.cadence ?? 'monthly'),
+        period_start: String(row.period_start ?? ''),
+        period_end: String(row.period_end ?? ''),
+        expected_on: String(row.expected_on ?? ''),
+        amount: Number(row.amount ?? 0),
+        applied_at: row.applied_at ? String(row.applied_at) : null,
+      });
+    }
+    return items;
+  } catch {
+    return [];
   }
 }
+
 export async function GET(request: Request) {
   const denied = await requireFinanceAdmin(request);
   if (denied) return reply({ error: 'Solo administradores pueden consultar sueldos.' }, denied.status);
@@ -63,30 +147,57 @@ export async function GET(request: Request) {
     const previousDate = new Date(month + '-01T00:00:00Z');
     previousDate.setUTCMonth(previousDate.getUTCMonth() - 1);
     const previous = previousDate.toISOString().slice(0, 7);
-    const [months, people, movements, links] = await Promise.all([
+
+    const [months, recentRes, people, movements, links, withdrawals] = await Promise.all([
       db.from('payroll_months').select('month,lines,closed,version').in('month', [month, previous]),
+      db
+        .from('payroll_months')
+        .select('month,lines')
+        .lt('month', month)
+        .order('month', { ascending: false })
+        .limit(6),
       roster(db),
       payments(db, month, other),
       db.from('payroll_links').select('transaction_id,target').eq('month', month),
+      loadWithdrawals(db, month),
     ]);
     if (months.error || links.error) throw months.error || links.error;
-    const current = months.data.find((m) => m.month === month);
-    const stale = links.data.filter(
-      (l) => !movements.some((m) => m.manual && m.id === l.transaction_id && m.target === l.target),
+
+    const current = (months.data ?? []).find((m: { month: string }) => m.month === month);
+    const previousLines: Line[] = (months.data ?? []).find((m: { month: string }) => m.month === previous)?.lines ?? [];
+
+    const recentProfiles: Record<string, Line> = {};
+    if (!recentRes.error && Array.isArray(recentRes.data)) {
+      for (const m of recentRes.data as Array<{ month: string; lines: Line[] }>) {
+        if (!Array.isArray(m.lines)) continue;
+        for (const line of m.lines) {
+          if (line.kind === 'Mensual' && !recentProfiles[line.key]) {
+            recentProfiles[line.key] = line;
+          }
+        }
+      }
+    }
+
+    const stale = (links.data ?? []).filter(
+      (l: { transaction_id: string; target: string }) =>
+        !movements.some((m) => m.manual && m.id === l.transaction_id && m.target === l.target),
     );
     return reply({
       lines: current?.lines ?? [],
       version: current?.version ?? 0,
       closed: !!current?.closed,
-      previous: months.data.find((m) => m.month === previous)?.lines ?? [],
+      previous: previousLines,
+      recentProfiles,
       people,
       payments: movements,
+      withdrawals,
       stale,
     });
   } catch (e) {
     return fail(e);
   }
 }
+
 export async function PUT(request: Request) {
   const denied = await requireFinanceAdmin(request);
   if (denied) return reply({ error: 'Solo administradores pueden modificar sueldos.' }, denied.status);

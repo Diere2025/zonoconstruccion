@@ -192,3 +192,48 @@ test('Payroll API checks access for both reads and writes and recalculates on th
   assert.match(response.headers.get('cache-control'), /no-store/);
   assert.equal(admin.writes[0].p_payload.costs.Sueldos, 26000000);
 });
+test('Eventual itemized entries sum accurately, validate dates/rates, and accrue to Eventuales', () => {
+  const { validateLines: val, calculate: calc, accruals: acc, newLine: mk } = model;
+  const ev = {
+    ...mk(person, 'Eventual'),
+    entries: [
+      { id: 'e1', date: '2026-11-05', detail: 'Descarga camión', units: 1, rate: 45000 },
+      { id: 'e2', date: '2026-11-12', detail: 'Medio jornal depósito', units: 0.5, rate: 42000 },
+    ],
+    travel: 5000,
+    status: 'ok',
+  };
+  const validated = val([ev], [person], [], true);
+  assert.equal(validated[0].entries.length, 2);
+  assert.equal(validated[0].status, 'ok');
+  assert.equal(calc(validated[0]).parts['Trabajo eventual'], 6600000);
+  assert.equal(calc(validated[0]).due, 7100000);
+  assert.equal(acc(validated).Eventuales, 7100000);
+  assert.throws(
+    () =>
+      val(
+        [{ ...ev, entries: [{ id: 'bad', date: '11/05/2026', detail: 'x', units: 1, rate: 100 }] }],
+        [person],
+        [],
+        false,
+      ),
+    /Fecha inválida/,
+  );
+  assert.throws(() => val([{ ...salary(), status: 'invalid' }], [person], [], false), /Estado/);
+});
+test('Liquidation message and CSV export format DD/MM/YYYY and itemized concepts cleanly', () => {
+  const { buildLiquidationMessage, buildPayrollCsv, formatDateDDMMYYYY, formatPeriodName } = model;
+  assert.equal(formatDateDDMMYYYY('2026-11-05'), '05/11/2026');
+  assert.equal(formatPeriodName('2026-11'), 'Noviembre 2026');
+  const row = salary({ attendance: 100000, overtime50: 2, notes: 'Aumento nov' });
+  const msg = buildLiquidationMessage(row, 'Noviembre 2026', 10000000);
+  assert.match(msg, /Liquidación Noviembre 2026/);
+  assert.match(msg, /Básico:/);
+  assert.match(msg, /Presentismo:/);
+  assert.match(msg, /Extras 50 % \(2 hs\):/);
+  assert.match(msg, /Saldo pendiente:/);
+  assert.match(msg, /Aumento nov/);
+  const csv = buildPayrollCsv('2026-11', [row], []);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.match(csv, /11\/2026;Mensual;Persona de prueba/);
+});
