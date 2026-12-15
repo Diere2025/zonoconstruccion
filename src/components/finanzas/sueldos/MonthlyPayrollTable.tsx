@@ -13,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Scale,
   Search,
   Sparkles,
   UserPlus,
@@ -56,6 +57,7 @@ const GRID_COLUMNS: GridColumn[] = [
   { field: 'vacation', label: 'Vacaciones (días)', shortLabel: 'Vac. (d)', width: 'w-20', step: '1', unit: 'd' },
   { field: 'productivity', label: 'Productividad base', shortLabel: 'Prod. base', width: 'w-24', unit: '$' },
   { field: 'bonus', label: 'Premios', shortLabel: 'Premios', width: 'w-24', unit: '$' },
+  { field: 'commission', label: 'Comisiones ($)', shortLabel: 'Comis. ($)', width: 'w-24', unit: '$' },
   { field: 'extra', label: 'Otros extras', shortLabel: 'Otros ext.', width: 'w-24', unit: '$' },
   { field: 'travel', label: 'Viáticos', shortLabel: 'Viáticos', width: 'w-24', unit: '$' },
   { field: 'discount', label: 'Descuentos', shortLabel: 'Descuentos', width: 'w-24', unit: '$' },
@@ -108,6 +110,7 @@ type Props = {
   onAddNew: () => void;
   onEditLine: (line: Line, initialTab?: 'calc' | 'payments' | 'whatsapp') => void;
   onPayLine: (line: Line) => void;
+  onSettleBalance: (line: Line, balanceCents: number) => void;
   onCopyPrevious: () => void;
   onSeedAllActive: () => void;
   onOpenPeople: () => void;
@@ -128,6 +131,7 @@ export default function MonthlyPayrollTable({
   onAddNew,
   onEditLine,
   onPayLine,
+  onSettleBalance,
   onCopyPrevious,
   onSeedAllActive,
   onOpenPeople,
@@ -213,6 +217,7 @@ export default function MonthlyPayrollTable({
     return visibleRows.reduce(
       (acc, r) => ({
         fixed: acc.fixed + r.fixedSum,
+        commissions: acc.commissions + (r.calc.parts['Comisiones'] ?? 0),
         net: acc.net + r.calc.net,
         sac: acc.sac + (r.calc.due - r.calc.net),
         due: acc.due + r.calc.due,
@@ -221,7 +226,7 @@ export default function MonthlyPayrollTable({
         reserve: acc.reserve + r.calc.reserve,
         cost: acc.cost + r.calc.cost,
       }),
-      { fixed: 0, net: 0, sac: 0, due: 0, paid: 0, balance: 0, reserve: 0, cost: 0 },
+      { fixed: 0, commissions: 0, net: 0, sac: 0, due: 0, paid: 0, balance: 0, reserve: 0, cost: 0 },
     );
   }, [visibleRows]);
 
@@ -232,6 +237,7 @@ export default function MonthlyPayrollTable({
         sector: string;
         rows: typeof visibleRows;
         fixed: number;
+        commissions: number;
         due: number;
         paid: number;
         balance: number;
@@ -244,6 +250,7 @@ export default function MonthlyPayrollTable({
         sector,
         rows: [],
         fixed: 0,
+        commissions: 0,
         due: 0,
         paid: 0,
         balance: 0,
@@ -251,6 +258,7 @@ export default function MonthlyPayrollTable({
       };
       group.rows.push(row);
       group.fixed += row.fixedSum;
+      group.commissions += row.calc.parts['Comisiones'] ?? 0;
       group.due += row.calc.due;
       group.paid += row.paid;
       group.balance += Math.max(0, row.balance);
@@ -541,6 +549,7 @@ export default function MonthlyPayrollTable({
               <tr>
                 <th className="px-3 py-2">Empleado</th>
                 <th className="px-3 py-2 text-right">Fijos</th>
+                <th className="px-3 py-2 text-right">Comisiones</th>
                 <th className="px-3 py-2">Novedades</th>
                 <th className="px-3 py-2 text-right">Neto a cobrar</th>
                 <th className="px-3 py-2 text-right">Abonado</th>
@@ -571,6 +580,9 @@ export default function MonthlyPayrollTable({
                     <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
                       {formatArs(group.fixed, { compact: true })}
                     </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-amber-800 dark:text-amber-300">
+                      {group.commissions > 0 ? formatArs(group.commissions, { compact: true }) : '—'}
+                    </td>
                     <td className="px-3 py-1.5" />
                     <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-900 dark:text-white">
                       {formatArs(group.due)}
@@ -599,7 +611,7 @@ export default function MonthlyPayrollTable({
                     }) => {
                       const status: LineStatus = line.status ?? 'pending';
                       const statusMeta = STATUS_META[status];
-                      const chips = buildNovedadChips(line, calc);
+                      const chips = buildNovedadChips(line);
                       const shortAgreement =
                         line.agreement.toLowerCase() === 'fuera de convenio' ? 'FC' : line.agreement;
 
@@ -652,6 +664,21 @@ export default function MonthlyPayrollTable({
                               {line.fixed > 0 &&
                                 ` · Ext. ${formatArs(cents(line.fixed), { compact: true })}`}
                             </div>
+                          </td>
+
+                          {/* Comisiones */}
+                          <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
+                            {(calc.parts['Comisiones'] ?? 0) > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => onEditLine(line, 'calc')}
+                                className="font-semibold text-amber-800 hover:underline dark:text-amber-300"
+                              >
+                                {formatArs(calc.parts['Comisiones'])}
+                              </button>
+                            ) : (
+                              <span className="text-slate-300 dark:text-slate-600">—</span>
+                            )}
                           </td>
 
                           {/* Novedades */}
@@ -721,16 +748,36 @@ export default function MonthlyPayrollTable({
                                 <CheckCircle2 className="h-3 w-3" />
                                 Saldado
                               </span>
-                            ) : balance > 0 ? (
-                              <span className="font-bold text-amber-700 dark:text-amber-400">
-                                {formatArs(balance)}
-                              </span>
-                            ) : balance < 0 ? (
-                              <span className="font-bold text-rose-600 dark:text-rose-400">
-                                {formatArs(balance)}
-                              </span>
                             ) : (
-                              <span className="text-slate-400">{formatArs(0)}</span>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <span
+                                  className={
+                                    balance > 0
+                                      ? 'font-bold text-amber-700 dark:text-amber-400'
+                                      : balance < 0
+                                        ? 'font-bold text-rose-600 dark:text-rose-400'
+                                        : 'text-slate-400'
+                                  }
+                                >
+                                  {formatArs(balance)}
+                                </span>
+                                {!closed && balance !== 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    title="Saldar por redondeo o trasladar saldo al mes siguiente"
+                                    onClick={() => onSettleBalance(line, balance)}
+                                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition disabled:opacity-50 ${
+                                      Math.abs(balance) <= 500000
+                                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                        : 'border-slate-200 bg-white text-slate-500 hover:border-brand-300 hover:text-brand-700 dark:border-slate-700 dark:bg-slate-800'
+                                    }`}
+                                  >
+                                    <Scale className="h-2.5 w-2.5" />
+                                    {Math.abs(balance) <= 500000 ? 'Saldar' : ''}
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </td>
 
@@ -805,6 +852,9 @@ export default function MonthlyPayrollTable({
                   </td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
                     {formatArs(totals.fixed)}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right text-amber-800 tabular-nums dark:text-amber-300">
+                    {totals.commissions > 0 ? formatArs(totals.commissions) : '—'}
                   </td>
                   <td className="px-3 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
                     Prov. SAC: {formatArs(totals.reserve)} · Costo EERR: {formatArs(totals.cost)}
@@ -967,7 +1017,7 @@ export default function MonthlyPayrollTable({
   );
 }
 
-function buildNovedadChips(line: Line, calc: ReturnType<typeof calculate>) {
+function buildNovedadChips(line: Line) {
   const chips: Array<{ label: string; className: string }> = [];
   if (line.absent > 0) {
     chips.push({
@@ -1009,12 +1059,6 @@ function buildNovedadChips(line: Line, calc: ReturnType<typeof calculate>) {
     chips.push({
       label: `Premio ${formatArs(cents(line.bonus), { compact: true })}`,
       className: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300',
-    });
-  }
-  if ((calc.parts['Comisiones'] ?? 0) > 0) {
-    chips.push({
-      label: `Com. ${formatArs(calc.parts['Comisiones'], { compact: true })}`,
-      className: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300',
     });
   }
   if (line.extra > 0) {

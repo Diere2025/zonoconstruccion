@@ -22,6 +22,7 @@ import { createAuthenticatedRequester } from '@/lib/authenticatedRequest';
 import { localToday } from '@/lib/eerrNative/model';
 import {
   accruals,
+  applyCarryoverBalance,
   buildPayrollCsv,
   calculate,
   carryForward,
@@ -32,6 +33,7 @@ import {
   isCharge,
   MONTH_NAMES,
   newLine,
+  settleLineBalance,
   validateLines,
   type Line,
   type MonthData,
@@ -40,6 +42,7 @@ import {
 import OperationEditor from '@/components/finanzas/operations/OperationEditor';
 import PeopleManager from '@/components/finanzas/operations/PeopleManager';
 import ConfirmModal from '@/components/finanzas/sueldos/ConfirmModal';
+import SettleBalanceModal from '@/components/finanzas/sueldos/SettleBalanceModal';
 import KpiStrip from '@/components/finanzas/sueldos/KpiStrip';
 import MonthlyPayrollTable from '@/components/finanzas/sueldos/MonthlyPayrollTable';
 import EmployeeDetailDrawer from '@/components/finanzas/sueldos/EmployeeDetailDrawer';
@@ -86,8 +89,10 @@ export default function PayrollPage() {
   const [showPeople, setShowPeople] = useState(false);
   const [payTarget, setPayTarget] = useState<Line | 'general' | null>(null);
   const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
+  const [settleTarget, setSettleTarget] = useState<{ line: Line; balanceCents: number } | null>(null);
 
   const previousMonth = useMemo(() => shiftMonth(month, -1), [month]);
+  const nextMonth = useMemo(() => shiftMonth(month, 1), [month]);
 
   const reload = useCallback(() => {
     setError('');
@@ -244,6 +249,93 @@ export default function PayrollPage() {
     const updatedMap = new Map(updatedMonthlyLines.map((l) => [l.key, l]));
     const next = lines.map((l) => (l.kind === 'Mensual' && updatedMap.has(l.key) ? updatedMap.get(l.key)! : l));
     return commit('save', next, undefined, 'Liquidación mensual actualizada.');
+  };
+
+  const handleRoundBalanceHere = async () => {
+    if (!settleTarget || busy || closed) return;
+    const { line, balanceCents } = settleTarget;
+    const adjusted = settleLineBalance(line, balanceCents, 'Redondeo de saldo');
+    const next = lines.map((l) => (l.key === line.key ? adjusted : l));
+    const ok = await commit(
+      'save',
+      next,
+      undefined,
+      `${line.name} saldado por redondeo (${formatArs(Math.abs(balanceCents))}).`,
+    );
+    if (ok) setSettleTarget(null);
+  };
+
+  const handleCarryBalanceToNext = async () => {
+    if (!settleTarget || !data || busy || closed) return;
+    const { line, balanceCents } = settleTarget;
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try {
+      // 1. Fetch next month state
+      const nextData: MonthData = await request(`${endpoint}?month=${nextMonth}&cash=${nextMonth}`, {
+        method: 'GET',
+      });
+      if (nextData.closed) {
+        throw new Error(
+          `El período ${formatPeriodName(nextMonth)} está confirmado. Reabrilo antes de trasladar un saldo.`,
+        );
+      }
+
+      // 2. Build updated next month lines with carryover applied
+      const existingNextLine = nextData.lines.find((l) => l.key === line.key);
+      const person = nextData.people.find((p) => p.id === line.key);
+      if (!existingNextLine && !person) {
+        throw new Error(`No se encontró a ${line.name} habilitado en el padrón para ${formatPeriodName(nextMonth)}.`);
+      }
+      const baseNextLine =
+        existingNextLine ??
+        (line.kind === 'Mensual' ? carryForward(line, person!) : newLine(person, line.kind));
+      const carriedLine = applyCarryoverBalance(baseNextLine, balanceCents, month);
+      const updatedNextLines = existingNextLine
+        ? nextData.lines.map((l) => (l.key === line.key ? carriedLine : l))
+        : [...nextData.lines, carriedLine];
+      const validatedNext = validateLines(updatedNextLines, nextData.people, nextData.lines, false);
+
+      // 3. Build settled current month lines
+      const settledCurrentLine = settleLineBalance(
+        line,
+        balanceCents,
+        `Trasladado a ${formatPeriodShort(nextMonth)}`,
+      );
+      const updatedCurrentLines = lines.map((l) => (l.key === line.key ? settledCurrentLine : l));
+      const validatedCurrent = validateLines(updatedCurrentLines, data.people, lines, false);
+
+      // 4. Save next month first, then current month
+      await request(endpoint, {
+        method: 'PUT',
+        body: JSON.stringify({
+          action: 'save',
+          version: nextData.version,
+          month: nextMonth,
+          lines: validatedNext,
+        }),
+      });
+      await request(endpoint, {
+        method: 'PUT',
+        body: JSON.stringify({
+          action: 'save',
+          version: data.version,
+          month,
+          lines: validatedCurrent,
+        }),
+      });
+
+      setSettleTarget(null);
+      setReloadTick((n) => n + 1);
+      setNotice(
+        `Saldo de ${formatArs(Math.abs(balanceCents))} de ${line.name} saldado en ${formatPeriodShort(month)} y trasladado a ${formatPeriodShort(nextMonth)}.`,
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo trasladar el saldo.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const requestRemoveLine = (targetLine: Line) => {
@@ -692,6 +784,7 @@ export default function PayrollPage() {
                 setDrawerState({ line, initialTab });
               }}
               onPayLine={(line) => setPayTarget(line)}
+              onSettleBalance={(line, balanceCents) => setSettleTarget({ line, balanceCents })}
               onCopyPrevious={requestCopyPrevious}
               onSeedAllActive={requestSeedActive}
               onOpenPeople={() => setShowPeople(true)}
@@ -854,6 +947,19 @@ export default function PayrollPage() {
             onConfirm={() => {
               if (confirmState) void confirmState.action();
             }}
+          />
+
+          {/* Balance Rounding / Carryover Modal */}
+          <SettleBalanceModal
+            open={Boolean(settleTarget)}
+            line={settleTarget?.line ?? null}
+            balanceCents={settleTarget?.balanceCents ?? 0}
+            currentMonth={month}
+            nextMonth={nextMonth}
+            busy={busy}
+            onRoundHere={() => void handleRoundBalanceHere()}
+            onCarryToNext={() => void handleCarryBalanceToNext()}
+            onClose={() => setSettleTarget(null)}
           />
         </>
       )}

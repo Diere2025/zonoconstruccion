@@ -63,6 +63,7 @@ export const fields = {
   vacation: 'Vacaciones (días)',
   productivity: 'Productividad base',
   bonus: 'Premios',
+  commission: 'Comisiones ($)',
   sales: 'Facturación personal',
   percent: 'Comisión (%)',
   extra: 'Otros extras',
@@ -133,6 +134,7 @@ export const monthly: Field[] = ['base', 'hours', 'attendance', 'travel', 'fixed
 export const events: Field[] = ['absent', 'overtime50', 'overtime100', 'holidays', 'vacation', 'productivity'];
 export const additions: Field[] = [
   'bonus',
+  'commission',
   'sales',
   'percent',
   'extra',
@@ -219,7 +221,7 @@ export function calculate(l: Line) {
           : { 'Trabajo eventual': eventualWorkCents(l) }),
         Premios: cents(l.bonus),
         Viáticos: cents(l.travel),
-        Comisiones: Math.round((cents(l.sales) * cents(l.percent)) / 10000),
+        Comisiones: cents(l.commission || 0) + Math.round((cents(l.sales) * cents(l.percent)) / 10000),
         'Otros extras': cents(l.extra),
         Descuentos: -cents(l.discount),
         Retenciones: -cents(l.withholding),
@@ -319,7 +321,7 @@ export function validateLines(input: unknown, people: Person[], existing: Line[]
       if (raw.kind === 'Eventual' && line.entries && line.entries.length > 0 && (k === 'units' || k === 'rate')) {
         continue;
       }
-      const n = raw[k],
+      const n = k === 'commission' && raw[k] === undefined ? 0 : raw[k],
         max =
           (
             {
@@ -399,6 +401,64 @@ export function formatDateDDMMYYYY(isoDate: string): string {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return isoDate;
   const [y, m, d] = isoDate.slice(0, 10).split('-');
   return `${d}/${m}/${y}`;
+}
+
+/**
+ * Adjusts a line's discount or extra so its net balance becomes exactly 0 (rounding or carry-over).
+ * balanceCents > 0 means the company still owes the employee; < 0 means overpaid.
+ */
+export function settleLineBalance(
+  line: Line,
+  balanceCents: number,
+  reason: string,
+): Line {
+  if (!balanceCents) return line;
+  const absAmount = Math.abs(balanceCents) / 100;
+  const noteTag = `${reason} (${balanceCents > 0 ? '-' : '+'}${formatArs(Math.abs(balanceCents))})`;
+  const notes = line.notes.trim() ? `${line.notes.trim()} · ${noteTag}` : noteTag;
+  if (balanceCents > 0) {
+    return {
+      ...line,
+      discount: Number((line.discount + absAmount).toFixed(2)),
+      status: 'ok',
+      notes,
+    };
+  }
+  return {
+    ...line,
+    extra: Number((line.extra + absAmount).toFixed(2)),
+    status: 'ok',
+    notes,
+  };
+}
+
+/**
+ * Applies a carried-over balance from the previous period into a line in the next period.
+ * balanceCents > 0 means the company owed the employee -> adds to `extra` in next period.
+ * balanceCents < 0 means the employee was overpaid -> adds to `discount` in next period.
+ */
+export function applyCarryoverBalance(
+  targetLine: Line,
+  balanceCents: number,
+  fromMonth: string,
+): Line {
+  if (!balanceCents) return targetLine;
+  const absAmount = Math.abs(balanceCents) / 100;
+  const fromLabel = formatPeriodShort(fromMonth);
+  const noteTag = `Arrastre saldo ${fromLabel} (${balanceCents > 0 ? '+' : '-'}${formatArs(Math.abs(balanceCents))})`;
+  const notes = targetLine.notes.trim() ? `${targetLine.notes.trim()} · ${noteTag}` : noteTag;
+  if (balanceCents > 0) {
+    return {
+      ...targetLine,
+      extra: Number((targetLine.extra + absAmount).toFixed(2)),
+      notes,
+    };
+  }
+  return {
+    ...targetLine,
+    discount: Number((targetLine.discount + absAmount).toFixed(2)),
+    notes,
+  };
 }
 
 export function buildLiquidationMessage(

@@ -618,11 +618,18 @@ export default function EmployeeDetailDrawer({
                       disabled={closed || busy}
                     />
                     <MoneyInput
+                      label="Comisión directa ($)"
+                      value={line.commission || 0}
+                      onChange={(n) => update({ commission: n })}
+                      disabled={closed || busy}
+                      hint="Importe ya calculado (ej. vendedoras). Suma a la columna Comisiones."
+                    />
+                    <MoneyInput
                       label="Otros extras"
                       value={line.extra}
                       onChange={(n) => update({ extra: n })}
                       disabled={closed || busy}
-                      hint="Adicionales puntuales o comisiones fijas."
+                      hint="Adicionales puntuales o arrastres de saldo."
                     />
                     <MoneyInput
                       label="Facturación personal"

@@ -237,3 +237,15 @@ test('Liquidation message and CSV export format DD/MM/YYYY and itemized concepts
   assert.ok(csv.startsWith('\uFEFF'));
   assert.match(csv, /11\/2026;Mensual;Persona de prueba/);
 });
+test('Direct commission field and balance rounding/carryover helpers work accurately', () => {
+  const { calculate: calc, settleLineBalance, applyCarryoverBalance } = model;
+  const seller = salary({ commission: 219214 });
+  assert.equal(calc(seller).parts.Comisiones, 21921400);
+  const rounded = settleLineBalance(seller, 4100, 'Redondeo de saldo');
+  assert.equal(rounded.discount, 41);
+  assert.equal(rounded.status, 'ok');
+  assert.match(rounded.notes, /Redondeo de saldo/);
+  const nextRow = applyCarryoverBalance(salary(), 4100, '2026-11');
+  assert.equal(nextRow.extra, 41);
+  assert.match(nextRow.notes, /Arrastre saldo 11\/2026/);
+});
