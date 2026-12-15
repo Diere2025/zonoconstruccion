@@ -1,4 +1,4 @@
-import { calculateRechargePlan, formatExactPesos, formatPesos, readRechargeDemand } from './metaRecharge.mjs';
+import { calculateRechargePlan, formatExactPesos, formatPesos, readRechargeDemand, splitRecharge } from './metaRecharge.mjs';
 export { calculateRechargePlan, rechargeNotice } from './metaRecharge.mjs';
 
 export const zonoAccounts = [
@@ -63,9 +63,9 @@ function creditedPayments(activities) {
 
 /**
  * @param {{id: string, name: string}} accountConfig
- * @param {{token: string, showHistory?: boolean, fetcher?: typeof fetch, now?: Date, onActivities?: (activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
+ * @param {{token: string, showHistory?: boolean, dailyOnly?: boolean, fetcher?: typeof fetch, now?: Date, onActivities?: (activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
  */
-export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistory = false, fetcher = fetch, now = new Date(), onActivities }) {
+export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistory = false, dailyOnly = false, fetcher = fetch, now = new Date(), onActivities }) {
   const url = new URL(`https://graph.facebook.com/v24.0/${id}`);
   url.searchParams.set('fields', `id,currency,balance,amount_spent,spend_cap,is_prepay_account,${activityFields}`);
   const response = await fetcher(url, {
@@ -92,13 +92,32 @@ export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistor
   let demand = null;
   if (!showHistory && available !== null) {
     try {
-      demand = await readRechargeDemand(id, token, fetcher, now);
+      demand = await readRechargeDemand(id, token, fetcher, now, dailyOnly);
     } catch {
       demand = null;
     }
   }
 
   return { id, name, available, pendingBalance, demand, payments };
+}
+
+export async function buildRechargeReply(text, token, fetcher = fetch, now = new Date()) {
+  const match = text.trim().match(/^\/cargar(?:@ModificacionesZono_Bot)?\s+\$?\s*(\d+|\d{1,3}(?:\.\d{3})+)(?:,00)?(?:\s+\(fee inclu[ií]do\))?$/i);
+  const gross = Number(match?.[1].replaceAll('.', ''));
+  if (!Number.isSafeInteger(gross * 10000) || gross <= 0) {
+    return 'Usá /cargar $1050000 con el total en pesos, incluido el fee del 5%.';
+  }
+  try {
+    const accounts = await Promise.all(zonoAccounts.map(account =>
+      fetchZonoAccountSnapshot(account, { token, fetcher, now, dailyOnly: true })
+    ));
+    const items = splitRecharge(accounts, gross);
+    if (items) return items.map(item => '<b>' + item.name + ':</b> ' + formatExactPesos(item.load)).join('\n');
+    if (accounts.every(account => account.demand === 0)) return 'No hay presupuestos activos para repartir la carga.';
+  } catch {
+    // A partial result could allocate the whole transfer to the wrong accounts.
+  }
+  return 'No pude confirmar todos los saldos y presupuestos en Meta. Volvé a intentar /cargar en unos minutos.';
 }
 
 /**

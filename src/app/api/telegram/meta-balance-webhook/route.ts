@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { captureSupportTelegramGroup, handleSupportTelegramCommand } from '@/lib/support/telegram';
-import { buildZonoTelegramReport } from '@/lib/metaZonoBalance.mjs';
+import { buildRechargeReply, buildZonoTelegramReport } from '@/lib/metaZonoBalance.mjs';
 import { extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
 
 export const runtime = 'edge';
@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 type TelegramUpdate = {
   message?: { text?: string; chat?: { id?: number | string; title?: string; type?: string }; message_id?: number };
-  edited_message?: { text?: string; chat?: { id?: number | string }; message_id?: number };
+  edited_message?: { text?: string; chat?: { id?: number | string; title?: string; type?: string }; message_id?: number };
 };
 
 type MetaActivity = { event_time?: string; event_type?: string; extra_data?: string | Record<string, unknown> };
@@ -36,12 +36,28 @@ async function persistWebhookActivities(
   }
 }
 
-async function sendAccountReply(chatId: string, showHistory: boolean, replyToMessageId?: number) {
+async function verifyRechargeGroup(chatId: string) {
+  const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
+  if (!botToken) throw new Error('Falta la credencial de Telegram.');
+  const response = await fetch(`https://api.telegram.org/bot${botToken}/getChatAdministrators?chat_id=${chatId}`, {
+    cache: 'no-store', signal: AbortSignal.timeout(8000),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok) throw new Error('No se pudo verificar el grupo.');
+  // Diego Zono owns both Gerencia and Cargas Publi. A matching title alone is insufficient.
+  return data.result.some((admin: {status: string; user: {id: number}}) =>
+    admin.status === 'creator' && admin.user.id === 1596599692
+  );
+}
+
+async function sendAccountReply(chatId: string, showHistory: boolean, replyToMessageId?: number, rechargeText?: string) {
   const zonoToken = process.env.META_ZONO_ACCESS_TOKEN;
   const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
   if (!zonoToken || !botToken) throw new Error('Faltan credenciales de Meta o Telegram.');
 
-  const report = await buildZonoTelegramReport({
+  const report = rechargeText
+    ? { text: await buildRechargeReply(rechargeText, zonoToken, fetch), parseMode: 'HTML' }
+    : await buildZonoTelegramReport({
     token: zonoToken,
     showHistory,
     fetcher: fetch,
@@ -89,8 +105,12 @@ export async function POST(request: Request) {
   const chatId = String(message?.chat?.id || '');
   const targetChatId = process.env.META_BALANCE_TELEGRAM_CHAT_ID;
   const targetChat = Boolean(targetChatId && chatId === targetChatId);
+  const text = message?.text?.trim() || '';
+  const rechargeGroup = message?.chat?.title?.trim() === 'Cargas Publi'
+    && ['group', 'supergroup'].includes(message.chat.type || '') && /^-\d+$/.test(chatId);
+  const rechargeRequest = rechargeGroup && /^\/cargar(?:@ModificacionesZono_Bot)?(?:\s|$)/i.test(text);
   const balanceRequest = targetChat && isBalanceRequest(message?.text || '');
-  const historyRequest = targetChat && isHistoryRequest(message?.text || '');
+  const historyRequest = (targetChat || rechargeGroup) && isHistoryRequest(text);
   console.log('[Telegram webhook update]', {
     kind: update.message ? 'message' : update.edited_message ? 'edited_message' : 'other',
     targetChat,
@@ -98,9 +118,12 @@ export async function POST(request: Request) {
     historyRequest,
     configured: Boolean(targetChatId),
   });
-  if (balanceRequest || historyRequest) {
+  if (balanceRequest || historyRequest || rechargeRequest) {
     try {
-      await sendAccountReply(chatId, historyRequest, message?.message_id);
+      if (rechargeGroup && !await verifyRechargeGroup(chatId)) {
+        return NextResponse.json({ ok: true, ignored: true });
+      }
+      await sendAccountReply(chatId, historyRequest, message?.message_id, rechargeRequest ? text : undefined);
       return NextResponse.json({ ok: true });
     } catch (error) {
       console.error('[Meta balance webhook]', error);

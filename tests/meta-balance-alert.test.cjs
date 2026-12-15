@@ -5,7 +5,22 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 const zonoBalance = require('../src/lib/metaZonoBalance.mjs');
-const { calculateRechargePlan, rechargeNotice, readRechargeDemand } = require('../src/lib/metaRecharge.mjs');
+const { calculateRechargePlan, rechargeNotice, readRechargeDemand, splitRecharge } = require('../src/lib/metaRecharge.mjs');
+
+test('fixed transfers distribute the full net by days of coverage, including a fractional remainder', () => {
+  const accounts = [
+    { name: '1-ZONO', available: 438420.54, demand: 419240 },
+    { name: '2-ZONO', available: 639773.30, demand: 481000 },
+    { name: '3-ZONO', available: 80069.06, demand: 90000 },
+  ];
+  const loads = gross => splitRecharge(accounts, gross).map(item => item.load);
+  assert.deepEqual(loads(1050000), [470000, 410000, 120000]);
+  assert.equal(loads(1000000).reduce((sum, load) => sum + Math.round(load * 100), 0), 95238095);
+  accounts[0].demand = 0;
+  assert.equal(loads(1050000)[0], 0);
+  accounts[1].available = null;
+  assert.equal(splitRecharge(accounts, 1050000), null);
+});
 
 test('fee is paid on top and net loads respect each local day limit', () => {
   const plans = [{ name: '1-ZONO', available: 0, demand: 620000 }, { name: '2-ZONO', available: 2000, demand: 632000 }];
@@ -64,6 +79,7 @@ function loadWebhook(context = {}) {
 test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean HTML', async () => {
   const chatId = '-123';
   const messages = [];
+  let owner = 1596599692;
   let metaQueries = 0;
   let zonoAccount = {
     id: 'act_2361501517627802', currency: 'ARS', is_prepay_account: true,
@@ -133,6 +149,9 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
         }
         throw new Error(`Unexpected Meta URL: ${url}`);
       }
+      if (parsed.pathname.endsWith('/getChatAdministrators')) {
+        return Response.json({ ok: true, result: [{ status: 'creator', user: { id: owner } }] });
+      }
       if (parsed.hostname === 'api.telegram.org') messages.push(JSON.parse(options.body));
       return Response.json({ ok: true });
     },
@@ -140,7 +159,7 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
 
   const send = (text, id = chatId, secret = 'secret') => POST(new Request('https://example.invalid/webhook', {
     method: 'POST', headers: { 'x-telegram-bot-api-secret-token': secret },
-    body: JSON.stringify({ message: { text, chat: { id }, message_id: 45 } }),
+    body: JSON.stringify({ message: { text, chat: { id, type: 'group', title: id === '-789' ? 'Cargas Publi' : 'Otro' }, message_id: 45 } }),
   }));
 
   assert.equal((await send('/cargas', chatId, 'invalid')).status, 401);
@@ -159,6 +178,20 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   assert.match(messages[0].text, /<b>2-ZONO<\/b>\n• 24\/11\/2026 23:00 — <b>\+\$549\.494<\/b>/);
   assert.match(messages[0].text, /<b>3-ZONO<\/b>\n• 25\/11\/2026 00:00 — <b>\+\$300\.000<\/b>/);
   assert.doesNotMatch(messages[0].text, /50\.000/);
+
+  await send('/cargas', '-789');
+  assert.equal(messages.pop().text, messages[0].text);
+  await send('/cargar@ModificacionesZono_Bot $1.050.000 (fee incluido)', '-789');
+  const distribution = messages.pop();
+  assert.equal(distribution.chat_id, '-789');
+  assert.equal(distribution.reply_to_message_id, 45);
+  assert.equal(distribution.text, '<b>1-ZONO:</b> $90.000\n<b>2-ZONO:</b> $620.000\n<b>3-ZONO:</b> $290.000');
+  await send('/cargar -200', '-789');
+  assert.match(messages.pop().text, /Usá \/cargar/);
+  owner = 42;
+  await send('/cargas', '-789');
+  await send('/cargar $1050000', '-789');
+  assert.equal(messages.length, 1);
 
   // /saldo covered (no recharge needed)
   assert.equal((await send('/saldo')).status, 200);

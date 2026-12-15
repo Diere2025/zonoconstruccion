@@ -23,25 +23,28 @@ async function readPages(account, edge, params, token, fetcher) {
   return rows;
 }
 
-export async function readRechargeDemand(id, token, fetcher, now) {
+export async function readRechargeDemand(id, token, fetcher, now, dailyOnly = false) {
   const day = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   const midnight = Date.parse(day + 'T00:00:00-03:00');
   const dayMs = 86400000;
   const [sets, spend] = await Promise.all([
     readPages(id, 'adsets', { fields: 'id,status,start_time,end_time,daily_budget,campaign{id,effective_status,daily_budget}' }, token, fetcher),
-    readPages(id, 'insights', { fields: 'campaign_id,adset_id,spend', level: 'adset', time_range: JSON.stringify({ since: day, until: day }) }, token, fetcher),
+    dailyOnly ? [] : readPages(id, 'insights', { fields: 'campaign_id,adset_id,spend', level: 'adset', time_range: JSON.stringify({ since: day, until: day }) }, token, fetcher),
   ]);
   const weekday = new Date(midnight).getUTCDay();
   // On Sunday the next transfer is Monday. Otherwise reserve today's remainder and tomorrow.
   const budgets = [];
-  for (const offset of (weekday === 0 ? [1] : [0, 1])) {
+  const offsets = dailyOnly ? [0] : (weekday === 0 ? [1] : [0, 1]);
+  for (const offset of offsets) {
     const from = offset ? midnight + dayMs : now.getTime();
     const until = midnight + (offset + 1) * dayMs;
     const pools = new Map();
     for (const set of sets) {
       if (!set.campaign || !set.id) throw Error('Campaña sin confirmar');
       if (set.status !== 'ACTIVE' || set.campaign.effective_status !== 'ACTIVE') continue;
-      if (Date.parse(set.start_time) >= until || Date.parse(set.end_time) <= from) continue;
+      const start = Date.parse(set.start_time);
+      if (dailyOnly ? start > from : start >= until) continue;
+      if (Date.parse(set.end_time) <= from) continue;
       const shared = Number(set.campaign.daily_budget) > 0;
       const daily = Number(shared ? set.campaign.daily_budget : set.daily_budget) / 100;
       if (!(daily > 0) || !Number.isFinite(daily)) throw Error('Presupuesto diario sin confirmar');
@@ -58,6 +61,35 @@ export async function readRechargeDemand(id, token, fetcher, now) {
     budgets.push(demand);
   }
   return budgets.reduce((a, b) => a + b, 0);
+}
+
+// Equalize days of coverage, excluding accounts already above the target.
+export function splitRecharge(accounts, gross) {
+  if (!Number.isSafeInteger(gross) || gross <= 0 || !Number.isSafeInteger(gross * 10000)) return null;
+  const cents = Math.round(gross * 10000 / 105);
+  if (accounts.some(a => !Number.isFinite(a.available) || !Number.isFinite(a.demand))) return null;
+  const active = accounts.filter(a => a.demand > 0)
+    .sort((a, b) => a.available / a.demand - b.available / b.demand);
+  if (!active.length) return null;
+  let funds = cents / 100;
+  let budget = 0;
+  for (const account of active) {
+    if (budget && account.available / account.demand >= funds / budget) break;
+    funds += account.available;
+    budget += account.demand;
+  }
+  const items = accounts.map(({ name, available, demand }) => {
+    const ideal = Math.max(0, demand * funds / budget - available);
+    const load = Math.floor(ideal / step) * step;
+    return { name, load, remainder: ideal - load };
+  });
+  let remaining = cents - items.reduce((sum, item) => sum + item.load * 100, 0);
+  for (const item of [...items].sort((a, b) => b.remainder - a.remainder)) {
+    const extra = Math.min(remaining, step * 100);
+    item.load += extra / 100;
+    remaining -= extra;
+  }
+  return items;
 }
 
 export function calculateRechargePlan(accounts, now = new Date()) {
