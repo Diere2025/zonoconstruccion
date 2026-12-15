@@ -43,18 +43,27 @@ async function roster(db: Db): Promise<Person[]> {
   return (employees.data ?? []).map((p) => ({ ...p, temporary: ids.has(p.id) }));
 }
 
+function shiftMonth(month: string, delta: number): string {
+  const date = new Date(month + '-01T00:00:00Z');
+  date.setUTCMonth(date.getUTCMonth() + delta);
+  return date.toISOString().slice(0, 7);
+}
+
 async function payments(db: Db, month: string, other: string): Promise<Payment[]> {
+  const nextMonth = shiftMonth(month, 1);
+  const extraCashMonths = [...new Set([nextMonth, other].filter((m) => m !== month))];
   const rows: Payment[] = [];
   for (let offset = 0; ; offset += 500) {
     let query = db
       .from('payroll_payments')
       .select('id,code,day,concept,amount,employee_id,payroll,kind,period,target,manual,category');
-    query =
-      other === month
-        ? query.eq('month', month)
-        : query.or(
-            'month.eq.' + month + ',and(month.eq.' + other + ',period.is.null,target.is.null,manual.eq.false)',
-          );
+    const orParts = [
+      'month.eq.' + month,
+      ...extraCashMonths.map(
+        (m) => 'and(month.eq.' + m + ',period.is.null,target.is.null,manual.eq.false)',
+      ),
+    ];
+    query = query.or(orParts.join(','));
     const result = await query
       .order('day', { ascending: false })
       .order('id')

@@ -154,7 +154,10 @@ export default function PayrollPage() {
 
     const eerr = accruals(lines);
     const unlinkedPayroll = payments.filter(
-      (p) => p.payroll && !p.target && (p.period || p.day.slice(0, 7)) === month,
+      (p) =>
+        p.payroll &&
+        !p.target &&
+        [month, nextMonth].includes(p.period || p.day.slice(0, 7)),
     );
 
     return {
@@ -170,7 +173,7 @@ export default function PayrollPage() {
       eerrEventuales: eerr.Eventuales ?? 0,
       unlinkedCount: unlinkedPayroll.length,
     };
-  }, [lines, payments, month]);
+  }, [lines, payments, month, nextMonth]);
 
   const priorMissing = useMemo(
     () =>
