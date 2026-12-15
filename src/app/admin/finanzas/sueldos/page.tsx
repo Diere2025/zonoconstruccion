@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Building2,
   Calculator,
+  CalendarClock,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -27,6 +28,7 @@ import {
   calculate,
   carryForward,
   cents,
+  charges,
   formatArs,
   formatPeriodName,
   formatPeriodShort,
@@ -49,13 +51,14 @@ import EmployeeDetailDrawer from '@/components/finanzas/sueldos/EmployeeDetailDr
 import EventualPayrollTab from '@/components/finanzas/sueldos/EventualPayrollTab';
 import ChargesAndEerrTab from '@/components/finanzas/sueldos/ChargesAndEerrTab';
 import PaymentsReconciliationTab from '@/components/finanzas/sueldos/PaymentsReconciliationTab';
+import PaymentPlanTab, { type PlannedOrder } from '@/components/finanzas/sueldos/PaymentPlanTab';
 import EmployeesMasterTab from '@/components/finanzas/sueldos/EmployeesMasterTab';
 
 const request = createAuthenticatedRequester(supabase);
 const endpoint = '/api/admin/finanzas/sueldos';
 
 type Action = 'save' | 'close' | 'reopen' | 'link' | 'unlink';
-type TabId = 'monthly' | 'eventual' | 'charges' | 'payments' | 'master';
+type TabId = 'monthly' | 'eventual' | 'charges' | 'payments' | 'plan' | 'master';
 
 type PendingConfirm = {
   title: string;
@@ -88,6 +91,8 @@ export default function PayrollPage() {
   } | null>(null);
   const [showPeople, setShowPeople] = useState(false);
   const [payTarget, setPayTarget] = useState<Line | 'general' | null>(null);
+  const [executingOrder, setExecutingOrder] = useState<PlannedOrder | null>(null);
+  const [planRefreshTick, setPlanRefreshTick] = useState(0);
   const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
   const [settleTarget, setSettleTarget] = useState<{ line: Line; balanceCents: number } | null>(null);
 
@@ -447,6 +452,57 @@ export default function PayrollPage() {
   };
 
   const handleLinkPayment = async (payment: Payment, target: string) => {
+    if (!data || busy) return;
+    const isStandardCharge = (charges as readonly string[]).includes(target);
+    const existsInLines = lines.some((l) => l.key === target);
+
+    // If user chose a standard charge (Autónomos, Prepaga, Otras cargas, SUSS) not yet in the month, create it first!
+    if (isStandardCharge && !existsInLines) {
+      if (closed) {
+        setError(`Reabrí el período antes de crear y vincular la carga "${target}".`);
+        return;
+      }
+      setError('');
+      setNotice('');
+      setBusy(true);
+      try {
+        const chargeKind = target as (typeof charges)[number];
+        const newChargeLine: Line = {
+          ...newLine(undefined, chargeKind),
+          charge: Number(payment.amount),
+          notes: payment.concept ? `${payment.concept} (${payment.code})` : payment.code,
+        };
+        const validated = validateLines([...lines, newChargeLine], data.people, lines, false);
+        const saveRes: { version: number } = await request(endpoint, {
+          method: 'PUT',
+          body: JSON.stringify({
+            action: 'save',
+            version: data.version,
+            month,
+            lines: validated,
+          }),
+        });
+        await request(endpoint, {
+          method: 'PUT',
+          body: JSON.stringify({
+            action: 'link',
+            version: saveRes.version,
+            month,
+            id: payment.id,
+            target,
+            amount: Number(payment.amount),
+          }),
+        });
+        setReloadTick((n) => n + 1);
+        setNotice(`Carga "${target}" creada y movimiento ${payment.code} vinculado.`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'No se pudo crear y vincular la carga.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     await commit('link', lines, {
       id: payment.id,
       target,
@@ -489,13 +545,14 @@ export default function PayrollPage() {
   const currentYear = Number(localToday().slice(0, 4));
 
   const payTargetBalance = useMemo(() => {
+    if (executingOrder) return executingOrder.remaining_amount.toFixed(2);
     if (!payTarget || payTarget === 'general') return '';
     const c = calculate(payTarget);
     const paid = payments
       .filter((p) => p.target === payTarget.key)
       .reduce((s, p) => s + cents(p.amount), 0);
     return (Math.max(0, c.due - paid) / 100).toFixed(2);
-  }, [payTarget, payments]);
+  }, [executingOrder, payTarget, payments]);
 
   return (
     <main className="mx-auto max-w-[1440px] space-y-5 pb-12 text-slate-900 dark:text-slate-100">
@@ -730,6 +787,7 @@ export default function PayrollPage() {
                   metrics.unlinkedCount > 0 ? metrics.unlinkedCount : payments.filter((p) => p.target).length,
                   metrics.unlinkedCount > 0,
                 ],
+                ['plan', 'Plan de pagos', CalendarClock, null, false],
                 ['master', 'Empleados base', Users, people.length, false],
               ] as const
             ).map(([id, label, Icon, count, alertBadge]) => {
@@ -748,17 +806,19 @@ export default function PayrollPage() {
                 >
                   <Icon className="h-4 w-4" />
                   <span>{label}</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                      active
-                        ? 'bg-white/20 text-white'
-                        : alertBadge
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    {count}
-                  </span>
+                  {count !== null && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : alertBadge
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -845,6 +905,19 @@ export default function PayrollPage() {
             />
           )}
 
+          {tab === 'plan' && (
+            <PaymentPlanTab
+              month={month}
+              lines={lines}
+              payments={payments}
+              refreshSignal={planRefreshTick}
+              onExecuteOrder={(order, targetLine) => {
+                setExecutingOrder(order);
+                setPayTarget(targetLine ?? 'general');
+              }}
+            />
+          )}
+
           {tab === 'master' && (
             <EmployeesMasterTab
               month={month}
@@ -926,13 +999,39 @@ export default function PayrollPage() {
               initialPayroll={
                 payTarget === 'general' ? undefined : { employeeId: payTarget.key, period: month }
               }
-              initialAmount={payTarget === 'general' ? undefined : payTargetBalance}
+              initialAmount={payTarget === 'general' && !executingOrder ? undefined : payTargetBalance}
               initialCurrency="ARS"
-              onClose={() => setPayTarget(null)}
-              onSaved={() => {
+              onClose={() => {
                 setPayTarget(null);
+                setExecutingOrder(null);
+              }}
+              onSaved={() => {
+                const doneOrder = executingOrder;
+                setPayTarget(null);
+                setExecutingOrder(null);
+                if (doneOrder) {
+                  void request('/api/admin/finanzas/sueldos/plan', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      action: 'mark_paid',
+                      month,
+                      id: doneOrder.id,
+                      effective_date: localToday(),
+                      amount: doneOrder.remaining_amount,
+                      notes: 'Ejecutado desde Plan de pagos (Sueldos)',
+                    }),
+                  })
+                    .catch(() => {})
+                    .finally(() => {
+                      setPlanRefreshTick((n) => n + 1);
+                    });
+                }
                 reload();
-                setNotice('Pago registrado en Tesorería y aplicado al período.');
+                setNotice(
+                  doneOrder
+                    ? 'Orden ejecutada en Tesorería, vinculada al período y marcada como pagada.'
+                    : 'Pago registrado en Tesorería y aplicado al período.',
+                );
               }}
             />
           )}

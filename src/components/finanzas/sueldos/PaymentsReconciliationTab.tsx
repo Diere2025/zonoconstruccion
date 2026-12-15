@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   cents,
+  charges,
   formatArs,
   formatDateDDMMYYYY,
   formatPeriodName,
@@ -83,18 +84,38 @@ export default function PaymentsReconciliationTab({
   const lineByKey = useMemo(() => new Map(lines.map((l) => [l.key, l])), [lines]);
   const personById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
 
-  const compatibleTargetsFor = (p: Payment) =>
-    lines.filter((l) => (!p.employee_id || l.key === p.employee_id) && (p.payroll || isCharge(l)));
+  const compatibleTargetsFor = (p: Payment) => {
+    const existingPeople = lines
+      .filter((l) => !isCharge(l) && (!p.employee_id || l.key === p.employee_id) && p.payroll)
+      .map((l) => ({ key: l.key, label: `${l.name} (${l.kind})`, group: 'people' as const }));
 
-  // Suggest automatic target based on employee_id or name match in concept!
+    const chargeOptions = p.employee_id
+      ? []
+      : charges.map((c) => {
+          const exists = lineByKey.has(c);
+          return {
+            key: c,
+            label: exists ? `${c} (Carga)` : `${c} (Carga · se creará)`,
+            group: 'charges' as const,
+          };
+        });
+
+    return { people: existingPeople, charges: chargeOptions, total: existingPeople.length + chargeOptions.length };
+  };
+
+  // Suggest automatic target based on employee_id or name/charge match in concept!
   const suggestedTargetFor = (p: Payment): string => {
     if (targets[p.id]) return targets[p.id];
     const compatible = compatibleTargetsFor(p);
-    if (compatible.length === 1) return compatible[0].key;
-    if (p.employee_id && compatible.some((l) => l.key === p.employee_id)) return p.employee_id;
+    if (p.employee_id && compatible.people.some((o) => o.key === p.employee_id)) return p.employee_id;
     const conceptNorm = normalize(p.concept || '');
     if (conceptNorm) {
-      const matched = compatible.find((l) => {
+      if (/\b(f931|f\.?931|suss|afip)\b/.test(conceptNorm)) return 'SUSS';
+      if (/\bautonom/.test(conceptNorm)) return 'Autónomos';
+      if (/\b(prepaga|medicus|osde|swiss|galeno|obra social)\b/.test(conceptNorm)) return 'Prepaga';
+      if (/\b(sindicato|faecys|osecac|art)\b/.test(conceptNorm)) return 'Otras cargas';
+      const matched = lines.find((l) => {
+        if (isCharge(l) || !p.payroll) return false;
         const tokens = normalize(l.name)
           .split(/[\s,]+/)
           .filter((t) => t.length >= 4);
@@ -341,20 +362,33 @@ export default function PaymentsReconciliationTab({
                         {formatArs(cents(p.amount))}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
-                        {options.length > 0 ? (
+                        {options.total > 0 ? (
                           <div className="inline-flex items-center gap-2">
                             <select
                               aria-label={`Destino para ${p.code}`}
                               value={chosen}
                               onChange={(e) => setTargets((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                              className="h-8 w-52 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                              className="h-8 w-56 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800 focus:border-brand-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                             >
                               <option value="">Elegir persona o carga…</option>
-                              {options.map((l) => (
-                                <option key={l.key} value={l.key}>
-                                  {l.name} ({l.kind})
-                                </option>
-                              ))}
+                              {options.people.length > 0 && (
+                                <optgroup label="Personal">
+                                  {options.people.map((o) => (
+                                    <option key={o.key} value={o.key}>
+                                      {o.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {options.charges.length > 0 && (
+                                <optgroup label="Cargas sociales">
+                                  {options.charges.map((o) => (
+                                    <option key={o.key} value={o.key}>
+                                      {o.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
                             </select>
                             <button
                               type="button"
