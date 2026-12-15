@@ -8,7 +8,7 @@ export const zonoAccounts = [
 ];
 
 export const activityFields = 'activities.limit(100){event_time,event_type,extra_data}';
-export const metaHistoryLimit = 10;
+export const metaHistoryLimit = 3;
 const timeZone = 'America/Argentina/Buenos_Aires';
 
 export const metaActivityDateFormat = new Intl.DateTimeFormat('es-AR', {
@@ -120,10 +120,30 @@ export async function buildRechargeReply(text, token, fetcher = fetch, now = new
   return 'No pude confirmar todos los saldos y presupuestos en Meta. Volvé a intentar /cargar en unos minutos.';
 }
 
+function groupedHistory(snapshots) {
+  const dates = new Map();
+  let total = 0;
+  for (const { data } of snapshots) {
+    for (const { timestamp, amount } of data.payments) {
+      const { day, month, year } = dateParts(new Date(timestamp));
+      const key = year + '-' + month + '-' + day;
+      const cents = Math.round(amount * 100);
+      dates.set(key, (dates.get(key) || 0) + cents);
+      total += cents;
+    }
+  }
+  const lines = ['📋 <b>Historial de cargas Meta (ARS)</b>', 'Saldo puro por día · Sin fee', ''];
+  for (const key of [...dates.keys()].sort().reverse()) {
+    lines.push(key.split('-').reverse().join('/') + ' — ' + formatExactPesos(dates.get(key) / 100));
+  }
+  lines.push(dates.size ? '\n<b>Total acreditado: ' + formatExactPesos(total / 100) + '</b>' : 'Sin acreditaciones registradas.');
+  return lines.join('\n');
+}
+
 /**
- * @param {{token: string, showHistory?: boolean, fetcher?: typeof fetch, now?: Date, includeTimestamp?: boolean, onActivities?: (account: {id: string, name: string}, activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
+ * @param {{token: string, showHistory?: boolean, grouped?: boolean, readHistory?: () => Promise<Array<{account_id: string, event_time: string, amount_cents: number}>>, fetcher?: typeof fetch, now?: Date, includeTimestamp?: boolean, onActivities?: (account: {id: string, name: string}, activities: Array<{event_time?: string, event_type?: string, extra_data?: string | Record<string, unknown>}>) => Promise<void> | void}} options
  */
-export async function buildZonoTelegramReport({ token, showHistory = false, fetcher = fetch, now = new Date(), includeTimestamp = false, onActivities }) {
+export async function buildZonoTelegramReport({ token, showHistory = false, grouped = false, readHistory, fetcher = fetch, now = new Date(), includeTimestamp = false, onActivities }) {
   const settled = await Promise.allSettled(
     zonoAccounts.map(account => fetchZonoAccountSnapshot(account, {
       token,
@@ -134,7 +154,7 @@ export async function buildZonoTelegramReport({ token, showHistory = false, fetc
     }))
   );
 
-  if (settled.every(result => result.status === 'rejected')) {
+  if (!showHistory && settled.every(result => result.status === 'rejected')) {
     throw settled[0].reason;
   }
 
@@ -145,6 +165,27 @@ export async function buildZonoTelegramReport({ token, showHistory = false, fetc
   ));
 
   if (showHistory) {
+    const unavailable = { text: 'No pude confirmar el historial completo. Volvé a intentar /historial en unos minutos.', urgent: false, parseMode: 'HTML' };
+    if (grouped && snapshots.some(item => !item.ok)) return unavailable;
+    if (readHistory) {
+      try {
+        const stored = await readHistory();
+        for (const item of snapshots) {
+          if (!item.ok) continue;
+          const unique = new Map();
+          for (const row of stored) {
+            if (row.account_id !== item.data.id) continue;
+            const timestamp = Date.parse(row.event_time);
+            unique.set(timestamp + ':' + row.amount_cents, { timestamp, amount: row.amount_cents / 100 });
+          }
+          for (const p of item.data.payments) unique.set(p.timestamp + ':' + Math.round(p.amount * 100), p);
+          item.data.payments = [...unique.values()].sort((a, b) => b.timestamp - a.timestamp);
+        }
+      } catch {
+        if (grouped) return unavailable;
+      }
+    }
+    if (grouped) return { text: groupedHistory(snapshots), urgent: false, parseMode: 'HTML' };
     const sections = ['📋 <b>Últimas cargas Meta (ARS)</b>'];
     for (const item of snapshots) {
       if (!item.ok) {
@@ -156,6 +197,7 @@ export async function buildZonoTelegramReport({ token, showHistory = false, fetc
         .map(p => `• ${formatFullDateTime(new Date(p.timestamp))} — <b>+${formatExactPesos(p.amount)}</b>`);
       sections.push(`<b>${escapeHtml(item.data.name)}</b>\n${rows.length ? rows.join('\n') : '• Sin acreditaciones recientes.'}`);
     }
+    sections.push('Total por día: /historial');
     return { text: sections.join('\n\n'), urgent: false, parseMode: 'HTML' };
   }
 
@@ -228,7 +270,7 @@ export async function buildZonoTelegramReport({ token, showHistory = false, fetc
 
   const footer = includeTimestamp
     ? `Actualizado: ${formatFullDateTime(now)} · /cargas`
-    : 'Historial: /cargas';
+    : 'Últimas cargas: /cargas · Total por día: /historial';
   blocks.push(footer);
 
   return { text: blocks.join('\n\n'), urgent: Boolean(plan.urgent), parseMode: 'HTML' };

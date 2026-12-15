@@ -70,6 +70,17 @@ function loadWebhook(context = {}) {
       NextResponse: { json: (body, options) => Response.json(body, options) },
       captureSupportTelegramGroup: async () => false,
       handleSupportTelegramCommand: async () => false,
+      createMetaServiceClient: () => ({
+        from() { return this; }, eq() { return this; }, select() { return this; },
+        in() { return this; }, order() { return this; },
+        limit: () => ({ data: [
+          ...[24, 23, 22, 21].map(day => ({
+            account_id: zonoBalance.zonoAccounts[0].id,
+            event_time: '2026-11-' + day + 'T12:00:00Z', amount_cents: 10001,
+          })),
+          { account_id: zonoBalance.zonoAccounts[0].id, event_time: '2026-11-25T00:08:45Z', amount_cents: 20000000 },
+        ] }),
+      }),
     }),
     ...context,
   });
@@ -181,6 +192,16 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
 
   await send('/cargas', '-789');
   assert.equal(messages.pop().text, messages[0].text);
+  assert.equal(messages[0].text.match(/• /g).length, 5);
+  assert.doesNotMatch(messages[0].text, /22\/11\/2026/);
+  await send('/historial@ModificacionesZono_Bot', '-789');
+  const history = messages.pop().text;
+  assert.doesNotMatch(history, /ZONO/);
+  assert.match(history, /24\/11\/2026 — \$749\.594,01/);
+  assert.match(history, /21\/11\/2026 — \$100,01/);
+  assert.match(history, /Total acreditado: \$1\.049\.894,04/);
+  await send('/historial');
+  assert.equal(messages.pop().text, history);
   await send('/cargar@ModificacionesZono_Bot $1.050.000 (fee incluido)', '-789');
   const distribution = messages.pop();
   assert.equal(distribution.chat_id, '-789');
@@ -189,6 +210,7 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   await send('/cargar -200', '-789');
   assert.match(messages.pop().text, /Usá \/cargar/);
   owner = 42;
+  await send('/historial', '-789');
   await send('/cargas', '-789');
   await send('/cargar $1050000', '-789');
   assert.equal(messages.length, 1);
@@ -203,7 +225,7 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   assert.match(messages[1].text, /Último pago: 24\/11 21:08 \(\+\$200\.000\)/);
   assert.match(messages[1].text, /<b>2-ZONO<\/b>\n• Disponible: <b>\$549\.999<\/b> · Previsto:/);
   assert.match(messages[1].text, /<b>3-ZONO<\/b>\n• Disponible: <b>\$300\.000<\/b> · Previsto:/);
-  assert.match(messages[1].text, /Historial: \/cargas/);
+  assert.match(messages[1].text, /Últimas cargas: \/cargas · Total por día: \/historial/);
 
   // /saldo with spend_cap = 0
   zonoAccount = { ...zonoAccount, is_prepay_account: true, spend_cap: '0' };
@@ -214,6 +236,8 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
 
   // /saldo with 1-ZONO API failure
   zonoAccount = null;
+  await send('/historial');
+  assert.match(messages.pop().text, /No pude confirmar/);
   assert.equal((await send('/saldo')).status, 200);
   assert.match(messages[3].text, /<b>1-ZONO<\/b>\n• Saldo sin confirmar\./);
   assert.match(messages[3].text, /<b>2-ZONO<\/b>\n• Disponible: <b>\$549\.999<\/b>/);

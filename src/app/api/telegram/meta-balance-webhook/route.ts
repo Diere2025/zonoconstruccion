@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { captureSupportTelegramGroup, handleSupportTelegramCommand } from '@/lib/support/telegram';
-import { buildRechargeReply, buildZonoTelegramReport } from '@/lib/metaZonoBalance.mjs';
-import { extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
+import { buildRechargeReply, buildZonoTelegramReport, zonoAccounts } from '@/lib/metaZonoBalance.mjs';
+import { createMetaServiceClient, extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
 
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
@@ -18,7 +18,27 @@ function isBalanceRequest(text: string): boolean {
 }
 
 function isHistoryRequest(text: string): boolean {
-  return /^\/cargas(?:@ModificacionesZono_Bot)?$/i.test(text.trim());
+  return /^\/(?:cargas|historial)(?:@ModificacionesZono_Bot)?$/i.test(text.trim());
+}
+
+async function readHistory() {
+  const db = createMetaServiceClient();
+  if (!db) throw new Error('Historial no disponible');
+  const rows = [];
+  let cursor = '';
+  for (;;) {
+    let query = db.from('meta_ad_account_loads')
+      .select('event_key,account_id,event_time,amount_cents')
+      .eq('currency', 'ARS').eq('event_type', 'funding_event_successful')
+      .in('account_id', zonoAccounts.map(a => a.id))
+      .order('event_key').limit(500);
+    if (cursor) query = query.gt('event_key', cursor);
+    const { data, error } = await query;
+    if (error || !data) throw new Error('Historial no disponible');
+    rows.push(...data);
+    if (data.length < 500) return rows;
+    cursor = data[data.length - 1].event_key;
+  }
 }
 
 async function persistWebhookActivities(
@@ -50,7 +70,7 @@ async function verifyRechargeGroup(chatId: string) {
   );
 }
 
-async function sendAccountReply(chatId: string, showHistory: boolean, replyToMessageId?: number, rechargeText?: string) {
+async function sendAccountReply(chatId: string, showHistory: boolean, replyToMessageId?: number, rechargeText?: string, grouped = false) {
   const zonoToken = process.env.META_ZONO_ACCESS_TOKEN;
   const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
   if (!zonoToken || !botToken) throw new Error('Faltan credenciales de Meta o Telegram.');
@@ -58,29 +78,38 @@ async function sendAccountReply(chatId: string, showHistory: boolean, replyToMes
   const report = rechargeText
     ? { text: await buildRechargeReply(rechargeText, zonoToken, fetch), parseMode: 'HTML' }
     : await buildZonoTelegramReport({
-    token: zonoToken,
-    showHistory,
-    fetcher: fetch,
-    now: new Date(),
-    onActivities: (account, rawActivities) => persistWebhookActivities(
-      { id: account.id, name: account.name, currency: 'ARS' },
-      rawActivities
-    ),
-  });
+      token: zonoToken,
+      showHistory,
+      grouped,
+      readHistory,
+      fetcher: fetch,
+      now: new Date(),
+      onActivities: (account, rawActivities) => persistWebhookActivities(
+        { id: account.id, name: account.name, currency: 'ARS' },
+        rawActivities
+      ),
+    });
 
-  const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: report.text,
-      parse_mode: report.parseMode,
-      reply_to_message_id: replyToMessageId,
-    }),
-    signal: AbortSignal.timeout(20000),
-  });
-  const result = await response.json();
-  if (!response.ok || !result.ok) throw new Error('Telegram rechazó la respuesta.');
+  let pending = report.text;
+  while (pending) {
+    const end = pending.length > 3900 ? pending.lastIndexOf('\n', 3900) : pending.length;
+    if (end <= 0) throw new Error('Línea demasiado extensa para Telegram.');
+    const text = pending.slice(0, end);
+    pending = pending.slice(end).trimStart();
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: report.parseMode,
+        reply_to_message_id: replyToMessageId,
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error('Telegram rechazó la respuesta.');
+  }
 }
 
 export async function POST(request: Request) {
@@ -123,7 +152,7 @@ export async function POST(request: Request) {
       if (rechargeGroup && !await verifyRechargeGroup(chatId)) {
         return NextResponse.json({ ok: true, ignored: true });
       }
-      await sendAccountReply(chatId, historyRequest, message?.message_id, rechargeRequest ? text : undefined);
+      await sendAccountReply(chatId, historyRequest, message?.message_id, rechargeRequest ? text : undefined, /^\/historial/i.test(text));
       return NextResponse.json({ ok: true });
     } catch (error) {
       console.error('[Meta balance webhook]', error);
