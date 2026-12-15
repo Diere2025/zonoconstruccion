@@ -19,6 +19,7 @@ import {
   Database,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import type { FundingDay } from '@/lib/metaDailyFunding';
 import ReportDateRangePicker from '@/components/ui/ReportDateRangePicker';
 
 type ReconciliationStatus = 'pending' | 'verified' | 'discrepancy';
@@ -168,6 +169,7 @@ export default function MetaAdsLoadsPanel({
   liveAccounts?: LiveAccountBalance[];
 }) {
   const [loads, setLoads] = useState<MetaLoadRecord[]>([]);
+  const [funding, setFunding] = useState<FundingDay[]>([]);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [syncedSnapshots, setSyncedSnapshots] = useState<Record<string, LiveAccountBalance>>({});
   const [summary, setSummary] = useState<LoadsSummary | null>(null);
@@ -230,6 +232,7 @@ export default function MetaAdsLoadsPanel({
         throw new Error(data.error || 'No se pudieron obtener las cargas de Meta.');
       }
       setLoads(data.loads || []);
+      setFunding(data.funding || []);
       setAccounts(data.accounts || []);
       setSummary(data.summary || null);
     } catch (err) {
@@ -664,7 +667,7 @@ export default function MetaAdsLoadsPanel({
         <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Cargas en ARS
+              Saldo puro en ARS
             </span>
             <div className="p-2 bg-sky-50 text-sky-600 rounded-xl">
               <Wallet className="w-4 h-4" />
@@ -824,6 +827,56 @@ export default function MetaAdsLoadsPanel({
           </div>
         </div>
       </div>
+
+      {!loading && !error && funding.length > 0 && !searchQuery.trim() && (
+        <details open className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+          <summary className="cursor-pointer text-sm font-bold text-slate-900">
+            Cargas por día · Saldo puro, fee y pago esperado en ARS
+          </summary>
+          <p className="my-3 text-xs text-slate-600">
+            El fee se calcula sobre el saldo acreditado de las filas seleccionadas.
+            {funding[0].candidates
+              ? ' Un egreso del mismo día e importe es solo una coincidencia. Revisá el comprobante si hubo pagos divididos o acreditaciones en otra fecha.'
+              : ' Comparación de egresos no disponible para esta consulta.'}
+          </p>
+          <div className="max-h-80 overflow-auto">
+            <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+              <thead className="sticky top-0 bg-slate-100 text-slate-700">
+                <tr>
+                  <th className="p-3 text-left">Fecha</th>
+                  <th className="p-3">Saldo puro</th><th className="p-3">Fee 5 %</th>
+                  <th className="p-3">Pago esperado</th>
+                  {funding[0].candidates && <th className="p-3 text-left">Egreso a revisar</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {funding.map(day => (
+                  <tr key={day.date}>
+                    <td className="p-3 text-left">{day.date.split('-').reverse().join('/')}</td>
+                    <td className="p-3">{formatMoney(day.net, 'ARS')}</td>
+                    <td className="p-3">{formatMoney(day.fee, 'ARS')}</td>
+                    <td className="p-3 font-bold">{formatMoney(day.gross, 'ARS')}</td>
+                    {day.candidates && <td className="p-3 text-left">
+                      {day.candidates.length ? day.candidates.map(c => (
+                        <div key={c.code}>{c.code} · {c.category}</div>
+                      )) : 'Sin coincidencia exacta'}
+                    </td>}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="sticky bottom-0 bg-slate-100 font-bold">
+                <tr>
+                  <th className="p-3 text-left">Total</th>
+                  {(['net', 'fee', 'gross'] as const).map(key => (
+                    <td key={key} className="p-3">{formatMoney(funding.reduce((sum, day) => sum + day[key], 0), 'ARS')}</td>
+                  ))}
+                  {funding[0].candidates && <td />}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </details>
+      )}
 
       {/* Table */}
       <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">

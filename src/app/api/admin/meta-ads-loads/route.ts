@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { compareFunding, dailyFunding } from '@/lib/metaDailyFunding';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   getConfiguredMetaAccounts,
@@ -293,6 +294,10 @@ export async function GET(request: NextRequest) {
   }
 
   const accounts = Array.from(accountSummaryMap.values());
+  const days = dailyFunding(loads);
+  const funding = accountFilter === 'all' && statusFilter === 'all' && !search && loads.length < limit
+    ? await compareFunding(db, ctx.user.id, days).catch(() => days)
+    : days;
   const lastSyncedAt = accounts.reduce<string | null>((latest, acc) => {
     if (!acc.lastSyncedAt) return latest;
     return !latest || acc.lastSyncedAt > latest ? acc.lastSyncedAt : latest;
@@ -306,6 +311,7 @@ export async function GET(request: NextRequest) {
         amount: Number(row.amount),
       })),
       accounts,
+      funding,
       summary: {
         totalCount: loads.length,
         pendingCount,
