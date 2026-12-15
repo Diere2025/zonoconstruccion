@@ -391,6 +391,10 @@ export default function EventualPayrollTab({
             setEditing(undefined);
             onRemoveLine(line);
           }}
+          onOpenPeople={() => {
+            setEditing(undefined);
+            onOpenPeople();
+          }}
         />
       )}
     </div>
@@ -408,6 +412,7 @@ function EventualDrawer({
   onClose,
   onSave,
   onRemove,
+  onOpenPeople,
 }: {
   month: string;
   initial?: Line;
@@ -419,6 +424,7 @@ function EventualDrawer({
   onClose: () => void;
   onSave: (line: Line) => void;
   onRemove: (line: Line) => void;
+  onOpenPeople: () => void;
 }) {
   const [line, setLine] = useState<Line>(() =>
     initial ? { ...initial, entries: initial.entries ? [...initial.entries] : [] } : { ...newLine(undefined, 'Eventual'), key: '', name: '' },
@@ -529,28 +535,51 @@ function EventualDrawer({
           <fieldset disabled={busy || closed} className="space-y-5">
             {!initial && (
               <div className="rounded-2xl border border-brand-200 bg-brand-50/50 p-4 dark:border-brand-900 dark:bg-brand-950/30">
-                <label className="text-xs font-bold uppercase tracking-wider text-brand-700 dark:text-brand-300">
-                  Persona eventual
-                </label>
-                <select
-                  required
-                  value={line.key}
-                  onChange={(e) => {
-                    const person = availablePeople.find((p) => p.id === e.target.value);
-                    update({
-                      key: person?.id ?? '',
-                      name: person?.full_name ?? '',
-                    });
-                  }}
-                  className={`${inputBase} mt-2`}
-                >
-                  <option value="">Elegir del padrón…</option>
-                  {availablePeople.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.full_name} {p.temporary ? '(Eventual)' : '(Empleado)'}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-brand-700 dark:text-brand-300">
+                    Persona eventual
+                  </label>
+                  <button
+                    type="button"
+                    onClick={onOpenPeople}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-700 shadow-2xs ring-1 ring-brand-200 hover:bg-brand-50 dark:bg-slate-800 dark:text-brand-300 dark:ring-brand-800"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    Alta nueva en Personal
+                  </button>
+                </div>
+                {availablePeople.length > 0 ? (
+                  <select
+                    required
+                    value={line.key}
+                    onChange={(e) => {
+                      const person = availablePeople.find((p) => p.id === e.target.value);
+                      update({
+                        key: person?.id ?? '',
+                        name: person?.full_name ?? '',
+                      });
+                    }}
+                    className={`${inputBase} mt-2`}
+                  >
+                    <option value="">Elegir del padrón…</option>
+                    {availablePeople.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.full_name} {p.temporary ? '(Eventual)' : '(Empleado)'}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                    <p className="font-semibold">
+                      Todas las personas activas del padrón ya están cargadas en {formatPeriodName(month)}.
+                    </p>
+                    <p className="mt-1 text-amber-800 dark:text-amber-300">
+                      Si querés sumar una jornada a alguien que ya figura en la tabla (por ejemplo Samuel o Flavia),
+                      cerrá este panel y tocá <strong>Editar</strong> en su fila. Si es una persona eventual nueva,
+                      usá <strong>Alta nueva en Personal</strong> arriba.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 
