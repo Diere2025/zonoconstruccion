@@ -225,6 +225,48 @@ export default function MonthlyPayrollTable({
     );
   }, [visibleRows]);
 
+  const groupedBySector = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        sector: string;
+        rows: typeof visibleRows;
+        fixed: number;
+        due: number;
+        paid: number;
+        balance: number;
+        cost: number;
+      }
+    >();
+    for (const row of visibleRows) {
+      const sector = row.line.area.trim() || 'Sin área';
+      const group = map.get(sector) ?? {
+        sector,
+        rows: [],
+        fixed: 0,
+        due: 0,
+        paid: 0,
+        balance: 0,
+        cost: 0,
+      };
+      group.rows.push(row);
+      group.fixed += row.fixedSum;
+      group.due += row.calc.due;
+      group.paid += row.paid;
+      group.balance += Math.max(0, row.balance);
+      group.cost += row.calc.cost;
+      map.set(sector, group);
+    }
+    return [...map.values()]
+      .map((g) => ({
+        ...g,
+        rows: [...g.rows].sort(
+          (a, b) => b.calc.cost - a.calc.cost || a.line.name.localeCompare(b.line.name, 'es-AR'),
+        ),
+      }))
+      .sort((a, b) => b.cost - a.cost || a.sector.localeCompare(b.sector, 'es-AR'));
+  }, [visibleRows]);
+
   const updateCell = (line: Line, field: Field, rawValue: string) => {
     if (closed) return;
     const numeric = rawValue === '' ? 0 : Number(rawValue);
@@ -491,246 +533,292 @@ export default function MonthlyPayrollTable({
         </div>
       )}
 
-      {/* SUMMARY MODE */}
+      {/* SUMMARY MODE — Compact, grouped by Sector (highest to lowest EERR cost) */}
       {viewMode === 'summary' && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-sm">
-            <thead className="border-b border-slate-200/80 bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+          <table className="w-full min-w-[960px] text-left text-xs">
+            <thead className="border-b border-slate-200/80 bg-slate-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
               <tr>
-                <th className="px-4 py-3">Empleado</th>
-                <th className="px-4 py-3 text-right">Estructura fija</th>
-                <th className="px-4 py-3">Novedades del mes</th>
-                <th className="px-4 py-3 text-right">Neto a cobrar</th>
-                <th className="px-4 py-3 text-right">Abonado</th>
-                <th className="px-4 py-3 text-right">Saldo</th>
-                <th className="px-4 py-3 text-center">Estado</th>
-                <th className="px-4 py-3 text-right">Acciones</th>
+                <th className="px-3 py-2">Empleado</th>
+                <th className="px-3 py-2 text-right">Fijos</th>
+                <th className="px-3 py-2">Novedades</th>
+                <th className="px-3 py-2 text-right">Neto a cobrar</th>
+                <th className="px-3 py-2 text-right">Abonado</th>
+                <th className="px-3 py-2 text-right">Saldo</th>
+                <th className="px-3 py-2 text-center">Estado</th>
+                <th className="px-3 py-2 text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {visibleRows.map(({ line, calc, paid, balance, paymentCount, empWithdrawals, withdrawalTotal, fixedSum, canPay }) => {
-                const status: LineStatus = line.status ?? 'pending';
-                const statusMeta = STATUS_META[status];
-                const chips = buildNovedadChips(line, calc);
-
-                return (
-                  <tr
-                    key={line.key}
-                    className="group transition hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
-                  >
-                    {/* Empleado */}
-                    <td className="px-4 py-3.5 align-top">
-                      <button
-                        type="button"
-                        onClick={() => onEditLine(line, 'calc')}
-                        className="text-left font-bold text-slate-900 transition group-hover:text-brand-700 dark:text-white dark:group-hover:text-brand-400"
-                      >
-                        {line.name}
-                      </button>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        {line.area && (
-                          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                            {line.area}
-                          </span>
-                        )}
-                        {line.agreement && <span>{line.agreement}</span>}
-                        <span>· {line.hours} hs</span>
-                      </div>
-                      {empWithdrawals.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onEditLine(line, 'payments')}
-                          className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                        >
-                          <Package className="h-3 w-3" />
-                          Retiro {formatArs(withdrawalTotal, { compact: true })}
-                        </button>
-                      )}
-                    </td>
-
-                    {/* Estructura fija */}
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right align-top tabular-nums">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        {formatArs(fixedSum)}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        Bás. {formatArs(cents(line.base), { compact: true })}
-                        {line.attendance > 0 && (
-                          <span className={line.absent ? ' line-through text-rose-500' : ''}>
-                            {' '}
-                            · Pres. {formatArs(cents(line.attendance), { compact: true })}
-                          </span>
-                        )}
-                        {line.travel > 0 && ` · Viát. ${formatArs(cents(line.travel), { compact: true })}`}
-                        {line.fixed > 0 && ` · Ext. ${formatArs(cents(line.fixed), { compact: true })}`}
-                      </div>
-                    </td>
-
-                    {/* Novedades */}
-                    <td className="max-w-[270px] px-4 py-3.5 align-top">
-                      <div className="flex flex-wrap gap-1">
-                        {chips.length > 0 ? (
-                          chips.map((chip) => (
-                            <button
-                              key={chip.label}
-                              type="button"
-                              onClick={() => onEditLine(line, 'calc')}
-                              className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold transition hover:brightness-95 ${chip.className}`}
-                            >
-                              {chip.label}
-                            </button>
-                          ))
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onEditLine(line, 'calc')}
-                            className="inline-flex items-center rounded-md border border-dashed border-slate-200 px-2 py-0.5 text-[11px] text-slate-400 transition hover:border-brand-300 hover:text-brand-600 dark:border-slate-700"
-                          >
-                            {closed ? 'Sin novedades' : '+ Cargar novedades'}
-                          </button>
-                        )}
-                      </div>
-                      {line.notes && (
-                        <p className="mt-1 line-clamp-1 text-[11px] italic text-slate-500 dark:text-slate-400">
-                          {line.notes}
-                        </p>
-                      )}
-                    </td>
-
-                    {/* Neto a cobrar */}
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right align-top tabular-nums">
-                      <div className="font-bold text-slate-900 dark:text-white">{formatArs(calc.due)}</div>
-                      {line.sac > 0 ? (
-                        <div className="mt-0.5 text-[11px] text-sky-600 dark:text-sky-400">
-                          Incl. SAC {formatArs(cents(line.sac), { compact: true })}
-                        </div>
-                      ) : calc.reserve > 0 ? (
-                        <div className="mt-0.5 text-[11px] text-slate-400">
-                          Prov. SAC {formatArs(calc.reserve, { compact: true })}
-                        </div>
-                      ) : null}
-                    </td>
-
-                    {/* Abonado */}
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right align-top tabular-nums">
-                      <button
-                        type="button"
-                        onClick={() => onEditLine(line, 'payments')}
-                        className="text-right hover:underline"
-                      >
-                        <div className="font-semibold text-emerald-700 dark:text-emerald-400">
-                          {formatArs(paid)}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          {paymentCount === 0
-                            ? 'Sin pagos'
-                            : `${paymentCount} ${paymentCount === 1 ? 'movimiento' : 'movimientos'}`}
-                        </div>
-                      </button>
-                    </td>
-
-                    {/* Saldo */}
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right align-top tabular-nums">
-                      {balance === 0 && calc.due > 0 ? (
-                        <span className="badge-success">
-                          <CheckCircle2 className="h-3 w-3" />
-                          Saldado
+            {groupedBySector.map((group) => {
+              const sectorPct = totals.cost > 0 ? Math.round((group.cost / totals.cost) * 100) : 0;
+              return (
+                <tbody key={group.sector} className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {/* Sector Header Row */}
+                  <tr className="border-t border-slate-200 bg-slate-100/85 text-[11px] font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200">
+                    <td className="px-3 py-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="uppercase tracking-wide text-slate-900 dark:text-white">
+                          {group.sector}
                         </span>
-                      ) : balance > 0 ? (
-                        <span className="font-bold text-amber-700 dark:text-amber-400">
-                          {formatArs(balance)}
+                        <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 shadow-2xs dark:bg-slate-700 dark:text-slate-300">
+                          {group.rows.length}
                         </span>
-                      ) : balance < 0 ? (
-                        <span className="font-bold text-rose-600 dark:text-rose-400">
-                          {formatArs(balance)}
+                        <span className="text-[10px] font-semibold text-brand-700 tabular-nums dark:text-brand-300">
+                          Costo EERR {formatArs(group.cost, { compact: true })} ({sectorPct}%)
                         </span>
-                      ) : (
-                        <span className="text-slate-400">{formatArs(0)}</span>
-                      )}
-                    </td>
-
-                    {/* Estado */}
-                    <td className="whitespace-nowrap px-4 py-3.5 text-center align-top">
-                      <button
-                        type="button"
-                        disabled={closed || busy}
-                        onClick={() => void handleCycleStatus(line)}
-                        title={closed ? 'Período confirmado' : 'Clic para cambiar estado de liquidación'}
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition disabled:cursor-default ${statusMeta.className}`}
-                      >
-                        {statusMeta.label}
-                      </button>
-                    </td>
-
-                    {/* Acciones */}
-                    <td className="whitespace-nowrap px-4 py-3.5 text-right align-top">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => onEditLine(line, 'calc')}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          {closed ? 'Ver' : 'Editar'}
-                        </button>
-                        {balance > 0 && (
-                          <button
-                            type="button"
-                            disabled={busy || !canPay}
-                            onClick={() => onPayLine(line)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-brand-600 px-2.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
-                          >
-                            <Wallet className="h-3.5 w-3.5" />
-                            Pagar
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          title="Copiar detalle para WhatsApp"
-                          aria-label={'Copiar liquidación de ' + line.name}
-                          onClick={() => void handleCopyMessage(line, paid)}
-                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
-                            copiedKey === line.key
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          {copiedKey === line.key ? (
-                            <Check className="h-3.5 w-3.5" />
-                          ) : (
-                            <MessageSquare className="h-3.5 w-3.5" />
-                          )}
-                        </button>
                       </div>
                     </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                      {formatArs(group.fixed, { compact: true })}
+                    </td>
+                    <td className="px-3 py-1.5" />
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-900 dark:text-white">
+                      {formatArs(group.due)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {formatArs(group.paid)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-amber-700 dark:text-amber-400">
+                      {group.balance > 0 ? formatArs(group.balance) : 'Saldado'}
+                    </td>
+                    <td colSpan={2} className="px-3 py-1.5" />
                   </tr>
-                );
-              })}
-            </tbody>
+
+                  {/* Compact Employee Rows */}
+                  {group.rows.map(
+                    ({
+                      line,
+                      calc,
+                      paid,
+                      balance,
+                      paymentCount,
+                      empWithdrawals,
+                      withdrawalTotal,
+                      fixedSum,
+                      canPay,
+                    }) => {
+                      const status: LineStatus = line.status ?? 'pending';
+                      const statusMeta = STATUS_META[status];
+                      const chips = buildNovedadChips(line, calc);
+                      const shortAgreement =
+                        line.agreement.toLowerCase() === 'fuera de convenio' ? 'FC' : line.agreement;
+
+                      return (
+                        <tr
+                          key={line.key}
+                          className="group transition hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                        >
+                          {/* Empleado */}
+                          <td className="px-3 py-2 align-middle">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onEditLine(line, 'calc')}
+                                className="text-left text-[13px] font-bold text-slate-900 transition group-hover:text-brand-700 dark:text-white dark:group-hover:text-brand-400"
+                              >
+                                {line.name}
+                              </button>
+                              <span className="text-[10px] font-medium text-slate-400">
+                                {[shortAgreement, `${line.hours}h`].filter(Boolean).join(' · ')}
+                              </span>
+                              {empWithdrawals.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => onEditLine(line, 'payments')}
+                                  className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                >
+                                  <Package className="h-2.5 w-2.5" />
+                                  Retiro {formatArs(withdrawalTotal, { compact: true })}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Estructura fija */}
+                          <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
+                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                              {formatArs(fixedSum)}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Bás. {formatArs(cents(line.base), { compact: true })}
+                              {line.attendance > 0 && (
+                                <span className={line.absent ? ' line-through text-rose-500' : ''}>
+                                  {' '}
+                                  · Pr. {formatArs(cents(line.attendance), { compact: true })}
+                                </span>
+                              )}
+                              {line.travel > 0 &&
+                                ` · Viát. ${formatArs(cents(line.travel), { compact: true })}`}
+                              {line.fixed > 0 &&
+                                ` · Ext. ${formatArs(cents(line.fixed), { compact: true })}`}
+                            </div>
+                          </td>
+
+                          {/* Novedades */}
+                          <td className="max-w-[240px] px-3 py-2 align-middle">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {chips.length > 0 ? (
+                                chips.map((chip) => (
+                                  <button
+                                    key={chip.label}
+                                    type="button"
+                                    onClick={() => onEditLine(line, 'calc')}
+                                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold transition hover:brightness-95 ${chip.className}`}
+                                  >
+                                    {chip.label}
+                                  </button>
+                                ))
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onEditLine(line, 'calc')}
+                                  className="inline-flex items-center rounded border border-dashed border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-brand-300 hover:text-brand-600 dark:border-slate-700"
+                                >
+                                  {closed ? '—' : '+ Novedad'}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Neto a cobrar */}
+                          <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
+                            <div className="text-[13px] font-bold text-slate-900 dark:text-white">
+                              {formatArs(calc.due)}
+                            </div>
+                            {line.sac > 0 ? (
+                              <div className="text-[10px] text-sky-600 dark:text-sky-400">
+                                Incl. SAC {formatArs(cents(line.sac), { compact: true })}
+                              </div>
+                            ) : calc.reserve > 0 ? (
+                              <div className="text-[10px] text-slate-400">
+                                SAC {formatArs(calc.reserve, { compact: true })}
+                              </div>
+                            ) : null}
+                          </td>
+
+                          {/* Abonado */}
+                          <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() => onEditLine(line, 'payments')}
+                              className="text-right hover:underline"
+                            >
+                              <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                {formatArs(paid)}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {paymentCount === 0
+                                  ? 'Sin pagos'
+                                  : `${paymentCount} ${paymentCount === 1 ? 'mov.' : 'movs.'}`}
+                              </div>
+                            </button>
+                          </td>
+
+                          {/* Saldo */}
+                          <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums">
+                            {balance === 0 && calc.due > 0 ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Saldado
+                              </span>
+                            ) : balance > 0 ? (
+                              <span className="font-bold text-amber-700 dark:text-amber-400">
+                                {formatArs(balance)}
+                              </span>
+                            ) : balance < 0 ? (
+                              <span className="font-bold text-rose-600 dark:text-rose-400">
+                                {formatArs(balance)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">{formatArs(0)}</span>
+                            )}
+                          </td>
+
+                          {/* Estado */}
+                          <td className="whitespace-nowrap px-3 py-2 text-center align-middle">
+                            <button
+                              type="button"
+                              disabled={closed || busy}
+                              onClick={() => void handleCycleStatus(line)}
+                              title={closed ? 'Período confirmado' : 'Clic para cambiar estado'}
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold transition disabled:cursor-default ${statusMeta.className}`}
+                            >
+                              {statusMeta.label}
+                            </button>
+                          </td>
+
+                          {/* Acciones */}
+                          <td className="whitespace-nowrap px-3 py-2 text-right align-middle">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => onEditLine(line, 'calc')}
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                {closed ? 'Ver' : 'Editar'}
+                              </button>
+                              {balance > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={busy || !canPay}
+                                  onClick={() => onPayLine(line)}
+                                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-brand-600 px-2 text-[11px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+                                >
+                                  <Wallet className="h-3 w-3" />
+                                  Pagar
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                title="Copiar detalle para WhatsApp"
+                                aria-label={'Copiar liquidación de ' + line.name}
+                                onClick={() => void handleCopyMessage(line, paid)}
+                                className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                                  copiedKey === line.key
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                    : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                              >
+                                {copiedKey === line.key ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  <MessageSquare className="h-3 w-3" />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    },
+                  )}
+                </tbody>
+              );
+            })}
             {visibleRows.length > 0 && (
               <tfoot className="border-t-2 border-slate-200 bg-slate-50/90 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-100">
                 <tr>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-2.5">
                     Total ({visibleRows.length}{' '}
                     {visibleRows.length === 1 ? 'empleado' : 'empleados'})
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
                     {formatArs(totals.fixed)}
                   </td>
-                  <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                  <td className="px-3 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
                     Prov. SAC: {formatArs(totals.reserve)} · Costo EERR: {formatArs(totals.cost)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
                     {formatArs(totals.due)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right text-emerald-700 tabular-nums dark:text-emerald-400">
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right text-emerald-700 tabular-nums dark:text-emerald-400">
                     {formatArs(totals.paid)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right text-amber-700 tabular-nums dark:text-amber-400">
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right text-amber-700 tabular-nums dark:text-amber-400">
                     {formatArs(totals.balance)}
                   </td>
-                  <td colSpan={2} className="px-4 py-3" />
+                  <td colSpan={2} className="px-3 py-2.5" />
                 </tr>
               </tfoot>
             )}
@@ -769,76 +857,89 @@ export default function MonthlyPayrollTable({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {visibleRows.map(({ line, calc, balance, isDirty }) => (
+              {groupedBySector.flatMap((group) => [
                 <tr
-                  key={line.key}
-                  className={
-                    isDirty
-                      ? 'bg-brand-50/40 dark:bg-brand-950/20'
-                      : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
-                  }
+                  key={'grid-sector-' + group.sector}
+                  className="bg-slate-100/90 text-[10px] font-bold uppercase tracking-wide text-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
                 >
-                  <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900">
-                    <button
-                      type="button"
-                      onClick={() => onEditLine(line, 'calc')}
-                      className="block truncate text-left font-bold text-slate-900 hover:text-brand-600 dark:text-white"
-                    >
-                      {line.name}
-                    </button>
-                    <span className="text-[10px] text-slate-400">
-                      {line.area || 'Sin área'} · {line.hours}h · Hr {formatArs(calc.hourly, { compact: true })}
-                    </span>
-                  </td>
-                  {GRID_COLUMNS.map((col) => {
-                    const value = line[col.field];
-                    const lostAttendance = col.field === 'attendance' && line.absent > 0 && line.attendance > 0;
-                    return (
-                      <td
-                        key={col.field}
-                        className="border-r border-slate-100 p-1 dark:border-slate-800/80"
-                      >
-                        <input
-                          type="number"
-                          min={0}
-                          step={col.step ?? '0.01'}
-                          disabled={closed || busy}
-                          aria-label={`${line.name} · ${col.label}`}
-                          value={value === 0 ? '' : value}
-                          placeholder="0"
-                          onChange={(e) => updateCell(line, col.field, e.target.value)}
-                          className={`${col.width} h-8 rounded-lg border px-2 text-right font-medium tabular-nums focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
-                            lostAttendance
-                              ? 'border-rose-200 bg-rose-50/50 text-rose-500 line-through'
-                              : value > 0 && ['absent', 'discount', 'withholding'].includes(col.field)
-                                ? 'border-rose-200 bg-rose-50/40 text-rose-700'
-                                : value > 0 &&
-                                    ['overtime50', 'overtime100', 'holidays', 'vacation', 'productivity', 'bonus', 'extra', 'sac'].includes(
-                                      col.field,
-                                    )
-                                  ? 'border-brand-200 bg-brand-50/40 text-brand-800'
-                                  : 'border-slate-200 bg-white text-slate-800'
-                          }`}
-                        />
-                      </td>
-                    );
-                  })}
-                  <td className="sticky right-[108px] z-10 whitespace-nowrap border-l border-slate-200 bg-slate-50/95 px-3 py-2 text-right font-bold text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-800/95 dark:text-white">
-                    {formatArs(calc.due)}
-                  </td>
                   <td
-                    className={`sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 bg-slate-50/95 px-3 py-2 text-right font-bold tabular-nums dark:border-slate-700 dark:bg-slate-800/95 ${
-                      balance > 0
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : balance < 0
-                          ? 'text-rose-600'
-                          : 'text-emerald-700 dark:text-emerald-400'
-                    }`}
+                    colSpan={GRID_COLUMNS.length + 3}
+                    className="sticky left-0 px-3 py-1"
                   >
-                    {balance === 0 && calc.due > 0 ? 'Saldado' : formatArs(balance)}
+                    {group.sector} ({group.rows.length}) · Costo EERR {formatArs(group.cost, { compact: true })}
                   </td>
-                </tr>
-              ))}
+                </tr>,
+                ...group.rows.map(({ line, calc, balance, isDirty }) => (
+                  <tr
+                    key={line.key}
+                    className={
+                      isDirty
+                        ? 'bg-brand-50/40 dark:bg-brand-950/20'
+                        : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
+                    }
+                  >
+                    <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-1.5 dark:border-slate-700 dark:bg-slate-900">
+                      <button
+                        type="button"
+                        onClick={() => onEditLine(line, 'calc')}
+                        className="block truncate text-left font-bold text-slate-900 hover:text-brand-600 dark:text-white"
+                      >
+                        {line.name}
+                      </button>
+                      <span className="text-[10px] text-slate-400">
+                        {line.hours}h · Hr {formatArs(calc.hourly, { compact: true })}
+                      </span>
+                    </td>
+                    {GRID_COLUMNS.map((col) => {
+                      const value = line[col.field];
+                      const lostAttendance = col.field === 'attendance' && line.absent > 0 && line.attendance > 0;
+                      return (
+                        <td
+                          key={col.field}
+                          className="border-r border-slate-100 p-1 dark:border-slate-800/80"
+                        >
+                          <input
+                            type="number"
+                            min={0}
+                            step={col.step ?? '0.01'}
+                            disabled={closed || busy}
+                            aria-label={`${line.name} · ${col.label}`}
+                            value={value === 0 ? '' : value}
+                            placeholder="0"
+                            onChange={(e) => updateCell(line, col.field, e.target.value)}
+                            className={`${col.width} h-7 rounded-md border px-2 text-right font-medium tabular-nums focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
+                              lostAttendance
+                                ? 'border-rose-200 bg-rose-50/50 text-rose-500 line-through'
+                                : value > 0 && ['absent', 'discount', 'withholding'].includes(col.field)
+                                  ? 'border-rose-200 bg-rose-50/40 text-rose-700'
+                                  : value > 0 &&
+                                      ['overtime50', 'overtime100', 'holidays', 'vacation', 'productivity', 'bonus', 'extra', 'sac'].includes(
+                                        col.field,
+                                      )
+                                    ? 'border-brand-200 bg-brand-50/40 text-brand-800'
+                                    : 'border-slate-200 bg-white text-slate-800'
+                            }`}
+                          />
+                        </td>
+                      );
+                    })}
+                    <td className="sticky right-[108px] z-10 whitespace-nowrap border-l border-slate-200 bg-slate-50/95 px-3 py-1.5 text-right font-bold text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-800/95 dark:text-white">
+                      {formatArs(calc.due)}
+                    </td>
+                    <td
+                      className={`sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 bg-slate-50/95 px-3 py-1.5 text-right font-bold tabular-nums dark:border-slate-700 dark:bg-slate-800/95 ${
+                        balance > 0
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : balance < 0
+                            ? 'text-rose-600'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {balance === 0 && calc.due > 0 ? 'Saldado' : formatArs(balance)}
+                    </td>
+                  </tr>
+                )),
+              ])}
             </tbody>
           </table>
         </div>
