@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { createAuthenticatedRequester } from '@/lib/authenticatedRequest';
-import { billLineTotals, billTotals, moneyRound, type BillLineInput, type SupplierBillInput } from '@/lib/purchaseReconciliation';
+import { billLineTotals, billTotals, moneyRound, type BillLineInput, type PurchaseQuotation, type SupplierBillInput } from '@/lib/purchaseReconciliation';
+import PurchaseQuotationFields from '@/components/admin/PurchaseQuotationFields';
 import ErpDateInput from '@/components/ui/ErpDateInput';
 import { displayDateField, displayErpInstant } from '@/lib/dates/dateFields';
 import { treasuryToday } from '@/lib/treasuryTransactionTime';
@@ -11,8 +12,8 @@ import { X, Loader2 } from 'lucide-react';
 
 interface ReceiptItem {id:string;product_name:string|null;quantity_received:number;unit_cost:number;product:{name:string;sku:string}|null;order:{unit_cost:number;purchase_orders:{oc_code:string}}|null}
 interface Receipt {id:string;supplier_id:string;delivery_slip_number:string|null;reception_date:string;currency:'ARS'|'USD';supplier:{name:string};items:ReceiptItem[]}
-interface Bill {id:string;supplier_id:string;number:string;document_type:'Factura'|'Boleta';bill_date:string;due_date:string|null;currency:'ARS'|'USD';declared_total:number;calculated_total:number;perceptions_ba:number;perceptions_caba:number;perceptions_other:number;notes:string;resolution:string;status:string;version:number;supplier:{name:string}}
-interface SavedLine {bill_id:string;receipt_item_id:string;quantity:number;unit_price:number;discount:number;vat:number;net_amount:number;tax_amount:number;expected_unit_cost:number}
+interface Bill {id:string;supplier_id:string;number:string;document_type:'Factura'|'Boleta';bill_date:string;due_date:string|null;currency:'ARS'|'USD';quotation?:PurchaseQuotation|null;declared_total:number;calculated_total:number;perceptions_ba:number;perceptions_caba:number;perceptions_other:number;notes:string;resolution:string;status:string;version:number;supplier:{name:string}}
+interface SavedLine {bill_id:string;receipt_item_id:string;quantity:number;unit_price:number;discount:number;vat:number;net_amount:number;tax_amount:number;expected_unit_cost:number;reference_usd?:number|null}
 interface Data {receipts:Receipt[];bills:Bill[];lines:SavedLine[]}
 const field='w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm disabled:bg-slate-100';
 const action='rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50';
@@ -22,11 +23,11 @@ function draftFromReceipt(receipt:Receipt,source:Data):SupplierBillInput {
   const approved=new Set(source.bills.filter(b=>b.status==='Conciliado').map(b=>b.id));
   const quantities=new Map<string,number>();
   for(const line of source.lines)if(approved.has(line.bill_id))quantities.set(line.receipt_item_id,(quantities.get(line.receipt_item_id)||0)+Number(line.quantity));
-  const lines=receipt.items.map(item=>({receiptItemId:item.id,quantity:Math.round(Math.max(0,Number(item.quantity_received)-(quantities.get(item.id)||0))*1000)/1000,unitPrice:Number(item.order?.unit_cost??item.unit_cost),discount:0,vat:0})).filter(l=>l.quantity>0);
-  return {id:crypto.randomUUID(),requestId:crypto.randomUUID(),version:0,supplierId:receipt.supplier_id,number:'',date:treasuryToday(),dueDate:null,type:'Boleta',currency:receipt.currency,perceptionsBa:0,perceptionsCaba:0,perceptionsOther:0,declaredTotal:billTotals(lines,0,0).total,notes:'',resolution:'',confirm:false,lines};
+  const lines=receipt.items.map(item=>({receiptItemId:item.id,quantity:Math.round(Math.max(0,Number(item.quantity_received)-(quantities.get(item.id)||0))*1000)/1000,unitPrice:Number(item.order?.unit_cost??item.unit_cost),discount:0,vat:0,referenceUsd:null})).filter(l=>l.quantity>0);
+  return {id:crypto.randomUUID(),requestId:crypto.randomUUID(),version:0,supplierId:receipt.supplier_id,number:'',date:treasuryToday(),dueDate:null,type:'Boleta',currency:receipt.currency,quotation:null,perceptionsBa:0,perceptionsCaba:0,perceptionsOther:0,declaredTotal:billTotals(lines,0,0).total,notes:'',resolution:'',confirm:false,lines};
 }
 function draftFromBill(bill:Bill,source:Data):SupplierBillInput {
-  return {id:bill.id,requestId:crypto.randomUUID(),version:bill.version,supplierId:bill.supplier_id,number:bill.number,date:bill.bill_date,dueDate:bill.due_date,type:bill.document_type,currency:bill.currency,perceptionsBa:Number(bill.perceptions_ba),perceptionsCaba:Number(bill.perceptions_caba),perceptionsOther:Number(bill.perceptions_other),declaredTotal:Number(bill.declared_total),notes:bill.notes,resolution:bill.resolution,confirm:false,lines:source.lines.filter(l=>l.bill_id===bill.id).map(l=>({receiptItemId:l.receipt_item_id,quantity:Number(l.quantity),unitPrice:Number(l.unit_price),discount:Number(l.discount),vat:Number(l.vat)}))};
+  return {id:bill.id,requestId:crypto.randomUUID(),version:bill.version,supplierId:bill.supplier_id,number:bill.number,date:bill.bill_date,dueDate:bill.due_date,type:bill.document_type,currency:bill.currency,quotation:bill.quotation??null,perceptionsBa:Number(bill.perceptions_ba),perceptionsCaba:Number(bill.perceptions_caba),perceptionsOther:Number(bill.perceptions_other),declaredTotal:Number(bill.declared_total),notes:bill.notes,resolution:bill.resolution,confirm:false,lines:source.lines.filter(l=>l.bill_id===bill.id).map(l=>({receiptItemId:l.receipt_item_id,quantity:Number(l.quantity),unitPrice:Number(l.unit_price),discount:Number(l.discount),vat:Number(l.vat),referenceUsd:l.reference_usd!=null?Number(l.reference_usd):null}))};
 }
 function pendingBills(receipt:Receipt,source:Data) {
   const items=new Set(receipt.items.map(i=>i.id));
@@ -69,10 +70,10 @@ export default function PurchaseReconciliation({supplierId,receiptId,onChanged,o
   const priceDifference=editor?.lines.some(l=>Math.abs(billLineTotals(l).net-moneyRound(l.quantity*expected(l)))>0.01);
   const differences=!!totals&&(Math.abs(totals.difference)>0.01||priceDifference);
   function change<K extends keyof SupplierBillInput>(key:K,value:SupplierBillInput[K]){setEditor(e=>e?{...e,[key]:value}:e);}
-  function changeLine(index:number,key:keyof Omit<BillLineInput,'receiptItemId'>,value:number){setEditor(e=>e?{...e,lines:e.lines.map((l,i)=>i===index?{...l,[key]:value}:l)}:e);}
+  function changeLine(index:number,key:keyof Omit<BillLineInput,'receiptItemId'|'referenceUsd'>,value:number){setEditor(e=>e?{...e,lines:e.lines.map((l,i)=>i===index?{...l,[key]:value,...(key==='unitPrice'?{referenceUsd:null}:{})}:l)}:e);}
   function addReceipt(id:string){
     if(!editor)return;const receipt=data.receipts.find(r=>r.id===id);if(!receipt)return;
-    const additions=receipt.items.filter(i=>!editor.lines.some(l=>l.receiptItemId===i.id)).map(i=>({receiptItemId:i.id,quantity:Math.max(0,Number(i.quantity_received)-used(i.id,editor.id)),unitPrice:Number(i.order?.unit_cost??i.unit_cost),discount:0,vat:editor.type==='Factura'?21:0})).filter(l=>l.quantity>0);
+    const additions=receipt.items.filter(i=>!editor.lines.some(l=>l.receiptItemId===i.id)).map(i=>({receiptItemId:i.id,quantity:Math.max(0,Number(i.quantity_received)-used(i.id,editor.id)),unitPrice:Number(i.order?.unit_cost??i.unit_cost),discount:0,vat:editor.type==='Factura'?21:0,referenceUsd:null})).filter(l=>l.quantity>0);
     change('lines',[...editor.lines,...additions]);
   }
   async function save(confirm:boolean,voiding=false){
@@ -107,6 +108,7 @@ export default function PurchaseReconciliation({supplierId,receiptId,onChanged,o
               <label className="text-sm">Agregar otro remito<select aria-label="Agregar otro remito" className={field} value="" onChange={e=>addReceipt(e.target.value)}><option value="">Seleccionar…</option>{data.receipts.filter(r=>r.supplier_id===editor.supplierId&&r.currency===editor.currency&&r.items.some(i=>!editor.lines.some(l=>l.receiptItemId===i.id)&&Number(i.quantity_received)>used(i.id,editor.id))).map(r=><option key={r.id} value={r.id}>{r.delivery_slip_number||r.id.slice(0,8)} · {formatDateDDMMYYYY(r.reception_date)}</option>)}</select></label>
             </div>
             <p className="text-xs text-slate-600">Precios antes de IVA. La OC aporta el precio neto acordado; aplicá descuento solo si el precio del comprobante todavía no lo incluye. IVA inicial: 21% para factura, editable por artículo.</p>
+            <PurchaseQuotationFields bill={editor} onChange={setEditor} names={new Map(editor.lines.map(l=>{const found=lookup.get(l.receiptItemId);return [l.receiptItemId,found?.item.product?.name||found?.item.product_name||'Artículo'] as const;}))} />
             <div className="overflow-auto"><table className="w-full min-w-[1040px] text-sm"><thead><tr className="border-b text-left">{['Remito / OC / Artículo','Recibido','Pendiente','A facturar','Acordado neto','Precio','Dto. %','IVA %','Neto','Diferencia neta',''].map((h,i)=><th className="p-2" key={i}>{h}</th>)}</tr></thead><tbody>{editor.lines.map((line,index)=>{
               const found=lookup.get(line.receiptItemId),amounts=billLineTotals(line),delta=moneyRound(amounts.net-line.quantity*expected(line));
               return <tr className="border-b" key={line.receiptItemId}><td className="p-2"><div className="text-xs text-slate-500">{found?.receipt.delivery_slip_number||'Sin número'} · {found?.item.order?.purchase_orders?.oc_code||'Sin OC'}</div>{found?.item.product?.name||found?.item.product_name||'Artículo'}</td><td className="p-2">{found?.item.quantity_received}</td><td className="p-2">{found?Math.max(0,Number(found.item.quantity_received)-used(line.receiptItemId,editor.id)):0}</td>

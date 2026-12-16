@@ -1,3 +1,5 @@
+import type { InsumoUse } from '@/lib/productUses';
+
 export interface Product {
   is_outlet_unit?: boolean;
   outlet_snapshot?: Record<string,unknown>;
@@ -28,7 +30,7 @@ export interface Product {
   markup_wholesale_percentage?: number | null;
   production_type?: 'comprado' | 'fabricado' | 'ensamblado';
   is_insumo?: boolean;
-  insumo_use?: 'fabricacion' | 'ensamblado' | 'ensamblado_venta';
+  insumo_use?: InsumoUse;
   labor_cost?: number;
   overhead_cost?: number;
   cost_price?: number;

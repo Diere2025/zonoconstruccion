@@ -1,6 +1,8 @@
 "use client";
 import PurchaseQuantityInput from '@/components/admin/PurchaseQuantityInput';
 import {suggestedPurchaseUnit,purchaseUnitNote} from '@/lib/purchaseUnits';
+import { productUseLabel, type InsumoUse } from '@/lib/productUses';
+import PurchaseSourceReview from '@/components/admin/PurchaseSourceReview';
 import SupplierOrderItemPicker from '@/components/admin/SupplierOrderItemPicker';
 import { plasticPriceName, plasticPriceSupplier, type PlasticPurchasePrices } from '@/lib/plasticPurchasePrices';
 import { moneyRound } from '@/lib/purchaseReconciliation';
@@ -131,7 +133,7 @@ interface Product {
   stock_physical?: number;
   production_type?: 'comprado' | 'fabricado' | 'ensamblado';
   is_insumo?: boolean;
-  insumo_use?: 'fabricacion' | 'ensamblado' | 'ensamblado_venta';
+  insumo_use?: InsumoUse;
   labor_cost?: number;
   overhead_cost?: number;
   cost_price?: number;
@@ -881,7 +883,7 @@ export default function ComprasAdminPage() {
     if (!purchaseAccessLoaded) return;
     const tab = searchParams.get('tab');
     const validTabs = ['suppliers', 'pricelists', 'relations', 'purchases_history', 'alerts', 'hold_orders', 'claims_exchanges', 'boms', 'production', 'insumos', 'make_vs_buy', 'bom_explorer', 'purchase_orders', 'receptions', 'purchase_calculator'];
-    const operatorTabs = ['purchase_orders', 'purchase_calculator', 'alerts'];
+    const operatorTabs = ['suppliers', 'pricelists', 'purchase_orders', 'receptions', 'purchase_calculator', 'alerts', 'insumos'];
     if (tab && validTabs.includes(tab) && (isPurchaseAdmin || (isPurchaseOperator && operatorTabs.includes(tab)))) {
       setActiveSubTab(tab as any);
     } else {
@@ -4557,7 +4559,7 @@ export default function ComprasAdminPage() {
     const matchSupplier = filterPoSupplierIds.length === 0 || filterPoSupplierIds.includes(po.supplier_id);
     return matchStatus && matchSupplier;
   });
-  const productionTabs = ['boms', 'production', 'insumos', 'make_vs_buy', 'bom_explorer'];
+  const productionTabs = ['boms', 'production', 'make_vs_buy', 'bom_explorer'];
   const moduleHeading = productionTabs.includes(activeSubTab)
     ? {
         title: 'Fábrica y Producción',
@@ -4588,13 +4590,13 @@ export default function ComprasAdminPage() {
         <div className="flex bg-slate-200/50 p-0.5 rounded-xl flex-wrap gap-0.5">
           <button hidden={productionTabs.includes(activeSubTab) || activeSubTab === 'hold_orders' || activeSubTab === 'claims_exchanges'}
             onClick={() => navigateSubTab('suppliers')}
-            className={`${isPurchaseAdmin ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'suppliers' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+            className={`${isPurchaseOperator ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'suppliers' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
           >
             Proveedores
           </button>
           <button hidden={productionTabs.includes(activeSubTab) || activeSubTab === 'hold_orders' || activeSubTab === 'claims_exchanges'}
             onClick={() => navigateSubTab('pricelists')}
-            className={`${isPurchaseAdmin ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'pricelists' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+            className={`${isPurchaseOperator ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'pricelists' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
           >
             Listas de Proveedores
           </button>
@@ -4618,9 +4620,15 @@ export default function ComprasAdminPage() {
           </button>
           <button hidden={productionTabs.includes(activeSubTab) || activeSubTab === 'hold_orders' || activeSubTab === 'claims_exchanges'}
             onClick={() => navigateSubTab('receptions')}
-            className={`${isPurchaseAdmin ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'receptions' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+            className={`${isPurchaseOperator ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'receptions' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
           >
             Recepción Remitos
+          </button>
+          <button hidden={productionTabs.includes(activeSubTab) || activeSubTab === 'hold_orders' || activeSubTab === 'claims_exchanges'}
+            onClick={() => navigateSubTab('insumos')}
+            className={`${isPurchaseOperator ? '' : 'hidden'} px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${activeSubTab === 'insumos' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+          >
+            Insumos / Stock
           </button>
           <button hidden={productionTabs.includes(activeSubTab) || activeSubTab === 'hold_orders' || activeSubTab === 'claims_exchanges'}
             onClick={() => {
@@ -6553,6 +6561,22 @@ export default function ComprasAdminPage() {
             </div>
           </div>
 
+          {isPurchaseAdmin && (
+            <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-3">
+              <PurchaseSourceReview
+                onReceipt={(id) => {
+                  const rec = receptions.find(r => r.id === id);
+                  if (rec) {
+                    setSelectedReception(rec);
+                    fetchReceptionDetails(rec.id);
+                  } else {
+                    setReconciliationTarget({ receiptId: id });
+                  }
+                }}
+              />
+            </div>
+          )}
+
           {/* Modal Reception Detail */}
           {selectedReception && (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm overflow-y-auto">
@@ -6939,6 +6963,7 @@ export default function ComprasAdminPage() {
                       items={editRecItems}
                       onChange={setEditRecItems}
                       formatPrice={formatPrice}
+                      supplierName={editingReception?.supplier?.name || suppliers.find(s => s.id === editingReception?.supplier_id)?.name || ''}
                     />
                   </div>
                 </>
@@ -7303,7 +7328,12 @@ export default function ComprasAdminPage() {
                 )}
               </div>
 
-              <SupplierReceiptItems items={receptionItems} onChange={setReceptionItems} formatPrice={formatPrice} />
+              <SupplierReceiptItems
+                items={receptionItems}
+                onChange={setReceptionItems}
+                formatPrice={formatPrice}
+                supplierName={suppliers.find(s => s.id === receptionSupplierId)?.name || ''}
+              />
 
               <div className="flex justify-between items-center bg-slate-50 p-4 rounded-2xl border border-slate-100 font-black">
                 <span className="text-slate-600 text-xs">Monto Total de Remito:</span>
@@ -11469,7 +11499,7 @@ export default function ComprasAdminPage() {
                             </td>
                             <td className="py-3">
                               <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                {products.find(p => p.id === comp.product_id)?.insumo_use || 'Todos'}
+                                {productUseLabel(products.find(p => p.id === comp.product_id)?.insumo_use)}
                               </span>
                             </td>
                             <td className="py-3">
@@ -11625,9 +11655,7 @@ export default function ComprasAdminPage() {
                         <td className="py-4 px-6 text-slate-500 font-semibold">{p.category}</td>
                         <td className="py-4 px-6">
                           <span className="inline-block bg-slate-100 text-slate-600 text-[9px] font-black uppercase px-2 py-0.5 rounded">
-                            {p.insumo_use === 'fabricacion' ? 'Sólo Fabricación' : 
-                             p.insumo_use === 'ensamblado' ? 'Sólo Ensamblado' : 
-                             p.insumo_use === 'ensamblado_venta' ? 'Ensamblado y Venta' : 'Cualquiera'}
+                            {productUseLabel(p.insumo_use)}
                           </span>
                         </td>
                         <td className={`py-4 px-6 text-right font-black ${
@@ -11645,23 +11673,27 @@ export default function ComprasAdminPage() {
                           {formatPrice(p.cost_price || 0)}
                         </td>
                         <td className="py-4 px-6 text-center">
-                          {p.is_generic ? (
-                            <button
-                              onClick={() => {
-                                setSelectedGenericToMap(p);
-                                setNewMappedRealProductId(p.mapped_real_product_id || "");
-                              }}
-                              className="inline-flex items-center px-3 py-1.5 border border-slate-200 rounded-lg hover:border-brand-500 hover:text-brand-600 font-bold text-[10px] uppercase transition-colors"
-                            >
-                              <Link2 className="w-3.5 h-3.5 mr-1" /> Cambiar Mapeo
-                            </button>
+                          {isPurchaseAdmin ? (
+                            p.is_generic ? (
+                              <button
+                                onClick={() => {
+                                  setSelectedGenericToMap(p);
+                                  setNewMappedRealProductId(p.mapped_real_product_id || "");
+                                }}
+                                className="inline-flex items-center px-3 py-1.5 border border-slate-200 rounded-lg hover:border-brand-500 hover:text-brand-600 font-bold text-[10px] uppercase transition-colors"
+                              >
+                                <Link2 className="w-3.5 h-3.5 mr-1" /> Cambiar Mapeo
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => setSelectedInsumoToAdjust(p)}
+                                className="inline-flex items-center px-3 py-1.5 border border-slate-200 rounded-lg hover:border-brand-500 hover:text-brand-600 font-bold text-[10px] uppercase transition-colors"
+                              >
+                                <ListPlus className="w-3.5 h-3.5 mr-1" /> Ajustar Stock
+                              </button>
+                            )
                           ) : (
-                            <button
-                              onClick={() => setSelectedInsumoToAdjust(p)}
-                              className="inline-flex items-center px-3 py-1.5 border border-slate-200 rounded-lg hover:border-brand-500 hover:text-brand-600 font-bold text-[10px] uppercase transition-colors"
-                            >
-                              <ListPlus className="w-3.5 h-3.5 mr-1" /> Ajustar Stock
-                            </button>
+                            <span className="text-[10px] font-semibold text-slate-400">Solo consulta</span>
                           )}
                         </td>
                       </tr>

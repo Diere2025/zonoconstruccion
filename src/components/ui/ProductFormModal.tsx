@@ -3,6 +3,7 @@ import ErpDateInput from '@/components/ui/ErpDateInput';
 
 
 import React, { useState, useEffect } from "react";
+import { INSUMO_USES, type InsumoUse } from "@/lib/productUses";
 import { Product } from "@/types";
 import { supabase } from "@/lib/supabase";
 import { optimizeImageUpload } from "@/lib/optimizeImageUpload";
@@ -43,7 +44,7 @@ export function ProductFormModal({ product, isOpen, onClose, onSuccess, allProdu
     variant_type: "estandar",
     production_type: "comprado" as "comprado" | "fabricado" | "ensamblado",
     is_insumo: false,
-    insumo_use: "fabricacion" as "fabricacion" | "ensamblado" | "ensamblado_venta" | undefined,
+    insumo_use: "fabricacion" as InsumoUse | undefined,
     labor_cost: 0,
     overhead_cost: 0,
     cost_price: 0,
@@ -689,12 +690,12 @@ export function ProductFormModal({ product, isOpen, onClose, onSuccess, allProdu
                   <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Uso del Insumo</label>
                   <select
                     value={formData.insumo_use || 'fabricacion'}
-                    onChange={e => setFormData({ ...formData, insumo_use: e.target.value as any })}
+                    onChange={e => setFormData({ ...formData, insumo_use: e.target.value as InsumoUse })}
                     className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white font-bold text-xs outline-none cursor-pointer focus:ring-4 focus:ring-brand-500/10"
                   >
-                    <option value="fabricacion">Únicamente para Fabricación</option>
-                    <option value="ensamblado">Únicamente para Ensamblado</option>
-                    <option value="ensamblado_venta">Ensamblado y también para Venta</option>
+                    {(Object.entries(INSUMO_USES) as [InsumoUse, string][]).map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
                   </select>
                 </div>
               )}
