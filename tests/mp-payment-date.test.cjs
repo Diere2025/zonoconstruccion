@@ -112,6 +112,16 @@ test('Laura can publish a fresh pair once and other roles cannot publish it', as
   assert.equal((await callList('administracion', today, { ...options, email, publishError: { code: '23505' } })).response.status, 409);
   assert.equal((await callList('administracion', today, { ...options, email, published })).response.status, 200);
   assert.equal((await callList('seller', today, { published })).response.body.dailyAliases, undefined);
+
+  const single = ['cobroszono'];
+  const singleOpts = { method: 'POST', filters: { action: 'publish-daily-aliases' }, body: { date: tomorrow, aliases: single }, suggested: single };
+  const singleAllowed = await callList('administracion', today, { ...singleOpts, email });
+  assert.equal(singleAllowed.response.status, 200);
+  assert.equal((await callList('administracion', today, { ...singleOpts, email, suggested: aliases })).response.status, 409);
+  assert.equal((await callList('administracion', today, { ...options, email, suggested: single })).response.status, 409);
+  assert.equal((await callList('administracion', today, { ...singleOpts, email, published: [{ collection_date: tomorrow, aliases: single }] })).response.status, 200);
+  assert.equal((await callList('administracion', today, { ...singleOpts, email, published })).response.status, 409);
+  assert.equal((await callList('administracion', today, { ...singleOpts, email, body: { date: tomorrow, aliases: [] } })).response.status, 409);
 });
 
 test('Logística only receives today’s aliases, automatically calculated from yesterday', async () => {
@@ -129,6 +139,8 @@ test('Logística only receives today’s aliases, automatically calculated from 
   assert.deepEqual(Array.from(daily.aliases), suggested);
   assert.deepEqual(automatic.incomeDates, [yesterday]);
   assert.equal(automatic.response.body.accountIncome, undefined);
+  const singleAuto = await callList('logistica', today, { suggested: ['cobroszono'] });
+  assert.deepEqual(Array.from(singleAuto.response.body.dailyAliases.aliases), ['cobroszono']);
   const published = await callList('logistica', today, { suggested, published: [{ collection_date: today, aliases: otherPair }] });
   assert.deepEqual(published.response.body.dailyAliases.aliases, otherPair);
   assert.deepEqual(published.incomeDates, []);

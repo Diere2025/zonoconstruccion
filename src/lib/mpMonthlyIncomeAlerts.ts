@@ -21,7 +21,7 @@ export function monthlyIncomeAlertText(account:AccountIncome,threshold:number){
  ];
  if(upper)lines.push(project(upper));
  if(urgent)lines.push('', policy?.overflowLimit && threshold<policy.overflowLimit
-   ? `⚠️ Usar ${policy.alias} hasta $${policy.overflowLimit/1_000_000}M sólo si hace falta margen adicional para el par diario.`
+   ? `⚠️ Usar ${policy.alias} hasta $${policy.overflowLimit/1_000_000}M sólo si hace falta margen adicional para los alias diarios.`
    : '⚠️ Evitar nuevos ingresos en esta cuenta.');
  return [...lines,'','El acumulado se reinicia al comenzar el próximo mes.'].join('\n');
 }

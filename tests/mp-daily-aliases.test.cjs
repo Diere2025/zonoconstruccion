@@ -21,30 +21,59 @@ const amounts = (totals, expected, day = asOf) => accounts.map((account, i) => (
 }));
 const aliasesOf = plan => Array.from(plan.aliases, item => item.alias);
 
-test('prefers accounts with less progress toward their monthly ceilings', () => {
+test('suggests a single alias when the leading account trails well behind and covers the day with cushion', () => {
+  const realCase = suggestDailyAliases(amounts([27_753_069, 26_472_609, 13_480_285], 4_001_305), asOf);
+  assert.deepEqual(aliasesOf(realCase), ['cobroszono']);
+  assert.equal(realCase.usesException, false);
   const plan = suggestDailyAliases(amounts([14_128_959, 15_435_314, 4_654_550], 2_000_000), asOf);
-  assert.deepEqual(aliasesOf(plan), ['cobroszono', 'diegozono.mp']);
+  assert.deepEqual(aliasesOf(plan), ['cobroszono']);
   assert.equal(plan.date, '2026-11-11');
   assert.equal(plan.expected, 2_000_000);
   assert.equal(plan.usesException, false);
 });
 
-test('uses the 40M exception only if needed and blocks publication without two eligible accounts', () => {
+test('suggests two aliases when accounts are balanced, cushion is tight, or solo would overshoot', () => {
+  const balanced = suggestDailyAliases(amounts([25e6, 26e6, 18e6], 4e6), asOf);
+  assert.deepEqual(aliasesOf(balanced), ['cobroszono', 'diegozono.mp']);
+  assert.equal(balanced.usesException, false);
+  const tightCushion = suggestDailyAliases(amounts([38e6, 38e6, 25.5e6], 4e6), asOf);
+  assert.deepEqual(aliasesOf(tightCushion), ['cobroszono', 'diegozono.mp']);
+  assert.equal(tightCushion.usesException, false);
+  const overshoot = suggestDailyAliases(amounts([24.4e6, 28e6, 15e6], 9e6), asOf);
+  assert.deepEqual(aliasesOf(overshoot), ['cobroszono', 'diegozono.mp']);
+  assert.equal(overshoot.usesException, false);
+});
+
+test('allows a single remaining account, uses the 40M exception only if needed, and blocks when none cover the day', () => {
   const withinRegular = suggestDailyAliases(amounts([38e6, 37e6, 20e6], 5e6), asOf);
-  assert.deepEqual(aliasesOf(withinRegular), ['cobroszono', 'pagoszono.26']);
+  assert.deepEqual(aliasesOf(withinRegular), ['cobroszono']);
   assert.equal(withinRegular.usesException, false);
-  assert.equal(withinRegular.aliases.find(item => item.alias === 'cobroszono').limit, 30e6);
-  const normal = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 5e6), asOf);
-  assert.deepEqual(aliasesOf(normal), ['pagoszono.26', 'diegozono.mp']);
-  assert.equal(normal.usesException, false);
-  const exception = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 5e6 + 0.01), asOf);
-  assert.equal(exception.usesException, true);
-  assert.equal(exception.aliases.find(item => item.alias === 'cobroszono').limit, 40e6);
-  assert.equal(suggestDailyAliases(amounts([40e6, 39e6, 40e6], 1), asOf).aliases.length, 0);
+  assert.equal(withinRegular.aliases[0].limit, 30e6);
+  const lastRegular = suggestDailyAliases(amounts([40e6, 40e6, 25e6], 4.5e6), asOf);
+  assert.deepEqual(aliasesOf(lastRegular), ['cobroszono']);
+  assert.equal(lastRegular.usesException, false);
+  const normalPair = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 5e6), asOf);
+  assert.deepEqual(aliasesOf(normalPair), ['pagoszono.26', 'diegozono.mp']);
+  assert.equal(normalPair.usesException, false);
+  const exceptionSolo = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 5e6 + 0.01), asOf);
+  assert.deepEqual(aliasesOf(exceptionSolo), ['cobroszono']);
+  assert.equal(exceptionSolo.usesException, true);
+  assert.equal(exceptionSolo.aliases[0].limit, 40e6);
+  const exceptionPair = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 9e6), asOf);
+  assert.deepEqual(aliasesOf(exceptionPair), ['cobroszono', 'pagoszono.26']);
+  assert.equal(exceptionPair.usesException, true);
+  assert.equal(exceptionPair.aliases.find(item => item.alias === 'cobroszono').limit, 40e6);
+  const exceptionOnly = suggestDailyAliases(amounts([40e6, 40e6, 30e6], 9e6), asOf);
+  assert.deepEqual(aliasesOf(exceptionOnly), ['cobroszono']);
+  assert.equal(exceptionOnly.usesException, true);
+  assert.equal(suggestDailyAliases(amounts([40e6, 39e6, 40e6], 1e6 + 0.01), asOf).aliases.length, 0);
   assert.equal(suggestDailyAliases(amounts([38e6, 39e6, 40e6], 3e6 + 0.01), asOf).aliases.length, 0);
   const inactive = amounts([40e6, 39e6, 10e6], 1);
   inactive[2].isActive = false;
-  assert.equal(suggestDailyAliases(inactive, asOf).aliases.length, 0);
+  assert.deepEqual(aliasesOf(suggestDailyAliases(inactive, asOf)), ['pagoszono.26']);
+  const inactiveTooTight = amounts([40e6, 39e6, 10e6], 1e6 + 0.01);
+  inactiveTooTight[2].isActive = false;
+  assert.equal(suggestDailyAliases(inactiveTooTight, asOf).aliases.length, 0);
 });
 
 test('resets the ceilings for tomorrow at month and year rollover', () => {

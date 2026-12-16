@@ -26,6 +26,10 @@ export type DailyAliases = {
   plan: AliasPlan;
 };
 
+const SOLO_MIN_PACE_GAP = 0.1;
+const SOLO_MAX_OVERSHOOT = 0.05;
+const PACE_EPSILON = 1e-9;
+
 export function nextAliasDay(today: string) {
   return getMPPaymentDayBounds(today)!.endExclusiveIso.slice(0, 10);
 }
@@ -45,22 +49,38 @@ export function suggestDailyAliases(accounts: AccountIncome[], today: string): A
   });
   const expected = eligible.reduce((sum, item) => sum + item.customerReceipts, 0);
 
-  function findPair(allowOverflow: boolean) {
+  function findSelection(allowOverflow: boolean) {
     const ranked = eligible.filter(item => item.available).map(item => {
       const limit = (allowOverflow ? item.overflowLimit ?? item.limit : item.limit) * 100;
-      return { alias: item.alias, limit, room: limit - item.used, pace: item.used / limit };
+      return { alias: item.alias, limit, used: item.used, room: limit - item.used, pace: item.used / limit };
     }).filter(item => item.room > 0).sort((a, b) => a.pace - b.pace);
 
-    for (const [index, first] of ranked.entries()) {
-      const second = ranked.slice(index + 1).find(item => first.room + item.room >= expected);
-      if (second) return [first, second].map(item => ({
-        alias: item.alias, remaining: item.room / 100, limit: item.limit / 100,
-      }));
+    const formatChoice = (items: typeof ranked) => items.map(item => ({
+      alias: item.alias, remaining: item.room / 100, limit: item.limit / 100,
+    }));
+
+    if (!ranked.length) return [];
+    const [first, second] = ranked;
+
+    if (!second) {
+      return first.room >= expected ? formatChoice([first]) : [];
+    }
+
+    const hasCushion = first.room * 4 >= expected * 5;
+    const paceGap = second.pace - first.pace;
+    const projectedPace = (first.used + expected) / first.limit;
+    if (hasCushion && paceGap >= SOLO_MIN_PACE_GAP - PACE_EPSILON && projectedPace <= second.pace + SOLO_MAX_OVERSHOOT + PACE_EPSILON) {
+      return formatChoice([first]);
+    }
+
+    for (const [index, primary] of ranked.entries()) {
+      const pair = ranked.slice(index + 1).find(item => primary.room + item.room >= expected);
+      if (pair) return formatChoice([primary, pair]);
     }
     return [];
   }
 
-  const regular = findPair(false);
-  const aliases = regular.length ? regular : findPair(true);
+  const regular = findSelection(false);
+  const aliases = regular.length ? regular : findSelection(true);
   return { date, expected: expected / 100, aliases, usesException: !regular.length && aliases.length > 0 };
 }

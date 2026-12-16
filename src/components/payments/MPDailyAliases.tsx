@@ -35,17 +35,18 @@ export default function MPDailyAliases({ data, onPublish }: {
   }
 
   if (data?.view === 'today') {
+    const single = data.aliases.length === 1;
     return (
       <section className={panel}>
         <div>
-          <h2 className="text-sm font-bold text-slate-900 sm:text-base">Alias sugeridos para hoy</h2>
+          <h2 className="text-sm font-bold text-slate-900 sm:text-base">{single ? 'Alias sugerido para hoy' : 'Alias sugeridos para hoy'}</h2>
           <p className="text-xs text-slate-500">{dateLabel(data.today)}</p>
         </div>
-        {data.aliases.length === 2 ? (
+        {data.aliases.length > 0 ? (
           <ul aria-label="Alias de cobro para hoy" className="flex flex-wrap gap-2">
             {data.aliases.map(alias => <li key={alias} className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700">{alias}</li>)}
           </ul>
-        ) : <p className="text-sm text-amber-800">No hay dos alias disponibles dentro de los topes. Consultá con Tesorería.</p>}
+        ) : <p className="text-sm text-amber-800">No hay alias disponibles dentro de los topes. Consultá con Tesorería.</p>}
       </section>
     );
   }
@@ -54,7 +55,7 @@ export default function MPDailyAliases({ data, onPublish }: {
     <section className={panel}>
       <div>
         <h2 className="text-sm font-bold text-slate-900 sm:text-base">Alias diarios para Logística</h2>
-        <p className="text-xs text-slate-500">Revisá la sugerencia automática y los pares publicados por fecha.</p>
+        <p className="text-xs text-slate-500">Revisá la sugerencia automática y los alias publicados por fecha.</p>
       </div>
       {planning ? (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -79,9 +80,9 @@ export default function MPDailyAliases({ data, onPublish }: {
             <h3 className="text-sm font-semibold text-slate-900">Sugerencia para el {dateLabel(plan.date)}</h3>
             <p className="text-xs text-slate-600">Cobros de clientes registrados hoy en las tres cuentas {money(plan.expected)}. Ese importe se usa como estimación para mañana.</p>
           </div>
-          {plan.aliases.length === 2 ? (
+          {plan.aliases.length > 0 ? (
             <>
-              <ul className="grid gap-2 sm:grid-cols-2">
+              <ul className={`grid gap-2 ${plan.aliases.length > 1 ? 'sm:grid-cols-2' : ''}`}>
                 {plan.aliases.map(item => (
                   <li key={item.alias} className="rounded-lg border border-slate-200 bg-white p-2">
                     <div className="text-sm font-semibold text-slate-900">{item.alias}</div>
@@ -89,13 +90,14 @@ export default function MPDailyAliases({ data, onPublish }: {
                   </li>
                 ))}
               </ul>
-              {plan.usesException && <p className="text-xs font-medium text-amber-800">Se usa el tope excepcional de {exceptionLimitLabel} en {exceptionAlias} porque ningún par cubre el importe estimado con los topes habituales.</p>}
+              {plan.aliases.length === 1 && !plan.usesException && <p className="text-xs text-slate-600">Se sugiere un único alias para concentrar los cobros del día en la cuenta con mayor margen disponible.</p>}
+              {plan.usesException && <p className="text-xs font-medium text-amber-800">Se usa el tope excepcional de {exceptionLimitLabel} en {exceptionAlias} porque los topes habituales no cubren el importe estimado.</p>}
               <button type="button" disabled={publishing} onClick={() => void publish(plan)} className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
                 {publishing ? 'Publicando…' : 'Enviar alias a Logística'}
               </button>
-              <p className="text-xs text-slate-600">El par queda publicado en Chequeo de Pagos para esa fecha.</p>
+              <p className="text-xs text-slate-600">{plan.aliases.length === 1 ? 'El alias queda publicado en Chequeo de Pagos para esa fecha.' : 'Los alias quedan publicados en Chequeo de Pagos para esa fecha.'}</p>
             </>
-          ) : <p className="text-sm font-medium text-amber-800">No hay dos cuentas habilitadas con margen suficiente para cubrir el importe estimado.</p>}
+          ) : <p className="text-sm font-medium text-amber-800">No hay cuentas habilitadas con margen suficiente para cubrir el importe estimado.</p>}
         </div>
       )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

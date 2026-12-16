@@ -370,28 +370,28 @@ export async function POST(request: Request) {
       if (!canPlan) return NextResponse.json({ error: 'Acceso denegado' }, { status: 403 });
       const today = treasuryToday();
       const tomorrow = nextAliasDay(today);
-      if (body?.date !== tomorrow || !Array.isArray(body.aliases) || body.aliases.length !== 2) {
+      if (body?.date !== tomorrow || !Array.isArray(body.aliases) || body.aliases.length < 1 || body.aliases.length > 2) {
         return NextResponse.json({ error: 'Actualizá la sugerencia para mañana.' }, { status: 409 });
       }
       const { data: published, error: readError } = await supabaseAdmin.from('mp_daily_aliases')
         .select('aliases').eq('collection_date', tomorrow).maybeSingle();
       if (readError) throw readError;
       if (published) {
-        if (published.aliases[0] === body.aliases[0] && published.aliases[1] === body.aliases[1]) {
+        if (published.aliases.length === body.aliases.length && published.aliases.every((alias: string, index: number) => alias === body.aliases[index])) {
           return NextResponse.json({ success: true });
         }
-        return NextResponse.json({ error: 'Ya hay dos alias publicados para mañana.' }, { status: 409 });
+        return NextResponse.json({ error: 'Ya hay alias publicados para mañana.' }, { status: 409 });
       }
       const accounts = await loadMonthlyAccountIncome(supabaseAdmin, today);
       const plan = suggestDailyAliases(accounts, today);
       const aliases = plan.aliases.map(item => item.alias);
-      if (today !== treasuryToday() || aliases.length !== 2 || aliases.some((alias, index) => alias !== body.aliases[index])) {
+      if (today !== treasuryToday() || aliases.length < 1 || aliases.length > 2 || aliases.length !== body.aliases.length || aliases.some((alias, index) => alias !== body.aliases[index])) {
         return NextResponse.json({ error: 'La sugerencia cambió con los últimos cobros. Revisá los alias actualizados.' }, { status: 409 });
       }
       const { error } = await supabaseAdmin.from('mp_daily_aliases')
         .insert({ collection_date: tomorrow, aliases, published_by: userId });
       if (error?.code === '23505') {
-        return NextResponse.json({ error: 'Ya hay dos alias publicados para mañana.' }, { status: 409 });
+        return NextResponse.json({ error: 'Ya hay alias publicados para mañana.' }, { status: 409 });
       }
       if (error) throw error;
       return NextResponse.json({ success: true });
