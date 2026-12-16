@@ -10,8 +10,10 @@ test('Telegram warns strongly at 40M and repeats neither account nor milestone',
  assert.equal((await alerts.checkMonthlyIncomeAlerts()).sent,4);assert.equal((await alerts.checkMonthlyIncomeAlerts()).sent,0);accounts=[account('A',40000000),account('B',10000000)];assert.equal((await alerts.checkMonthlyIncomeAlerts()).sent,1);assert.match(messages.at(-1).text,/🚨 ATENCIÓN/);assert.equal(messages.at(-1).chat_id,'test');
  accounts=[account('C',10000000)];reject=true;await assert.rejects(alerts.checkMonthlyIncomeAlerts(),/Telegram rechazó/);assert.equal([...records.values()].filter(r=>r.account_id==='C'&&r.status==='sent').length,0);reject=false;await new Promise(resolve=>setTimeout(resolve,2));assert.equal((await alerts.checkMonthlyIncomeAlerts()).sent,1);
  accounts=[account('cesara_daiana_010_mp',40_000_000)];
- assert.equal((await alerts.checkMonthlyIncomeAlerts()).sent,3);
- assert.match(messages.at(-2).text,/TOPE DE \$20M.*\n[\s\S]*hasta \$30M/);
- assert.match(messages.at(-1).text,/TOPE DE \$30M/);
+ assert.equal((await alerts.checkMonthlyIncomeAlerts()).sent,4);
+ assert.doesNotMatch(messages.at(-3).text,/🚨 ATENCIÓN/);
+ assert.match(messages.at(-2).text,/TOPE DE \$30M.*\n[\s\S]*hasta \$40M/);
+ assert.match(messages.at(-1).text,/TOPE DE \$40M/);
+ assert.match(messages.at(-1).text,/Evitar nuevos ingresos/);
  assert.doesNotMatch(messages.at(-1).text,/50M/);
 });

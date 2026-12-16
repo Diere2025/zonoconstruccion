@@ -4,7 +4,7 @@ import { getMPPaymentDayBounds } from './mpPaymentDate';
 export const MP_ALIAS_LIMITS = [
   { id: 'diegozono_mp', alias: 'diegozono.mp', limit: 40_000_000 },
   { id: 'pagoszono_26', alias: 'pagoszono.26', limit: 40_000_000 },
-  { id: 'cesara_daiana_010_mp', alias: 'cobroszono', limit: 20_000_000, overflowLimit: 30_000_000 },
+  { id: 'cesara_daiana_010_mp', alias: 'cobroszono', limit: 30_000_000, overflowLimit: 40_000_000 },
 ];
 
 export type PublishedAliasDay = { date: string; aliases: string[] };

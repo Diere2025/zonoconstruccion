@@ -1,13 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import type { AliasPlan, DailyAliases } from '@/lib/mpDailyAliases';
+import { MP_ALIAS_LIMITS, type AliasPlan, type DailyAliases } from '@/lib/mpDailyAliases';
 
 const dateLabel = (date: string) => date.split('-').reverse().join('/');
 const money = (amount: number) => new Intl.NumberFormat('es-AR', {
   style: 'currency', currency: 'ARS', maximumFractionDigits: 2,
 }).format(amount);
 const panel = 'space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5';
+const exceptionPolicy = MP_ALIAS_LIMITS.find(item => item.overflowLimit);
+const exceptionLimitLabel = exceptionPolicy?.overflowLimit ? `$${exceptionPolicy.overflowLimit / 1_000_000}M` : '$40M';
+const exceptionAlias = exceptionPolicy?.alias ?? 'cobroszono';
 
 export default function MPDailyAliases({ data, onPublish }: {
   data: DailyAliases | null;
@@ -86,7 +89,7 @@ export default function MPDailyAliases({ data, onPublish }: {
                   </li>
                 ))}
               </ul>
-              {plan.usesException && <p className="text-xs font-medium text-amber-800">Se usa el tope excepcional de $30M en cobroszono porque ningún par cubre el importe estimado con los topes habituales.</p>}
+              {plan.usesException && <p className="text-xs font-medium text-amber-800">Se usa el tope excepcional de {exceptionLimitLabel} en {exceptionAlias} porque ningún par cubre el importe estimado con los topes habituales.</p>}
               <button type="button" disabled={publishing} onClick={() => void publish(plan)} className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
                 {publishing ? 'Publicando…' : 'Enviar alias a Logística'}
               </button>

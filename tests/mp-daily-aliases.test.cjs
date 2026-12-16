@@ -29,15 +29,19 @@ test('prefers accounts with less progress toward their monthly ceilings', () => 
   assert.equal(plan.usesException, false);
 });
 
-test('uses the 30M exception only if needed and blocks publication without two eligible accounts', () => {
-  const normal = suggestDailyAliases(amounts([38e6, 37e6, 20e6], 5e6), asOf);
+test('uses the 40M exception only if needed and blocks publication without two eligible accounts', () => {
+  const withinRegular = suggestDailyAliases(amounts([38e6, 37e6, 20e6], 5e6), asOf);
+  assert.deepEqual(aliasesOf(withinRegular), ['cobroszono', 'pagoszono.26']);
+  assert.equal(withinRegular.usesException, false);
+  assert.equal(withinRegular.aliases.find(item => item.alias === 'cobroszono').limit, 30e6);
+  const normal = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 5e6), asOf);
   assert.deepEqual(aliasesOf(normal), ['pagoszono.26', 'diegozono.mp']);
   assert.equal(normal.usesException, false);
-  const exception = suggestDailyAliases(amounts([38e6, 37e6, 20e6], 5e6 + 0.01), asOf);
+  const exception = suggestDailyAliases(amounts([38e6, 37e6, 30e6], 5e6 + 0.01), asOf);
   assert.equal(exception.usesException, true);
-  assert.equal(exception.aliases.find(item => item.alias === 'cobroszono').limit, 30e6);
-  assert.equal(suggestDailyAliases(amounts([40e6, 39e6, 30e6], 1), asOf).aliases.length, 0);
-  assert.equal(suggestDailyAliases(amounts([38e6, 39e6, 30e6], 3e6 + 0.01), asOf).aliases.length, 0);
+  assert.equal(exception.aliases.find(item => item.alias === 'cobroszono').limit, 40e6);
+  assert.equal(suggestDailyAliases(amounts([40e6, 39e6, 40e6], 1), asOf).aliases.length, 0);
+  assert.equal(suggestDailyAliases(amounts([38e6, 39e6, 40e6], 3e6 + 0.01), asOf).aliases.length, 0);
   const inactive = amounts([40e6, 39e6, 10e6], 1);
   inactive[2].isActive = false;
   assert.equal(suggestDailyAliases(inactive, asOf).aliases.length, 0);
@@ -45,7 +49,7 @@ test('uses the 30M exception only if needed and blocks publication without two e
 
 test('resets the ceilings for tomorrow at month and year rollover', () => {
   const lastDay = '2026-12-31';
-  const plan = suggestDailyAliases(amounts([40e6, 40e6, 30e6], 2e6, lastDay), lastDay);
+  const plan = suggestDailyAliases(amounts([40e6, 40e6, 40e6], 2e6, lastDay), lastDay);
   assert.equal(plan.date, '2027-01-01');
   assert.equal(plan.expected, 2e6);
   assert.deepEqual(aliasesOf(plan), ['diegozono.mp', 'pagoszono.26']);
