@@ -103,9 +103,9 @@ export const erpModules: ErpModule[] = [
     { id: "compras-1", name: "Órdenes de Compra", href: "/admin/compras?tab=purchase_orders", icon: ClipboardList, allowedRoles: ['admin', 'compras', 'administracion'] },
     { id: "compras-2", name: "Asistente de Compra", href: "/admin/compras?tab=purchase_calculator", icon: ShoppingCart, allowedRoles: ['admin', 'compras'] },
     { id: "compras-3", name: "Alertas de Costos", href: "/admin/compras?tab=alerts", icon: AlertTriangle, allowedRoles: ['admin', 'compras'] },
-    { id: "compras-4", name: "Proveedores", href: "/admin/compras?tab=suppliers", icon: Users, adminOnly: true },
-    { id: "compras-5", name: "Listas de Proveedores", href: "/admin/compras?tab=pricelists", icon: FileSpreadsheet, adminOnly: true },
-    { id: "compras-7", name: "Recepción de Remitos", href: "/admin/compras?tab=receptions", icon: PackageCheck, adminOnly: true },
+    { id: "compras-4", name: "Proveedores", href: "/admin/compras?tab=suppliers", icon: Users, allowedRoles: ['admin', 'compras'] },
+    { id: "compras-5", name: "Listas de Proveedores", href: "/admin/compras?tab=pricelists", icon: FileSpreadsheet, allowedRoles: ['admin', 'compras'] },
+    { id: "compras-7", name: "Recepción de Remitos", href: "/admin/compras?tab=receptions", icon: PackageCheck, allowedRoles: ['admin', 'compras'] },
     { id: "compras-8", name: "Historial de Compras", href: "/admin/compras?tab=purchases_history", icon: Clock, adminOnly: true },
     { id: "compras-9", name: "Precios y Fórmulas", href: "/admin/compras?tab=relations", icon: Calculator, adminOnly: true },
   ] },
@@ -113,7 +113,7 @@ export const erpModules: ErpModule[] = [
     { id: "produccion-1", name: "Control de Producción", href: "/admin/produccion", icon: Factory, adminOnly: true },
     { id: "produccion-2", name: "Órdenes de Producción", href: "/admin/compras?tab=production", icon: ClipboardList, adminOnly: true },
     { id: "produccion-3", name: "Recetas de Producción", href: "/admin/compras?tab=boms", icon: Boxes, adminOnly: true },
-    { id: "produccion-4", name: "Insumos / Stock", href: "/admin/compras?tab=insumos", icon: Layers, adminOnly: true },
+    { id: "produccion-4", name: "Insumos / Stock", href: "/admin/compras?tab=insumos", icon: Layers, allowedRoles: ['admin', 'compras'] },
     { id: "produccion-5", name: "Explorador de Recetas", href: "/admin/compras?tab=bom_explorer", icon: Database, adminOnly: true },
     { id: "produccion-6", name: "Fabricar o Comprar", href: "/admin/compras?tab=make_vs_buy", icon: Calculator, adminOnly: true },
     { id: "produccion-7", name: "Stock de Fábrica", href: "/admin/stock-fabrica", icon: Layers, adminOnly: true },
@@ -156,6 +156,8 @@ export function defaultErpModules(identity: NavigationIdentity): ErpModule[] {
     if (link.href === '/incidencias' || link.href === '/solicitudes-logistica') return true;
     if (specialized) return Boolean(link.allowedRoles?.some(role => roles.includes(role)));
     if (restrictedSeller && !admin) {
+      const extraRoles = roles.filter(role => role !== 'seller');
+      if (extraRoles.length > 0 && link.allowedRoles?.some(role => extraRoles.includes(role))) return true;
       const wholesale = canUseWholesale && [
         '/vendedores/pedidos?tab=form&client_type=mayoristas',
         '/vendedores/pedidos?tab=list&list_type=todos&status=Todos&client_type=mayoristas',

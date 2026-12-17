@@ -449,7 +449,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
     if (path === '/admin/compras') {
       const tab = new URLSearchParams(search).get('tab') || 'purchase_orders';
       if (hasRole('compras')) {
-        return ['purchase_orders', 'purchase_calculator', 'alerts'].includes(tab);
+        return ['suppliers', 'pricelists', 'purchase_orders', 'receptions', 'purchase_calculator', 'alerts', 'insumos'].includes(tab);
       }
       if (hasRole('administracion')) {
         return tab === 'purchase_orders';
@@ -486,6 +486,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
         (pathname === '/vendedores/clientes' && query.includes('client_type=mayoristas')) ||
         (pathname.startsWith('/vendedores/pedidos') && query.includes('client_type=mayoristas'));
       const isRestrictedRouteAllowed =
+        (userRoles.some(role => role !== 'seller') && canAccessSpecializedRoute(pathname, query)) ||
         pathname === '/admin/cobros-mp' ||
         pathname === '/vendedores' ||
         pathname === '/vendedores/presupuestos' ||

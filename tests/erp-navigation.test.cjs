@@ -35,6 +35,25 @@ test('specialized roles keep their authorized links and multi-role users receive
   assert.deepEqual(Array.from(urls(visibleErpModules(identity(['fletero'])))).sort(), ['/admin/cobros-mp', '/incidencias', '/solicitudes-logistica', '/vendedores/retiros-empleados'].sort());
 });
 
+test('restricted sellers with compras role receive compras links alongside commercial routes', () => {
+  const mixed = urls(visibleErpModules(identity(['seller', 'compras'], true, true)));
+  for (const href of [
+    '/admin/compras?tab=purchase_orders',
+    '/admin/compras?tab=receptions',
+    '/admin/compras?tab=suppliers',
+    '/admin/compras?tab=pricelists',
+    '/admin/compras?tab=insumos',
+    '/admin/compras?tab=purchase_calculator',
+    '/admin/compras?tab=alerts',
+    '/admin/stock',
+    '/vendedores',
+  ]) {
+    assert.ok(mixed.includes(href), href);
+  }
+  assert.ok(!mixed.includes('/admin/dashboard'));
+  assert.ok(!mixed.includes('/admin/compras?tab=relations'));
+});
+
 test('restricted sellers receive wholesale links only when individually enabled', () => {
   const restricted = urls(visibleErpModules(identity(['seller'], true)));
   assert.ok(restricted.includes('/vendedores'));
