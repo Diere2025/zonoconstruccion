@@ -156,8 +156,7 @@ export function defaultErpModules(identity: NavigationIdentity): ErpModule[] {
     if (link.href === '/incidencias' || link.href === '/solicitudes-logistica') return true;
     if (specialized) return Boolean(link.allowedRoles?.some(role => roles.includes(role)));
     if (restrictedSeller && !admin) {
-      const extraRoles = roles.filter(role => role !== 'seller');
-      if (extraRoles.length > 0 && link.allowedRoles?.some(role => extraRoles.includes(role))) return true;
+      if (link.allowedRoles?.some(role => role !== 'seller' && roles.includes(role))) return true;
       const wholesale = canUseWholesale && [
         '/vendedores/pedidos?tab=form&client_type=mayoristas',
         '/vendedores/pedidos?tab=list&list_type=todos&status=Todos&client_type=mayoristas',
