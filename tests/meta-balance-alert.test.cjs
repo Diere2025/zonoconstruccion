@@ -375,6 +375,7 @@ test('09:00 runs once per day for Cargas Publi, independently of the 10:00 repor
   const fake = suggestionMeta([[{ date_start: '2026-12-18', spend: '500000' }], [], []]);
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (String(url).includes('api.telegram.org')) {
+      assert.equal(options.redirect, 'manual');
       sent.push(JSON.parse(options.body));
       return Response.json({ ok: true, result: { message_id: sent.length } });
     }
@@ -408,14 +409,16 @@ test('09:00 runs once per day for Cargas Publi, independently of the 10:00 repor
   assert.doesNotMatch(sent[1].text, /alias para transferir/);
 });
 
-test('retries incomplete Meta data and explicit Telegram failures without duplicating an uncertain send', async t => {
+test('recovers incomplete Meta data, Telegram rejections and one unconfirmed delivery using the same amounts', async t => {
   const { DailyDelivery } = await import('../workers/zono-meta-balance/index.mjs');
   const fake = suggestionMeta([[{ date_start: '2026-12-16', spend: '500000' }], [], []]);
   let outcome = 'incomplete', posts = 0;
+  const notices = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (outcome === 'incomplete') return Response.json({ error: {} }, { status: 503 });
     if (!String(url).includes('api.telegram.org')) return fake(url);
     posts++;
+    notices.push(JSON.parse(options.body).text);
     assert.equal(JSON.parse(options.body).chat_id, '-5047377786');
     if (outcome === 'timeout') throw Error('timeout');
     if (outcome === 'rejected') return Response.json({ ok: false, error_code: 429 }, { status: 429 });
@@ -438,6 +441,19 @@ test('retries incomplete Meta data and explicit Telegram failures without duplic
   storage.clear();
   outcome = 'timeout';
   await assert.rejects(run(20), /no confirmó/);
-  await run(25);
+  await run(20);
   assert.equal(posts, 3);
+  outcome = 'ok';
+  await run(25);
+  await run(30);
+  assert.equal(posts, 4);
+  assert.match(notices[3], /Reenvío.*no la repitan/);
+  assert.ok(notices[3].endsWith(notices[2]));
+  assert.equal(storage.get('delivery').state, 'sent');
+  storage.clear();
+  outcome = 'timeout';
+  await assert.rejects(run(35), /no confirmó/);
+  await assert.rejects(run(40), /no confirmó/);
+  await run(45);
+  assert.equal(posts, 6);
 });
