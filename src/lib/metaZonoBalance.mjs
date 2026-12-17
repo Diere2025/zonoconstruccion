@@ -133,9 +133,14 @@ export async function buildRechargeSuggestion(token, fetcher = fetch, now = new 
     const date = day => day.slice(5).split('-').reverse().join('/');
     const label = period.since === period.until ? 'día anterior (' + date(period.since) + ')'
       : 'sábado y domingo (' + date(period.since) + ' y ' + date(period.until) + ')';
-    const credited = accounts.some(a => a.credited === null) ? 'Sin confirmar · Revisar /cargas'
-      : formatExactPesos(accounts.reduce((sum, a) => sum + a.credited, 0) / 100);
-    const summary = 'Carga ' + label + ': <b>' + credited + '</b> (Corroborar)\n' +
+    let credited = '<b>Sin confirmar · Revisar /cargas</b>';
+    if (accounts.every(a => a.credited !== null)) {
+      const netCents = accounts.reduce((sum, a) => sum + a.credited, 0);
+      const feeCents = Math.round(netCents * 5 / 100);
+      credited = '<b>' + formatExactPesos(netCents / 100) + '</b> netos · <b>' +
+        formatExactPesos((netCents + feeCents) / 100) + '</b> con fee del 5% (Corroborar)';
+    }
+    const summary = 'Carga ' + label + ': ' + credited + '\n' +
       'Gasto ' + label + ': <b>' + formatExactPesos(spend / 100) + '</b>';
     if (!net) return summary + '\nCarga sugerida hoy: <b>$0</b>. No hace falta pedir alias.';
     const items = splitRecharge(accounts, gross);

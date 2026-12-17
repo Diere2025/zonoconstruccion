@@ -337,13 +337,17 @@ test('/sugerir rounds once, then adds 5%, with the same split as /cargar and a c
   assert.deepEqual(ranges, Array(3).fill({ since: '2026-12-15', until: '2026-12-15' }));
   assert.match(result, /Gasto día anterior \(15\/12\): <b>\$1\.004\.999,99/);
   assert.match(result, /Carga sugerida hoy: <b>\$1\.050\.000/);
-  assert.match(result, /^Carga día anterior \(15\/12\): <b>\$1\.200\.000<\/b> \(Corroborar\)/);
+  assert.equal(result.split('\n')[0], 'Carga día anterior (15/12): <b>$1.200.000</b> netos · <b>$1.260.000</b> con fee del 5% (Corroborar)');
   assert.match(result, /Saldo puro: \$1\.000\.000\nFee 5%: \$50\.000/);
   assert.match(result, /<pre>.*alias para transferir \$1\.050\.000/);
   const manual = await zonoBalance.buildRechargeReply('/cargar 1050000', 'fake', fetcher, now);
   assert.ok(result.includes(manual.replaceAll(/<\/?b>/g, '')));
+  activities.splice(0, 3, [credit(452380.95)], [credit(400000)], [credit(100000)]);
+  const exact = await zonoBalance.buildRechargeSuggestion('fake', fetcher, now);
+  assert.equal(exact.split('\n')[0], 'Carga día anterior (15/12): <b>$952.380,95</b> netos · <b>$1.000.000</b> con fee del 5% (Corroborar)');
   activities[1] = null;
-  assert.match(await zonoBalance.buildRechargeSuggestion('fake', fetcher, now), /Sin confirmar · Revisar \/cargas/);
+  const partial = await zonoBalance.buildRechargeSuggestion('fake', fetcher, now);
+  assert.equal(partial.split('\n')[0], 'Carga día anterior (15/12): <b>Sin confirmar · Revisar /cargas</b>');
 });
 
 test('Monday includes Saturday and Sunday, even across month boundaries, Sunday makes no queries', async () => {
