@@ -16,11 +16,42 @@ async function readPages(account, edge, params, token, fetcher) {
     if (url.origin !== 'https://graph.facebook.com') throw Error('Paginación inválida');
     const response = await fetcher(url, { cache: 'no-store', headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
     const page = await response.json();
-    if (!response.ok || !Array.isArray(page.data)) throw Error('Presupuestos sin confirmar');
+    if (!response.ok || page.error || !Array.isArray(page.data)) throw Error('Datos de Meta sin confirmar');
     rows.push(...page.data);
     url = page.paging?.next ? new URL(page.paging.next) : null;
   }
   return rows;
+}
+
+export function rechargePeriod(now) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const get = type => parts.find(p => p.type === type).value;
+  const today = Date.UTC(+get('year'), +get('month') - 1, +get('day'));
+  const weekday = new Date(today).getUTCDay();
+  if (!weekday) return null;
+  const ago = n => new Date(today - n * 86400000).toISOString().slice(0, 10);
+  return { since: ago(weekday === 1 ? 2 : 1), until: ago(1) };
+}
+
+export async function readSpendCents(id, period, token, fetcher) {
+  const rows = await readPages(id, 'insights', {
+    fields: 'date_start,spend', level: 'account', time_increment: '1', time_range: JSON.stringify(period),
+  }, token, fetcher);
+  const seen = new Set();
+  let total = 0;
+  for (const { date_start: day, spend } of rows) {
+    if ((day !== period.since && day !== period.until) || seen.has(day) ||
+        !/^\d+(?:\.\d{1,2})?$/.test(String(spend))) throw Error('Gasto diario inválido');
+    seen.add(day);
+    total += Math.round(Number(spend) * 100);
+  }
+  if (!Number.isSafeInteger(total)) throw Error('Gasto diario inválido');
+  return total;
+}
+
+export function roundedRecharge(spendCents) {
+  const units = Math.round(spendCents / (step * 100));
+  return { net: units * step, gross: units * grossStep };
 }
 
 export async function readRechargeDemand(id, token, fetcher, now, dailyOnly = false) {

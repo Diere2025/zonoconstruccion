@@ -9,7 +9,7 @@ preview_urls = false
 enabled = true
 
 [triggers]
-crons = ["0 13 * * *"]
+crons = ["0 12 * * MON-SAT", "0 13 * * *"]
 
 [vars]
 META_API_VERSION = "v21.0"

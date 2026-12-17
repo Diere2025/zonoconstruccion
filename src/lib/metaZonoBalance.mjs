@@ -1,4 +1,4 @@
-import { calculateRechargePlan, formatExactPesos, formatPesos, readRechargeDemand, splitRecharge } from './metaRecharge.mjs';
+import { calculateRechargePlan, formatExactPesos, formatPesos, readRechargeDemand, readSpendCents, rechargePeriod, roundedRecharge, splitRecharge } from './metaRecharge.mjs';
 export { calculateRechargePlan, rechargeNotice } from './metaRecharge.mjs';
 
 export const zonoAccounts = [
@@ -67,7 +67,7 @@ function creditedPayments(activities) {
  */
 export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistory = false, dailyOnly = false, fetcher = fetch, now = new Date(), onActivities }) {
   const url = new URL(`https://graph.facebook.com/v24.0/${id}`);
-  url.searchParams.set('fields', `id,currency,balance,amount_spent,spend_cap,is_prepay_account,${activityFields}`);
+  url.searchParams.set('fields', `id,currency,balance,amount_spent,spend_cap,is_prepay_account,${dailyOnly ? 'timezone_name' : activityFields}`);
   const response = await fetcher(url, {
     cache: 'no-store', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000),
   });
@@ -98,7 +98,48 @@ export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistor
     }
   }
 
-  return { id, name, available, pendingBalance, demand, payments };
+  return { id, name, available, pendingBalance, demand, payments, timezone: account.timezone_name };
+}
+
+export async function buildRechargeSuggestion(token, fetcher = fetch, now = new Date()) {
+  const period = rechargePeriod(now);
+  if (!period) return 'Los domingos no se sugiere una carga. El lunes se suma el gasto del sábado y del domingo.';
+  const unavailable = 'No pude confirmar los datos de las tres cuentas en Meta. Volvé a intentar /sugerir en unos minutos.';
+  try {
+    const accounts = await Promise.all(zonoAccounts.map(async account => {
+      const [snapshot, cents] = await Promise.all([
+        fetchZonoAccountSnapshot(account, { token, fetcher, now, dailyOnly: true }),
+        readSpendCents(account.id, period, token, fetcher),
+      ]);
+      if (![timeZone, 'America/Buenos_Aires'].includes(snapshot.timezone)) throw Error('Zona horaria sin confirmar');
+      return { ...snapshot, cents };
+    }));
+    const spend = accounts.reduce((sum, a) => sum + a.cents, 0);
+    const { net, gross } = roundedRecharge(spend);
+    const date = day => day.slice(5).split('-').reverse().join('/');
+    const label = period.since === period.until ? 'Gasto día anterior (' + date(period.since) + ')'
+      : 'Gasto sábado y domingo (' + date(period.since) + ' y ' + date(period.until) + ')';
+    const summary = label + ': <b>' + formatExactPesos(spend / 100) + '</b>';
+    if (!net) return summary + '\nCarga sugerida hoy: <b>$0</b>. No hace falta pedir alias.';
+    const items = splitRecharge(accounts, gross);
+    if (!items) return accounts.every(a => a.demand === 0)
+      ? summary + '\nNo hay presupuestos activos para repartir la carga. Consultá /sugerir cuando se activen las campañas.'
+      : unavailable;
+    const distribution = items.map(item => item.name + ': ' + formatPesos(item.load)).join('\n');
+    return [
+      summary,
+      'Carga sugerida hoy: <b>' + formatPesos(gross) + '</b> con fee incluido',
+      'Saldo puro: ' + formatPesos(net) + ' · Fee 5%: ' + formatPesos(gross - net),
+      '',
+      '<b>Para copiar en DOUBLE+ZONO</b>',
+      '<pre>¡Hola! ¿Me pasan el alias para transferir ' + formatPesos(gross) + ' con el fee incluido?',
+      '',
+      'Distribución del saldo puro:',
+      distribution + '</pre>',
+    ].join('\n');
+  } catch {
+    return unavailable;
+  }
 }
 
 export async function buildRechargeReply(text, token, fetcher = fetch, now = new Date()) {

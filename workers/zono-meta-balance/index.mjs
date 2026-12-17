@@ -1,6 +1,7 @@
-import { buildZonoTelegramReport } from '../../src/lib/metaZonoBalance.mjs';
+import { buildRechargeSuggestion, buildZonoTelegramReport } from '../../src/lib/metaZonoBalance.mjs';
 
 const chatId = '-5169896257';
+const rechargeChatId = '-5047377786';
 const timezone = 'America/Argentina/Buenos_Aires';
 
 async function requestJson(url, service, options = {}) {
@@ -29,9 +30,14 @@ export async function getNotice(env, now = new Date()) {
 export class DailyDelivery {
   constructor(ctx, env) { this.storage = ctx.storage; this.env = env; }
 
-  async fetch() {
+  async fetch(request) {
     if (await this.storage.get('delivery')) return Response.json({ skipped: true });
-    const notice = await getNotice(this.env);
+    const url = new URL(request.url);
+    const suggestion = url.pathname === '/sugerir';
+    const now = suggestion ? new Date(Number(url.searchParams.get('at'))) : new Date();
+    const notice = suggestion
+      ? { text: await buildRechargeSuggestion(this.env.META_ZONO_ACCESS_TOKEN, fetch, now), parseMode: 'HTML', urgent: false }
+      : await getNotice(this.env, now);
     const claimed = await this.storage.transaction(async tx => {
       if (await tx.get('delivery')) return false;
       await tx.put('delivery', { state: 'attempted' });
@@ -42,7 +48,7 @@ export class DailyDelivery {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        chat_id: chatId,
+        chat_id: suggestion ? rechargeChatId : chatId,
         text: notice.text,
         parse_mode: notice.parseMode,
         disable_notification: false,
@@ -54,16 +60,21 @@ export class DailyDelivery {
   }
 }
 
-export default {
+const worker = {
   async scheduled(controller, env) {
     const scheduled = new Date(controller.scheduledTime);
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(scheduled);
     const part = type => parts.find(p => p.type === type).value;
-    if (part('hour') !== '10' || part('minute') !== '00') throw new Error('El aviso debe programarse a las 10:00 de Buenos Aires.');
+    const suggestion = part('hour') === '09';
+    if ((!suggestion && part('hour') !== '10') || part('minute') !== '00') throw new Error('Horario de aviso inválido.');
     const day = `${part('year')}-${part('month')}-${part('day')}`;
-    const delivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName(day));
-    const response = await delivery.fetch('https://daily-delivery.internal/');
+    if (suggestion && new Date(day).getUTCDay() === 0) return;
+    const key = suggestion ? 'sugerir:' + day : day;
+    const delivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName(key));
+    const response = await delivery.fetch('https://daily-delivery.internal/' + (suggestion ? 'sugerir?at=' + scheduled.getTime() : ''));
     if (!response.ok) throw new Error('Falló el aviso de saldo diario.');
     console.log('Aviso de saldo:', await response.json());
   },
 };
+
+export default worker;

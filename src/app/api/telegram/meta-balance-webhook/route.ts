@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { captureSupportTelegramGroup, handleSupportTelegramCommand } from '@/lib/support/telegram';
-import { buildRechargeReply, buildZonoTelegramReport, zonoAccounts } from '@/lib/metaZonoBalance.mjs';
+import { buildRechargeReply, buildRechargeSuggestion, buildZonoTelegramReport, zonoAccounts } from '@/lib/metaZonoBalance.mjs';
 import { createMetaServiceClient, extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
 
 export const runtime = 'edge';
@@ -76,7 +76,12 @@ async function sendAccountReply(chatId: string, showHistory: boolean, replyToMes
   if (!zonoToken || !botToken) throw new Error('Faltan credenciales de Meta o Telegram.');
 
   const report = rechargeText
-    ? { text: await buildRechargeReply(rechargeText, zonoToken, fetch), parseMode: 'HTML' }
+    ? {
+      text: /^\/sugerir/i.test(rechargeText)
+        ? await buildRechargeSuggestion(zonoToken, fetch, new Date())
+        : await buildRechargeReply(rechargeText, zonoToken, fetch),
+      parseMode: 'HTML',
+    }
     : await buildZonoTelegramReport({
       token: zonoToken,
       showHistory,
@@ -137,7 +142,10 @@ export async function POST(request: Request) {
   const text = message?.text?.trim() || '';
   const rechargeGroup = message?.chat?.title?.trim() === 'Cargas Publi'
     && ['group', 'supergroup'].includes(message.chat.type || '') && /^-\d+$/.test(chatId);
-  const rechargeRequest = rechargeGroup && /^\/cargar(?:@ModificacionesZono_Bot)?(?:\s|$)/i.test(text);
+  const rechargeRequest = rechargeGroup && (
+    /^\/cargar(?:@ModificacionesZono_Bot)?(?:\s|$)/i.test(text) ||
+    /^\/sugerir(?:@ModificacionesZono_Bot)?$/i.test(text)
+  );
   const balanceRequest = targetChat && isBalanceRequest(message?.text || '');
   const historyRequest = (targetChat || rechargeGroup) && isHistoryRequest(text);
   console.log('[Telegram webhook update]', {

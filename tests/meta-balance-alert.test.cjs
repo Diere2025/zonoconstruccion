@@ -127,6 +127,9 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   };
 
   const { POST } = loadWebhook({
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : ['2026-12-16T12:00:00Z'])); }
+    },
     process: {
       env: {
         META_ZONO_ACCESS_TOKEN: 'zono-token',
@@ -207,9 +210,15 @@ test('Telegram /cargas and /saldo only query ARS ZONO accounts and format clean 
   assert.equal(distribution.chat_id, '-789');
   assert.equal(distribution.reply_to_message_id, 45);
   assert.equal(distribution.text, '<b>1-ZONO:</b> $90.000\n<b>2-ZONO:</b> $620.000\n<b>3-ZONO:</b> $290.000');
+  for (const account of [zonoAccount, secondZonoAccount, thirdZonoAccount]) account.timezone_name = 'America/Buenos_Aires';
+  await send('/sugerir@ModificacionesZono_Bot', '-789');
+  assert.match(messages.pop().text, /Gasto día anterior \(15\/12\).*\$0/);
+  await send('/sugerir@OtroBot', '-789');
+  await send('/sugerir', '-456');
   await send('/cargar -200', '-789');
   assert.match(messages.pop().text, /Usá \/cargar/);
   owner = 42;
+  await send('/sugerir', '-789');
   await send('/historial', '-789');
   await send('/cargas', '-789');
   await send('/cargar $1050000', '-789');
@@ -287,4 +296,101 @@ test('buildZonoTelegramReport formats recharge-needed and urgent alerts with tim
   assert.match(report.text, /Total a transferir: <b>\$997\.500<\/b>/);
   assert.match(report.text, /Faltante por tope diario: <b>\$50\.000<\/b>/);
   assert.match(report.text, /Actualizado: 05\/12\/2026 10:00 · \/cargas$/);
+});
+
+function suggestionMeta(rows, ranges = []) {
+  return async url => {
+    const [, , id, edge] = url.pathname.split('/');
+    const index = zonoBalance.zonoAccounts.findIndex(a => a.id === id);
+    assert.ok(index >= 0);
+    if (edge === 'insights') {
+      assert.equal(url.searchParams.get('level'), 'account');
+      assert.equal(url.searchParams.get('time_increment'), '1');
+      ranges.push(JSON.parse(url.searchParams.get('time_range')));
+      return Response.json({ data: rows[index] });
+    }
+    if (edge === 'adsets') {
+      return Response.json({ data: [{ id: 's', status: 'ACTIVE', campaign: {
+        id: 'c', effective_status: 'ACTIVE', daily_budget: [50000000, 40000000, 10000000][index],
+      } }] });
+    }
+    return Response.json({ id, currency: 'ARS', timezone_name: 'America/Argentina/Buenos_Aires',
+      is_prepay_account: true, amount_spent: '0', spend_cap: [50000000, 40000000, 10000000][index] });
+  };
+}
+
+test('/sugerir rounds once, then adds 5%, with the same split as /cargar and a copyable alias request', async () => {
+  const now = new Date('2026-12-17T02:59:59Z');
+  const ranges = [];
+  const fetcher = suggestionMeta(['498800.33', '401700.67', '104498.99'].map(spend =>
+    [{ date_start: '2026-12-15', spend }]), ranges);
+  const result = await zonoBalance.buildRechargeSuggestion('fake', fetcher, now);
+  assert.deepEqual(ranges, Array(3).fill({ since: '2026-12-15', until: '2026-12-15' }));
+  assert.match(result, /Gasto día anterior \(15\/12\): <b>\$1\.004\.999,99/);
+  assert.match(result, /Carga sugerida hoy: <b>\$1\.050\.000/);
+  assert.match(result, /Saldo puro: \$1\.000\.000 · Fee 5%: \$50\.000/);
+  assert.match(result, /<pre>.*alias para transferir \$1\.050\.000/);
+  const manual = await zonoBalance.buildRechargeReply('/cargar 1050000', 'fake', fetcher, now);
+  assert.ok(result.includes(manual.replaceAll(/<\/?b>/g, '')));
+});
+
+test('Monday includes Saturday and Sunday, even across month boundaries, Sunday makes no queries', async () => {
+  const ranges = [];
+  const now = new Date('2027-02-01T03:00:00Z');
+  const rows = [[{ date_start: '2027-01-30', spend: '1000000' }], [], [{ date_start: '2027-01-31', spend: '5000' }]];
+  const fetcher = suggestionMeta(rows, ranges);
+  const sun = await zonoBalance.buildRechargeSuggestion('fake', fetcher, new Date(now.getTime() - 1));
+  assert.match(sun, /domingos/);
+  assert.equal(ranges.length, 0);
+  const monday = await zonoBalance.buildRechargeSuggestion('fake', fetcher, now);
+  assert.deepEqual(ranges, Array(3).fill({ since: '2027-01-30', until: '2027-01-31' }));
+  assert.match(monday, /sábado y domingo \(30\/01 y 31\/01\): <b>\$1\.005\.000/);
+  assert.match(monday, /Carga sugerida hoy: <b>\$1\.060\.500/);
+  rows[2] = [];
+  assert.match(await zonoBalance.buildRechargeSuggestion('fake', fetcher, now), /Carga sugerida hoy: <b>\$1\.050\.000/);
+  for (const invalid of [undefined, rows[0].concat(rows[0]), [{ date_start: '2027-01-31', spend: '-1' }]]) {
+    rows[2] = invalid;
+    const failed = await zonoBalance.buildRechargeSuggestion('fake', fetcher, now);
+    assert.match(failed, /No pude confirmar/);
+    assert.doesNotMatch(failed, /alias|\$/);
+  }
+});
+
+test('09:00 runs once per day for Cargas Publi, independently of the 10:00 report', async t => {
+  const { default: worker, DailyDelivery } = await import('../workers/zono-meta-balance/index.mjs');
+  const sent = [];
+  const objects = new Map();
+  const fake = suggestionMeta([[{ date_start: '2026-12-18', spend: '500000' }], [], []]);
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url).includes('api.telegram.org')) {
+      sent.push(JSON.parse(options.body));
+      return Response.json({ ok: true, result: { message_id: sent.length } });
+    }
+    return fake(url);
+  });
+  const env = { META_ZONO_ACCESS_TOKEN: 'fake', LOGISTICS_TELEGRAM_BOT_TOKEN: 'fake', DAILY_DELIVERY: {
+    idFromName: key => key,
+    get(key) {
+      if (!objects.has(key)) {
+        const storage = new Map();
+        storage.transaction = fn => fn(storage);
+        storage.put = storage.set.bind(storage);
+        const obj = new DailyDelivery({ storage }, env);
+        objects.set(key, { fetch: url => obj.fetch(new Request(url)) });
+      }
+      return objects.get(key);
+    },
+  } };
+  const run = time => worker.scheduled({ scheduledTime: Date.parse(time) }, env);
+  await run('2026-12-20T12:00:00Z');
+  assert.equal(sent.length, 0);
+  await run('2026-12-19T12:00:00Z');
+  await run('2026-12-19T12:00:00Z');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chat_id, '-5047377786');
+  assert.match(sent[0].text, /alias para transferir \$525\.000/);
+  await run('2026-12-19T13:00:00Z');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].chat_id, '-5169896257');
+  assert.doesNotMatch(sent[1].text, /alias para transferir/);
 });
