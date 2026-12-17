@@ -386,6 +386,7 @@ test('09:00 runs once per day for Cargas Publi, independently of the 10:00 repor
   assert.equal(sent.length, 0);
   await run('2026-12-19T12:00:00Z');
   await run('2026-12-19T12:00:00Z');
+  await run('2026-12-19T12:05:00Z');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chat_id, '-5047377786');
   assert.match(sent[0].text, /alias para transferir \$525\.000/);
@@ -393,4 +394,38 @@ test('09:00 runs once per day for Cargas Publi, independently of the 10:00 repor
   assert.equal(sent.length, 2);
   assert.equal(sent[1].chat_id, '-5169896257');
   assert.doesNotMatch(sent[1].text, /alias para transferir/);
+});
+
+test('retries incomplete Meta data and explicit Telegram failures without duplicating an uncertain send', async t => {
+  const { DailyDelivery } = await import('../workers/zono-meta-balance/index.mjs');
+  const fake = suggestionMeta([[{ date_start: '2026-12-16', spend: '500000' }], [], []]);
+  let outcome = 'incomplete', posts = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (outcome === 'incomplete') return Response.json({ error: {} }, { status: 503 });
+    if (!String(url).includes('api.telegram.org')) return fake(url);
+    posts++;
+    assert.equal(JSON.parse(options.body).chat_id, '-5047377786');
+    if (outcome === 'timeout') throw Error('timeout');
+    if (outcome === 'rejected') return Response.json({ ok: false, error_code: 429 }, { status: 429 });
+    return Response.json({ ok: true, result: { message_id: 99 } });
+  });
+  const storage = new Map();
+  storage.transaction = fn => fn(storage);
+  storage.put = storage.set.bind(storage);
+  const obj = new DailyDelivery({ storage }, { META_ZONO_ACCESS_TOKEN: 'fake', LOGISTICS_TELEGRAM_BOT_TOKEN: 'fake' });
+  const run = minute => obj.fetch(new Request('https://daily-delivery.internal/sugerir?at=' + (Date.parse('2026-12-17T12:00:00Z') + minute * 60000)));
+  assert.equal((await (await run(0)).json()).pending, true);
+  assert.equal(posts, 0);
+  outcome = 'rejected';
+  await assert.rejects(run(5), /429/);
+  outcome = 'ok';
+  await run(10);
+  await run(15);
+  assert.equal(posts, 2);
+  assert.equal(storage.get('delivery').messageId, 99);
+  storage.clear();
+  outcome = 'timeout';
+  await assert.rejects(run(20), /no confirmó/);
+  await run(25);
+  assert.equal(posts, 3);
 });

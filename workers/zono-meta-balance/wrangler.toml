@@ -9,7 +9,8 @@ preview_urls = false
 enabled = true
 
 [triggers]
-crons = ["0 12 * * MON-SAT", "0 13 * * *"]
+# 09:00 Buenos Aires, with recovery checks during the hour. The worker skips Sundays.
+crons = ["*/5 12 * * *", "0 13 * * *"]
 
 [vars]
 META_API_VERSION = "v21.0"

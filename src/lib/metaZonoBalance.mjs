@@ -101,10 +101,11 @@ export async function fetchZonoAccountSnapshot({ id, name }, { token, showHistor
   return { id, name, available, pendingBalance, demand, payments, timezone: account.timezone_name };
 }
 
+export const suggestionUnavailable = 'No pude confirmar los datos de las tres cuentas en Meta. Volvé a intentar /sugerir en unos minutos.';
+
 export async function buildRechargeSuggestion(token, fetcher = fetch, now = new Date()) {
   const period = rechargePeriod(now);
   if (!period) return 'Los domingos no se sugiere una carga. El lunes se suma el gasto del sábado y del domingo.';
-  const unavailable = 'No pude confirmar los datos de las tres cuentas en Meta. Volvé a intentar /sugerir en unos minutos.';
   try {
     const accounts = await Promise.all(zonoAccounts.map(async account => {
       const [snapshot, cents] = await Promise.all([
@@ -124,7 +125,7 @@ export async function buildRechargeSuggestion(token, fetcher = fetch, now = new 
     const items = splitRecharge(accounts, gross);
     if (!items) return accounts.every(a => a.demand === 0)
       ? summary + '\nNo hay presupuestos activos para repartir la carga. Consultá /sugerir cuando se activen las campañas.'
-      : unavailable;
+      : suggestionUnavailable;
     const distribution = items.map(item => item.name + ': ' + formatPesos(item.load)).join('\n');
     return [
       summary,
@@ -138,7 +139,7 @@ export async function buildRechargeSuggestion(token, fetcher = fetch, now = new 
       distribution + '</pre>',
     ].join('\n');
   } catch {
-    return unavailable;
+    return suggestionUnavailable;
   }
 }
 
