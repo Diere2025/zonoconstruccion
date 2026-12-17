@@ -37,7 +37,7 @@ export async function dispatchCostTerms(db:any,ids:string[]):Promise<Row[]>{
 }
 export async function paymentForAllocation(db:any,code:string){
  if(!/^PAG-\d+$/.test(code))throw new Error('Indicá el código PAG del movimiento registrado.');
- const rows=await planningRows(db.from('cash_transactions').select('id,movement_code,type,amount,currency,category,sub_category,concept,notes,created_at,reversal_of_transaction_id').eq('movement_code',code).order('id'));
+ const rows=await planningRows(db.from('cash_transactions').select('id,movement_code,type,amount,currency,category,sub_category,concept,notes,created_at,reversal_of_transaction_id,financial_accounts(name),payment_methods(name)').eq('movement_code',code).order('id'));
  const tx=rows[0];
  if(rows.length!==1||tx.type!=='egreso'||tx.currency!=='ARS'||Number(tx.amount)<=0||tx.reversal_of_transaction_id||![tx.category,tx.sub_category].some(v=>String(v||'').trim().toLowerCase()==='servicio de flete'))throw new Error('El código debe identificar un pago activo de Servicio de Flete en pesos.');
  const reversed=await db.from('cash_transactions').select('id').eq('reversal_of_transaction_id',tx.id).limit(1);if(reversed.error)throw reversed.error;if(reversed.data?.length)throw new Error('El movimiento fue revertido.');

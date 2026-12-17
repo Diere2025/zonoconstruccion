@@ -6,7 +6,7 @@ export async function planningPaymentStates(db: any, plans: Row[]) {
  const ids = [...new Set(plans.map(p=>p.dispatch_id))];
  const links: Row[] = [];
  // No payment-date filter: a trip can be paid days later or in multiple movements.
- const columns = 'id,type,amount,currency,category,sub_category,concept,notes,created_at,movement_code,reversal_of_transaction_id,financial_accounts(name)';
+ const columns = 'id,type,amount,currency,category,sub_category,concept,notes,created_at,movement_code,reversal_of_transaction_id,financial_accounts(name),payment_methods(name)';
  for (let i=0;i<ids.length;i+=150) links.push(...await planningRows(db.from('logistics_dispatch_movements').select(`*,cash_transactions(${columns})`).in('dispatch_id',ids.slice(i,i+150)).order('transaction_id')));
  const byCode = new Map<string,string>();
  for (const plan of plans) {const header=Array.isArray(plan.logistics_dispatches)?plan.logistics_dispatches[0]:plan.logistics_dispatches;if(header?.code)byCode.set(header.code,plan.dispatch_id);}

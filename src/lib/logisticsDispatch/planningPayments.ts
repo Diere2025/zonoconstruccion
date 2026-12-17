@@ -10,7 +10,7 @@ export function reconcilePaymentStates(plans: Row[], reconciled: Row[]) {
  const affectedIds=new Set(reconciled.map(r=>r.transactionId));
  return plans.map(p=>{
   if(p.local)return p;
-  const original=(p.paymentState?.payments||[]).filter((t:Row)=>!affectedIds.has(t.id)).map((t:Row)=>({transaction_id:t.id,method:t.linkMethod,cash_transactions:{...t,type:'egreso',currency:'ARS',category:'Servicio de Flete',created_at:t.date,movement_code:t.code,financial_accounts:{name:t.account}}}));
+  const original=(p.paymentState?.payments||[]).filter((t:Row)=>!affectedIds.has(t.id)).map((t:Row)=>({transaction_id:t.id,method:t.linkMethod,cash_transactions:{...t,type:'egreso',currency:'ARS',category:'Servicio de Flete',created_at:t.date,movement_code:t.code,financial_accounts:{name:t.account},payment_methods:{name:t.paymentMethod||''}}}));
   const correctedLinks=reconciled.filter(r=>r.dispatchId===p.dispatch_id).map(r=>({transaction_id:r.transactionId,purpose:'freight_fee',method:'source_verified_local',cash_transactions:r.transaction}));
   const paymentState=dispatchPaymentState(p,[...original,...correctedLinks]);
   paymentState.reversedPaymentCount=Math.max(paymentState.reversedPaymentCount,p.paymentState?.reversedPaymentCount||0);
@@ -34,7 +34,7 @@ export function dispatchPaymentState(plan: Row, links: Row[], reversedIds = new 
   remainingAmount: expectedAmount === null ? null : minorDifference!==null?0:Math.max(0, Math.round((expectedAmount - (paidAmount || 0)) * 100) / 100),minorDifference,
   basis: 'posted_freight', reversedPaymentCount: costs.reversedPaymentCount,
   unsupportedCurrencyCount: costs.unsupportedCurrencyCount,
-  payments: costs.payments.map(p => {const tx = transactions.get(p.id), account = Array.isArray(tx?.financial_accounts) ? tx.financial_accounts[0] : tx?.financial_accounts; return {...p,code:movementCode({id:p.id,type:tx?.type||'egreso',movement_code:tx?.movement_code}),href:movementHref(p.id),account:account?.name || '',concept:tx?.concept || '',linkMethod:links.find(l=>l.transaction_id===p.id)?.method || '',reference:explicitMovementLog(tx?.notes)};})
+  payments: costs.payments.map(p => {const tx = transactions.get(p.id), account = Array.isArray(tx?.financial_accounts) ? tx.financial_accounts[0] : tx?.financial_accounts, paymentMethod = Array.isArray(tx?.payment_methods) ? tx.payment_methods[0] : tx?.payment_methods; return {...p,code:movementCode({id:p.id,type:tx?.type||'egreso',movement_code:tx?.movement_code}),href:movementHref(p.id),account:account?.name || '',paymentMethod:paymentMethod?.name || '',concept:tx?.concept || '',linkMethod:links.find(l=>l.transaction_id===p.id)?.method || '',reference:explicitMovementLog(tx?.notes)};})
  };
 }
 
