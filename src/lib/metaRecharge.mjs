@@ -9,11 +9,13 @@ const timeZone = 'America/Argentina/Buenos_Aires';
 
 async function readPages(account, edge, params, token, fetcher) {
   const rows = [];
+  const visited = new Set();
   let url = new URL('https://graph.facebook.com/v24.0/' + account + '/' + edge);
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   url.searchParams.set('limit', '200');
   while (url) {
-    if (url.origin !== 'https://graph.facebook.com') throw Error('Paginación inválida');
+    if (url.origin !== 'https://graph.facebook.com' || visited.has(url.href)) throw Error('Paginación inválida');
+    visited.add(url.href);
     const response = await fetcher(url, { cache: 'no-store', headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
     const page = await response.json();
     if (!response.ok || page.error || !Array.isArray(page.data)) throw Error('Datos de Meta sin confirmar');
@@ -21,6 +23,20 @@ async function readPages(account, edge, params, token, fetcher) {
     url = page.paging?.next ? new URL(page.paging.next) : null;
   }
   return rows;
+}
+
+export async function readFundingActivities(id, period, token, fetcher) {
+  const start = Date.parse(period.since + 'T00:00:00-03:00');
+  const end = Date.parse(period.until + 'T00:00:00-03:00') + 86400000;
+  const rows = await readPages(id, 'activities', {
+    fields: 'event_time,event_type,extra_data', since: String(start / 1000), until: String(end / 1000),
+  }, token, fetcher);
+  return rows.filter(row => {
+    if (row.event_type !== 'funding_event_successful') return false;
+    const timestamp = Date.parse(row.event_time);
+    if (!Number.isFinite(timestamp)) throw Error('Fecha de acreditación inválida');
+    return timestamp >= start && timestamp < end;
+  });
 }
 
 export function rechargePeriod(now) {

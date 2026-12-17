@@ -298,11 +298,12 @@ test('buildZonoTelegramReport formats recharge-needed and urgent alerts with tim
   assert.match(report.text, /Actualizado: 05\/12\/2026 10:00 · \/cargas$/);
 });
 
-function suggestionMeta(rows, ranges = []) {
+function suggestionMeta(rows, ranges = [], activities = [[], [], []]) {
   return async url => {
     const [, , id, edge] = url.pathname.split('/');
     const index = zonoBalance.zonoAccounts.findIndex(a => a.id === id);
     assert.ok(index >= 0);
+    if (edge === 'activities') return Response.json({ data: activities[index] });
     if (edge === 'insights') {
       assert.equal(url.searchParams.get('level'), 'account');
       assert.equal(url.searchParams.get('time_increment'), '1');
@@ -322,16 +323,27 @@ function suggestionMeta(rows, ranges = []) {
 test('/sugerir rounds once, then adds 5%, with the same split as /cargar and a copyable alias request', async () => {
   const now = new Date('2026-12-17T02:59:59Z');
   const ranges = [];
+  const credit = (amount, event_time = '2026-12-15T14:00:00Z') => ({
+    event_type: 'funding_event_successful', event_time, extra_data: { currency: 'ARS', amount: amount * 100 },
+  });
+  const activities = [
+    [credit(540000), credit(50000, '2026-12-15T02:59:59Z')],
+    [credit(300000), credit(260000), credit(260000), { ...credit(10000), event_type: 'funding_event_failed' }],
+    [credit(100000, '2026-12-16T02:59:59Z'), credit(50000, '2026-12-16T03:00:00Z')],
+  ];
   const fetcher = suggestionMeta(['498800.33', '401700.67', '104498.99'].map(spend =>
-    [{ date_start: '2026-12-15', spend }]), ranges);
+    [{ date_start: '2026-12-15', spend }]), ranges, activities);
   const result = await zonoBalance.buildRechargeSuggestion('fake', fetcher, now);
   assert.deepEqual(ranges, Array(3).fill({ since: '2026-12-15', until: '2026-12-15' }));
   assert.match(result, /Gasto día anterior \(15\/12\): <b>\$1\.004\.999,99/);
   assert.match(result, /Carga sugerida hoy: <b>\$1\.050\.000/);
-  assert.match(result, /Saldo puro: \$1\.000\.000 · Fee 5%: \$50\.000/);
+  assert.match(result, /^Carga día anterior \(15\/12\): <b>\$1\.200\.000<\/b> \(Corroborar\)/);
+  assert.match(result, /Saldo puro: \$1\.000\.000\nFee 5%: \$50\.000/);
   assert.match(result, /<pre>.*alias para transferir \$1\.050\.000/);
   const manual = await zonoBalance.buildRechargeReply('/cargar 1050000', 'fake', fetcher, now);
   assert.ok(result.includes(manual.replaceAll(/<\/?b>/g, '')));
+  activities[1] = null;
+  assert.match(await zonoBalance.buildRechargeSuggestion('fake', fetcher, now), /Sin confirmar · Revisar \/cargas/);
 });
 
 test('Monday includes Saturday and Sunday, even across month boundaries, Sunday makes no queries', async () => {
