@@ -14,7 +14,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { fetchSpreadsheetValueRanges, fetchSpreadsheetValues } from "@/lib/googleSheets";
 import { isExcludedDeliveryStatus, isExcludedSettlementTicket, isNoCollectionTerm, settlementNoCollectionTotal, settlementOrdersTotal, settlementDeliveryStatus, isSettlementDeliveryCorrection, settlementPreviewDeliveryStatus, confirmedDeliveryOverwriteError, duplicateConfirmedPaymentError, cancelledOrderSettlementError } from "@/lib/settlementOrders";
-import { reconcileImportedTickets } from "@/lib/treasuryTicketReconciliation";
+import { findPriorDepositPaymentIds, reconcileImportedTickets } from "@/lib/treasuryTicketReconciliation";
 import { resolveTreasuryMovementClassification } from "@/lib/treasurySettlements";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
@@ -39,7 +39,7 @@ type AuthorizationResult = { actor: AuthorizedUser; reason: null } | {
 };
 type ExpensePayload = { type?: string; amount?: number; reference?: string; notes?: string };
 type CashCountPayload = { kind?: string; denomination?: number; quantity?: number };
-type SettlementCollection = { orders: Record<string, boolean>; total: number };
+type SettlementCollection = { orders: Record<string, boolean>; total: number; excludedPayments?: string[] };
 type ElectronicTicketPayload = {
   amount?: number;
   reference?: string;
@@ -391,6 +391,13 @@ export async function GET(request: Request) {
               (settlement.status === "draft" && (Boolean(sheetCollection?.noCollection) ||
                 isNoCollectionTerm(method?.name) || isNoCollectionTerm(order?.payment_status)));
             const toCollectAmount = isExcludedDeliveryStatus(deliveryStatus) ? 0 : routeCollectionAmount;
+            const priorDepositIds = findPriorDepositPaymentIds({
+              payments: matchingPayments,
+              depositAmount,
+              toCollectAmount,
+              isPreviouslyPaid,
+              settlementDate: settlement.settlement_date,
+            });
 
             return {
               deliveryId: d.id,
@@ -420,6 +427,7 @@ export async function GET(request: Request) {
                 accountName: p.account_name || "",
                 isVerified: p.is_verified,
                 notes: p.notes || "",
+                isPriorDeposit: priorDepositIds.has(String(p.id)),
               })),
               priorPaymentReceipts,
               totalLinkedAmount: matchingPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0),
@@ -443,7 +451,17 @@ export async function GET(request: Request) {
             const noCollectionOrders = routeOrders.filter(order => order.noCollection);
             const previouslyPaidOrderIds = new Set(routeOrders.filter(order => order.isPreviouslyPaid).map(order => order.orderId).filter(Boolean));
             const previouslyPaidCodes = routeOrders.filter(order => order.isPreviouslyPaid).map(order => String(order.orderCode).trim().toUpperCase()).filter(Boolean);
+            const priorDepositMpIds = new Set<string>(
+              routeOrders.flatMap(order => (order.linkedPayments || []).filter((p: any) => p.isPriorDeposit).map((p: any) => String(p.id)))
+            );
+            const dismissedMpIds = new Set<string>(
+              Array.isArray(settlement.no_collection?.excludedPayments)
+                ? settlement.no_collection.excludedPayments.map((id: unknown) => String(id))
+                : []
+            );
             const eligiblePayments = mpPayments.filter(mp => !usedInConfirmed.has(String(mp.id)) &&
+              !priorDepositMpIds.has(String(mp.id)) &&
+              !dismissedMpIds.has(String(mp.id)) &&
               !((mp.order_id && previouslyPaidOrderIds.has(mp.order_id)) ||
                 (mp.order_code && previouslyPaidCodes.some(code => String(mp.order_code).trim().toUpperCase().includes(code)))) &&
               !isExcludedSettlementTicket({ amount: 0, orderId: mp.order_id, orderCode: mp.order_code, mpPaymentId: mp.id },
@@ -474,9 +492,9 @@ export async function GET(request: Request) {
       // Snapshot the actual payment link, even if it was moved outside this route.
       // This lets a refreshed editor recover from a concurrent Chequeo correction.
       const paymentIds = [...new Set(electronicTickets.map(ticket => ticket.mp_payment_id).filter(Boolean))];
-      let ticketPaymentLinks: Array<{ id: string; order_id: string | null; order_code: string | null }> = [];
+      let ticketPaymentLinks: Array<{ id: string; order_id: string | null; order_code: string | null; received_at?: string | null }> = [];
       if (paymentIds.length) {
-        const links = await supabaseAdmin.from("mp_payments").select("id, order_id, order_code").in("id", paymentIds);
+        const links = await supabaseAdmin.from("mp_payments").select("id, order_id, order_code, received_at").in("id", paymentIds);
         if (links.error) throw links.error;
         ticketPaymentLinks = links.data || [];
       }
@@ -494,7 +512,7 @@ export async function GET(request: Request) {
         cashCounts: countsRes.data || [],
         electronicTickets: electronicTickets.map(ticket => {
           const payment = ticketPaymentLinks.find(payment => String(payment.id) === ticket.mp_payment_id);
-          return payment ? { ...ticket, payment_order_code: payment.order_code, payment_order_id: payment.order_id } : ticket;
+          return payment ? { ...ticket, payment_order_code: payment.order_code, payment_order_id: payment.order_id, received_at: payment.received_at ?? ticket.received_at ?? null } : ticket;
         }),
         routeOrders,
         financialAccounts: accountsRes.data || [],
@@ -990,7 +1008,10 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
       if (deliveryId && (noCollection || savedTerm === false)) collectionOrders[deliveryId] = noCollection;
       if (deliveryId) collectionAmounts.push({ noCollection, routeCollectionAmount: sheetCollection.amount, deliveryStatus });
     }
-    const noCollection = { orders: collectionOrders, total: settlementNoCollectionTotal(collectionAmounts, grossDeliveriesTotal) };
+    const preservedExcludedPayments = Array.isArray(existingSettlement?.no_collection?.excludedPayments) && existingSettlement.no_collection.excludedPayments.length > 0
+      ? { excludedPayments: existingSettlement.no_collection.excludedPayments }
+      : {};
+    const noCollection = { orders: collectionOrders, total: settlementNoCollectionTotal(collectionAmounts, grossDeliveriesTotal), ...preservedExcludedPayments };
     const deliveriesTotal = grossDeliveriesTotal - noCollection.total;
     if (existingSettlement?.status !== "confirmed") {
       const routeUpdate = await supabaseAdmin.from("route_sheets").update({

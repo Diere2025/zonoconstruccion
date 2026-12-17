@@ -12,6 +12,7 @@ import { supabase } from "@/lib/supabase";
 import { createAuthenticatedRequester } from "@/lib/authenticatedRequest";
 import { formatPrice } from "@/lib/utils";
 import { isExcludedDeliveryStatus, isExcludedSettlementTicket, settlementElectronicTicketTotals, settlementNoCollectionTotal, settlementOrderAmount, settlementOrdersTotal } from "@/lib/settlementOrders";
+import { argentinaIsoDate } from "@/lib/treasuryTicketReconciliation";
 import {
   buildSettlementMessage, buildTreasuryMovementRows, CASH_DENOMINATIONS,
   getSettlementHealth, resolveTreasuryMovementClassification, treasuryMovementRowsToTsv,
@@ -50,7 +51,7 @@ interface SettlementRecord {
   counted_cash: number;
   difference: number;
   whatsapp_message?: string | null;
-  no_collection?: { orders: Record<string, boolean>; total: number };
+  no_collection?: { orders: Record<string, boolean>; total: number; excludedPayments?: string[] };
   notes?: string | null;
   confirmed_at?: string | null;
   archive_reason?: string | null;
@@ -81,6 +82,7 @@ interface ElectronicTicketRow {
   paymentOrderId?: string | null;
   originalOrderCode?: string | null;
   originalOrderId?: string | null;
+  receivedAt?: string | null;
   notes?: string | null;
 }
 export interface LinkedPaymentInfo {
@@ -92,6 +94,7 @@ export interface LinkedPaymentInfo {
   linkedBy: string;
   accountName: string;
   isVerified?: boolean;
+  isPriorDeposit?: boolean;
   notes?: string;
 }
 export interface RouteOrderDetail {
@@ -272,6 +275,7 @@ function RendicionesContent() {
   const [deliveriesTotal, setDeliveriesTotal] = useState(0);
   const [electronicTotal, setElectronicTotal] = useState(0);
   const [electronicTickets, setElectronicTickets] = useState<ElectronicTicketRow[]>([]);
+  const [excludedPayments, setExcludedPayments] = useState<string[]>([]);
   const [changeFund, setChangeFund] = useState(0);
   const [shortageRecovered, setShortageRecovered] = useState(0);
   const [countDate, setCountDate] = useState("");
@@ -401,9 +405,11 @@ function RendicionesContent() {
       mpPaymentId: ticket.mp_payment_id || null,
       paymentOrderCode: ticket.payment_order_code,
       paymentOrderId: ticket.payment_order_id,
+      receivedAt: ticket.received_at || null,
       notes: ticket.notes || "",
     }));
     setElectronicTickets(loadedTickets);
+    setExcludedPayments(Array.isArray(settlement.no_collection?.excludedPayments) ? settlement.no_collection.excludedPayments.map(String) : []);
     const quantities: Record<string, number> = {};
     payload.cashCounts.forEach(count => { quantities[cashKey(count.money_kind, Number(count.denomination))] = Number(count.quantity) || 0; });
     setCashQuantities(quantities);
@@ -753,6 +759,11 @@ function RendicionesContent() {
     notes: "",
   }]);
   const deleteElectronicTicket = (localId: string) => {
+    const target = electronicTickets.find(t => t.localId === localId);
+    if (target?.mpPaymentId) {
+      const mpId = String(target.mpPaymentId);
+      setExcludedPayments(prev => prev.includes(mpId) ? prev : [...prev, mpId]);
+    }
     setElectronicTickets(current => current.filter(t => t.localId !== localId));
   };
 
@@ -903,19 +914,23 @@ function RendicionesContent() {
       orderId: orderId || null,
       orderCode: orderCode || null,
       mpPaymentId: payment.id,
+      receivedAt: payment.receivedAt || null,
       notes: `Vinculado en Chequeo de Pagos (${payment.linkedBy || 'Logística'})`,
     };
+    setExcludedPayments(prev => prev.filter(id => id !== String(payment.id)));
     setElectronicTickets(prev => [...prev, newTicket]);
     setNotice(`Ticket de ${formatPrice(payment.amount)} (${payment.payerName}) agregado a Cobros No Efectivo.`);
   };
 
   const handleSyncAllLinkedPayments = () => {
     const existingMpIds = new Set(electronicTickets.map(t => t.mpPaymentId).filter(Boolean));
+    const dismissedMpIds = new Set(excludedPayments);
     const toAdd: ElectronicTicketRow[] = [];
 
     routeOrders.forEach(order => {
-      if (order.isPreviouslyPaid || order.noCollection) return;
+      if (order.isPreviouslyPaid || order.noCollection || (order.toCollectAmount !== undefined && order.toCollectAmount <= 0)) return;
       (order.linkedPayments || []).forEach(p => {
+        if (p.isPriorDeposit || dismissedMpIds.has(String(p.id))) return;
         if (!existingMpIds.has(p.id)) {
           existingMpIds.add(p.id);
           toAdd.push({
@@ -926,6 +941,7 @@ function RendicionesContent() {
             orderId: order.orderId || null,
             orderCode: order.orderCode || null,
             mpPaymentId: p.id,
+            receivedAt: p.receivedAt || null,
             notes: `Vinculado en Chequeo de Pagos (${p.linkedBy || 'Logística'})`,
           });
         }
@@ -947,15 +963,17 @@ function RendicionesContent() {
 
   const unappliedLinkedCount = useMemo(() => {
     const existingMpIds = new Set(electronicTickets.map(t => t.mpPaymentId).filter(Boolean));
+    const dismissedMpIds = new Set(excludedPayments);
     let count = 0;
     routeOrders.forEach(o => {
-      if (o.isPreviouslyPaid || o.noCollection) return;
+      if (o.isPreviouslyPaid || o.noCollection || (o.toCollectAmount !== undefined && o.toCollectAmount <= 0)) return;
       (o.linkedPayments || []).forEach(p => {
+        if (p.isPriorDeposit || dismissedMpIds.has(String(p.id))) return;
         if (!existingMpIds.has(p.id)) count++;
       });
     });
     return count;
-  }, [routeOrders, electronicTickets]);
+  }, [routeOrders, electronicTickets, excludedPayments]);
 
   const saveSettlement = async (action: "save" | "confirm", refresh = true): Promise<boolean> => {
     if (!detail || saving || updatingOrderStatus) return false;
@@ -976,6 +994,7 @@ function RendicionesContent() {
             orders: Object.fromEntries(routeOrders.flatMap(order =>
               order.noCollection || order.collectionOverride === false || detail.settlement.no_collection?.orders[order.deliveryId] === false
                 ? [[order.deliveryId, Boolean(order.noCollection)]] : [])),
+            ...(excludedPayments.length > 0 ? { excludedPayments } : {}),
           },
           notes, whatsappMessage: message, countDate: countDate || null,
           countedCashOverride: hasDetailedCash ? null : countedCashManual,
@@ -1300,9 +1319,10 @@ function RendicionesContent() {
                                 <div className="flex items-center gap-1.5">
                                   {order.linkedPayments.map(p => {
                                     const ticket = electronicTickets.find(t => t.mpPaymentId === p.id);
-                                    return <div key={p.id} className="inline-flex shrink-0 items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-900">
-                                      <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                                    return <div key={p.id} className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-1.5 py-0.5 text-[10px] ${p.isPriorDeposit && !ticket ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"}`}>
+                                      <CheckCircle2 className={`h-3 w-3 ${p.isPriorDeposit && !ticket ? "text-amber-600" : "text-emerald-600"}`} />
                                       <span className="font-black">{formatPrice(p.amount)}</span><span className="font-semibold">{p.paymentType}</span>
+                                      {p.isPriorDeposit && !ticket && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800" title="Pago previo / seña excluido automáticamente del saldo del recorrido">Seña previa</span>}
                                       {p.payerName && <span className="max-w-28 truncate" title={`${p.payerName}${p.accountName ? ` · ${p.accountName}` : ""}`}>{p.payerName}</span>}
                                       {ticket && <span className="font-bold" title={excluded || isPreviouslyPaid ? "Pago fuera de rendición" : "En tickets"}>✓</span>}
                                       <button type="button" onClick={() => setViewingPayment({ ...p, orderCode: order.orderCode })} className="font-bold underline underline-offset-2" aria-label={`Ver cobro de ${order.orderCode} por ${formatPrice(p.amount)}`}>Ver</button>
@@ -1736,9 +1756,10 @@ function RendicionesContent() {
               <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
                 <ElectronicTicketEditor
                   title="Tickets detallados"
-                  subtitle="Al cambiar el pedido de un pago vinculado y guardar, también se corrige Chequeo de Pagos. Los pagos de pedidos postergados o anulados no se descuentan del efectivo del recorrido."
+                  subtitle="Al cambiar el pedido de un pago vinculado y guardar, también se corrige Chequeo de Pagos. Los pagos de pedidos postergados o anulados y las señas previas no se descuentan del efectivo del recorrido."
                   tickets={electronicTickets}
                   routeOrders={routeOrders}
+                  settlementDate={settlementDate}
                   readOnly={readOnly}
                   onAdd={addElectronicTicket}
                   onUpdate={updateElectronicTicket}
@@ -2923,6 +2944,7 @@ function ElectronicTicketEditor({
   subtitle,
   tickets,
   routeOrders = [],
+  settlementDate,
   readOnly,
   onAdd,
   onUpdate,
@@ -2932,6 +2954,7 @@ function ElectronicTicketEditor({
   subtitle: string;
   tickets: ElectronicTicketRow[];
   routeOrders?: RouteOrderDetail[];
+  settlementDate?: string;
   readOnly: boolean;
   onAdd: () => void;
   onUpdate: (localId: string, field: "amount" | "reference" | "paymentType" | "notes" | "orderCode", value: string) => void;
@@ -2977,10 +3000,41 @@ function ElectronicTicketEditor({
             .filter(t => t.localId !== ticket.localId)
             .reduce((sum, t) => sum + Number(t.amount || 0), 0);
           const remainingCashForThis = Math.max(0, targetToCollect - otherTicketsAmount);
+          const matchedLinkedPayment = ticket.mpPaymentId
+            ? matchedOrder?.linkedPayments?.find(p => String(p.id) === String(ticket.mpPaymentId))
+            : undefined;
+          const ticketDay = argentinaIsoDate(ticket.receivedAt || matchedLinkedPayment?.receivedAt);
+          const settlementDay = argentinaIsoDate(settlementDate);
+          const isPriorPayment = Boolean(ticketDay && settlementDay && ticketDay < settlementDay);
+          const isPriorDeposit = Boolean(matchedLinkedPayment?.isPriorDeposit);
+          const exceedsTotal = !isPreviouslyPaid && !excludedFromSettlement && orderTotalAmount > 0 && totalDigitalForOrder > targetToCollect;
+          const excessAmount = exceedsTotal ? totalDigitalForOrder - targetToCollect : 0;
+          const matchesExcess = exceedsTotal && Math.round(Number(ticket.amount || 0) * 100) === Math.round(excessAmount * 100);
+          const isSuspectDuplicate = exceedsTotal && (isPriorDeposit || isPriorPayment || matchesExcess);
 
           return (
-            <div key={ticket.localId} className={`rounded-xl border p-2.5 space-y-2 shadow-2xs ${excludedFromSettlement ? "border-violet-300 bg-violet-50/80" : "border-slate-200 bg-slate-50/70"}`}>
+            <div key={ticket.localId} className={`rounded-xl border p-2.5 space-y-2 shadow-2xs ${excludedFromSettlement ? "border-violet-300 bg-violet-50/80" : exceedsTotal ? "border-rose-300 bg-rose-50/60" : "border-slate-200 bg-slate-50/70"}`}>
               {excludedFromSettlement && <p className="text-[10px] font-bold text-violet-800">Este pago queda vinculado al pedido y fuera de la rendición del fletero.</p>}
+              {isSuspectDuplicate && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-100/80 px-2 py-1 text-[10px] text-rose-900">
+                  <span className="font-bold">
+                    {isPriorDeposit
+                      ? `Posible seña / pago previo (${ticketDay ? displayDate(ticketDay) : "anterior"}) ya descontado de la planilla.`
+                      : isPriorPayment
+                        ? `Pago del ${displayDate(ticketDay)} (anterior al recorrido) · coincide con el excedente.`
+                        : `Este ticket coincide con el excedente de ${formatPrice(excessAmount)} (posible duplicado).`}
+                  </span>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(ticket.localId)}
+                      className="rounded border border-rose-300 bg-white px-2 py-0.5 font-black text-rose-700 hover:bg-rose-50"
+                    >
+                      Quitar de rendición
+                    </button>
+                  )}
+                </div>
+              )}
               {/* Fila 1: Selección de Pedido del recorrido + Tipo de cobro + Monto + Eliminar */}
               <div className="grid grid-cols-[1fr_120px_105px_auto] items-center gap-1.5">
                 <div>
@@ -3120,8 +3174,10 @@ function ElectronicTicketEditor({
                       <span className="text-slate-400">Total no registrado en sistema</span>
                     )}
                   </div>
-                  {ticket.notes && (
-                    <span className="text-slate-400 truncate max-w-xs">{ticket.notes}</span>
+                  {(ticket.notes || ticketDay) && (
+                    <span className="text-slate-400 truncate max-w-xs">
+                      {ticketDay ? `${displayDate(ticketDay)}${ticket.notes ? " · " : ""}` : ""}{ticket.notes || ""}
+                    </span>
                   )}
                 </div>
               ) : (
