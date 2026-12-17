@@ -4,6 +4,22 @@ const chatId = '-5169896257';
 const rechargeChatId = '-5047377786';
 const timezone = 'America/Argentina/Buenos_Aires';
 
+async function checkDestination(env) {
+  const api = 'https://api.telegram.org/bot' + env.LOGISTICS_TELEGRAM_BOT_TOKEN;
+  const read = async method => {
+    try {
+      const res = await fetch(api + '/' + method, { redirect: 'error', signal: AbortSignal.timeout(10000) });
+      return await res.json();
+    } catch {
+      return { ok: false, error_code: 'network' };
+    }
+  };
+  const [me, chat] = await Promise.all([read('getMe'), read('getChat?chat_id=' + rechargeChatId)]);
+  const ready = me.result?.id === 8729986754 && String(chat.result?.id) === rechargeChatId && chat.result?.title === 'Cargas Publi';
+  console.log('Verificación de Telegram', { ready, bot: me.result?.username, botError: me.error_code, groupError: chat.error_code });
+  return ready;
+}
+
 async function sendTelegram(token, payload) {
   try {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -73,6 +89,10 @@ export class DailyDelivery {
 
 const worker = {
   async scheduled(controller, env) {
+    if (controller.cron === '*/5 13-14 * * *') {
+      await checkDestination(env);
+      return;
+    }
     const scheduled = new Date(controller.scheduledTime);
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(scheduled);
     const part = type => parts.find(p => p.type === type).value;
