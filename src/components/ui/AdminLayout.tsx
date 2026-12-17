@@ -422,7 +422,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
     if (hasRole('logistica')) {
       allowedPaths.add('/admin/via-cargo');
       allowedPaths.add('/admin/logistica-planificacion');
-      ['/admin/cobros-mp', '/admin/fleteros', '/admin/control-planillas', '/admin/configuracion-impresion', '/vendedores/ruteo/comprobantes', '/vendedores/ruteo/remitos']
+      ['/admin/cobros-mp', '/admin/fleteros', '/admin/control-planillas', '/admin/configuracion-impresion', '/vendedores/ruteo', '/vendedores/ruteo/comprobantes', '/vendedores/ruteo/remitos']
         .forEach(route => allowedPaths.add(route));
     }
     if (hasRole('fletero')) allowedPaths.add('/admin/cobros-mp');
@@ -494,6 +494,13 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
         (pathname.startsWith('/vendedores/pedidos') && !query.includes('client_type=mayoristas')) ||
         (canUseWholesale && isWholesaleRoute);
       if (!isRestrictedRouteAllowed) router.replace('/vendedores');
+    } else if (
+      pathname &&
+      (pathname === '/vendedores/ruteo' || pathname.startsWith('/vendedores/ruteo/')) &&
+      !isAdminRole &&
+      !hasRole('logistica')
+    ) {
+      router.replace('/vendedores');
     } else if (
       userRole === 'seller' && 
       !isRestrictedSeller && 

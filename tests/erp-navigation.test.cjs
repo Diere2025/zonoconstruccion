@@ -35,6 +35,15 @@ test('specialized roles keep their authorized links and multi-role users receive
   assert.deepEqual(Array.from(urls(visibleErpModules(identity(['fletero'])))).sort(), ['/admin/cobros-mp', '/incidencias', '/solicitudes-logistica', '/vendedores/retiros-empleados'].sort());
 });
 
+test('Ruteo de Entregas is visible only to admin and logistica', () => {
+  for (const roles of [['admin'], ['logistica'], ['seller', 'logistica']]) {
+    assert.ok(urls(visibleErpModules(identity(roles))).includes('/vendedores/ruteo'), roles.join(','));
+  }
+  for (const roles of [['seller'], ['administracion'], ['compras'], ['fletero']]) {
+    assert.ok(!urls(visibleErpModules(identity(roles))).includes('/vendedores/ruteo'), roles.join(','));
+  }
+});
+
 test('restricted sellers with compras role receive compras links alongside commercial routes', () => {
   const mixed = urls(visibleErpModules(identity(['seller', 'compras'], true, true)));
   for (const href of [

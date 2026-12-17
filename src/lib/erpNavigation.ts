@@ -89,7 +89,7 @@ export const erpModules: ErpModule[] = [
     { id: 'logistica-vinculos', name: 'Vinculación de entregas', href: '/admin/logistica-vinculos', icon: Truck, adminOnly: true },
     { id: 'logistica-solicitudes', name: 'Solicitudes a Logística', href: '/solicitudes-logistica', icon: ClipboardList },
     { id: "logistica-1", name: "Gestión de Transportistas", href: "/admin/fleteros", icon: Truck, allowedRoles: ['admin', 'logistica'] },
-    { id: "logistica-2", name: "Ruteo de Entregas", href: "/vendedores/ruteo", icon: Truck },
+    { id: "logistica-2", name: "Ruteo de Entregas", href: "/vendedores/ruteo", icon: Truck, allowedRoles: ['admin', 'logistica'] },
     { id: "logistica-3", name: "Impresión Logística", href: "/vendedores/ruteo/comprobantes", icon: Printer, allowedRoles: ['admin', 'logistica'] },
     { id: "logistica-4", name: "Facturación Pendiente", href: "/admin/facturacion-pendiente", icon: PackageCheck, adminOnly: true },
     { id: "logistica-5", name: "Control de Planillas", href: "/admin/control-planillas", icon: ClipboardCheck, allowedRoles: ['admin', 'logistica'] },
