@@ -76,6 +76,7 @@ function senderDb(item=job){const patches=[];let claimed=false;return {patches,r
   const migration=fs.readFileSync('database/db_migration_v235_support_telegram.sql','utf8');await sql.exec(migration);await sql.exec(migration);
   const statusMigration=fs.readFileSync('database/db_migration_v292_support_telegram_status_sync.sql','utf8');await sql.exec(statusMigration);await sql.exec(statusMigration);
   const pendingMigration=fs.readFileSync('database/db_migration_v293_support_telegram_pending_command.sql','utf8');await sql.exec(pendingMigration);await sql.exec(pendingMigration);
+  const skipClosedMigration=fs.readFileSync('database/db_migration_v295_support_telegram_skip_closed_unsent.sql','utf8');await sql.exec(skipClosedMigration);await sql.exec(skipClosedMigration);
   const create=async(n,workflow='incident',status='new')=>sql.query('insert into support_tickets(id,number,created_by,assignee_id,sector_id,title,priority,status,workflow,created_at) values($1,$2,$3,null,null,$4,$5,$6,$7,now())',[id(n),n,id(11),'Ticket de prueba','critical',status,workflow]);
   await create(20);assert.equal((await sql.query('select * from support_telegram_jobs')).rows.length,0);
   await sql.exec("update support_telegram_settings set enabled=true,chat_id='-123' where id");await create(21);await create(22,'shipping');
@@ -96,6 +97,20 @@ function senderDb(item=job){const patches=[];let claimed=false;return {patches,r
   await sql.exec(`update support_telegram_jobs set state='sent' where ticket_id='${id(21)}'`);
   await create(23);await sql.exec("update support_telegram_jobs set state='error',next_attempt_at=now()+interval '1 hour' where state='pending'");assert.equal((await sql.query('select * from support_claim_telegram_jobs()')).rows.length,0);
   await sql.exec("update support_telegram_jobs set next_attempt_at=now()-interval '1 second' where state='error'");assert.equal((await sql.query('select * from support_claim_telegram_jobs()')).rows.length,1);
+  // Closing a never-sent ticket skips Telegram delivery instead of sending a late closed alert; reopening restores it
+  await create(25,'incident','closed');assert.equal((await sql.query('select * from support_telegram_jobs where ticket_id=$1',[id(25)])).rows.length,0);
+  await create(26);
+  await sql.exec(`update support_tickets set status='closed' where id='${id(26)}'`);
+  let skippedJob=(await sql.query('select state,status,telegram_message_id from support_telegram_jobs where ticket_id=$1',[id(26)])).rows[0];
+  assert.equal(skippedJob.state,'skipped');assert.equal(skippedJob.status,'closed');assert.equal(skippedJob.telegram_message_id,null);
+  assert.equal((await sql.query('select * from support_claim_telegram_jobs($1,1)',[id(26)])).rows.length,0);
+  await sql.exec(`update support_tickets set status='in_progress' where id='${id(26)}'`);
+  assert.equal((await sql.query('select * from support_claim_telegram_jobs($1,1)',[id(26)])).rows.length,1);
+  // Closing an already-sent ticket still queues editMessageText
+  await sql.exec(`update support_tickets set status='closed' where id='${id(21)}'`);
+  assert.equal((await sql.query('select * from support_claim_telegram_jobs($1,1)',[id(21)])).rows.length,1);
+  await sql.exec(`update support_telegram_jobs set state='sent' where ticket_id='${id(21)}'`);
+  await sql.exec(`update support_tickets set status='waiting_validation' where id='${id(21)}'`);
   for(const role of ['anon','authenticated']){const permissions=(await sql.query(`select has_table_privilege('${role}','support_telegram_jobs','select') r,has_function_privilege('${role}','support_claim_telegram_jobs(uuid,integer)','execute') x,has_function_privilege('${role}','support_telegram_pending_incidents()','execute') p`)).rows[0];assert.equal(permissions.r,false);assert.equal(permissions.x,false);assert.equal(permissions.p,false);}
   const pendingRows=(await sql.query('select number,status from support_telegram_pending_incidents()')).rows;
   assert(pendingRows.some(r=>Number(r.number)===21&&r.status==='waiting_validation'));
