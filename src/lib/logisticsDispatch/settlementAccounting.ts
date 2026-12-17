@@ -62,9 +62,10 @@ export function applySettlementTerms(plans: Row[], terms: Row[], fees: Row[] = [
   const changed=approved.some((a:Row)=>!extras.some((e:Row)=>same(a,e)));
   const review=['in_progress','completed'].includes(p.status)&&(pending.length>0||changed);
   const settlementNeedsReview=p.status==='completed'&&(term?term.provisional===true:(fee?.provisional??fee?.fee?.provisional)===true);
-  const serviceCostConfirmed=!!term||!!fee;
+  const historicalClosed=p.status==='completed'&&Boolean(p.planned?.historicalClosure)&&!term&&!fee;
+  const serviceCostConfirmed=!!term||!!fee||historicalClosed;
   const costNeedsReview=['in_progress','completed'].includes(p.status)&&!serviceCostConfirmed;
   const extraChargesDelta=extras.reduce((n:number,e:Row)=>n+Number(e.amount),0)-approved.reduce((n:number,e:Row)=>n+Number(e.amount),0);
-  return {...p,serviceCostConfirmed,extraChargesPending:pending,extraChargesDelta,extrasNeedReview:review,settlementNeedsReview,paymentState:costNeedsReview?{...p.paymentState,state:'needs_review',liquidated:false,remainingAmount:null}:review||settlementNeedsReview?{...p.paymentState,state:'needs_review',liquidated:false}:p.paymentState};
+  return {...p,historicalClosed,serviceCostConfirmed,extraChargesPending:pending,extraChargesDelta,extrasNeedReview:review,settlementNeedsReview,paymentState:historicalClosed?{...p.paymentState,state:'paid',liquidated:true,remainingAmount:0}:costNeedsReview?{...p.paymentState,state:'needs_review',liquidated:false,remainingAmount:null}:review||settlementNeedsReview?{...p.paymentState,state:'needs_review',liquidated:false}:p.paymentState};
  });
 }
