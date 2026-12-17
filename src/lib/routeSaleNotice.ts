@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { createDb, deliverNotice } from '../../workers/route-sales/core.mjs';
+import { createDb, deliverNotice, isDiscountItem } from '../../workers/route-sales/core.mjs';
 import type { SheetOrderPayload } from './googleSheets';
 
 // null keeps the existing sender in charge while the pilot is disabled.
@@ -9,7 +9,8 @@ export async function reconcileRouteSaleNotice(code: string, order: SheetOrderPa
  if(configError?.code==='42P01'||configError?.code==='PGRST205')return null;
  if(configError)throw Error('No se pudo consultar la configuración de avisos');
  if(!config?.enabled)return null;
- const summary=(order.items||[]).map(i=>`${i.quantity||1} ${i.name}`).join(' + ').slice(0,180)||'Pedido';
+ const productItems=(order.items||[]).filter(i=>!isDiscountItem(i.name,i.unitPrice));
+ const summary=productItems.map(i=>(i.quantity||1)>1?`${i.quantity} ${i.name}`:i.name).join(' + ').slice(0,180)||'Pedido';
  const date=(order.deliveryDate||'').slice(0,10);
  const {data:id,error}=await db.rpc('link_route_sale_order',{
   p_link:order.whaticketLink||'',p_code:code,p_seller:order.sellerName||'Vendedor/a',

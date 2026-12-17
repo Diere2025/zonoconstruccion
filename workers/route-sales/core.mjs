@@ -32,22 +32,95 @@ export function nextDeliveryDay(now=new Date()){
 export function displayDate(value){if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return 'A coordinar';return value.slice(8,10)+'/'+value.slice(5,7);}
 export function ticketId(link){try{const u=new URL(link);return u.origin==='https://app.whaticket.com'?u.pathname.match(/^\/tickets\/([a-f0-9-]{36})$/i)?.[1]||null:null;}catch{return null;}}
 export function escape(value){return String(value||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/[\r\n]+/g,' ');}
-export function compactSummary(value){
- if(/kit|biodigestor|biofort/i.test(value)&&/500|700/.test(value)){
-  const size=/autolimpiable/i.test(value)?'autolimpiable 700':'500';
-  return `Kit bio ${size} L${/desengras/i.test(value)?' + desengrasadora':''}${/caños?|codos?|ramal|termofusi/i.test(value)?' + caños y accesorios':''}`;
+export function isDiscountItem(name,unitPrice){
+ return (typeof unitPrice==='number'&&unitPrice<0)||/\b(?:descuento|bonificaci[oó]n)\b/i.test(String(name||''));
+}
+export function formatLocality(value){
+ const connectors=new Set(['de','del','la','las','los','el','y','en']);
+ return String(value||'').trim().replace(/\s+/g,' ').split(' ').map((word,i)=>{
+  if(!word||/[A-ZÁÉÍÓÚÑ]{2,}/.test(word))return word;
+  const lower=word.toLowerCase();
+  if(i>0&&connectors.has(lower))return lower;
+  return word.replace(/^([^\p{L}]*)(\p{L})/u,(_,pre,ch)=>pre+ch.toUpperCase());
+ }).join(' ');
+}
+function compactItem(raw){
+ let text=String(raw||'').trim();
+ if(!text||isDiscountItem(text))return '';
+ let qty='';
+ const qtyMatch=text.match(/^(\d+)\s*(?:x\s+|\s+)(?![lL]\b|lts?\b|litros?\b|cms?\b|mm\b|kg\b)/i);
+ if(qtyMatch){
+  qty=qtyMatch[1]==='1'?'':qtyMatch[1];
+  text=text.slice(qtyMatch[0].length).trim();
  }
- return value.replace(/AquaFort\s*[-–]?\s*|Cooper\s*[-–]?\s*/gi,'').replace(/,?\s*(?:1 unidad|x1)\b/gi,'').replace(/\s+/g,' ').trim();
+ text=text
+  .replace(/^(?:AquaFort|Cooper|Sirena|Universal)\s*[-–—]?\s*/gi,'')
+  .replace(/,?\s*(?:1 unidad|x1)\b/gi,'')
+  .replace(/\(\s*ciego\s*\)/gi,'')
+  .replace(/\s+/g,' ')
+  .trim();
+ if(!text||isDiscountItem(text))return '';
+ const prefix=qty?qty+' ':'';
+ if(/\b(?:tric(?:apa)?|bic(?:apa)?|cuatr(?:icapa)?)\b/i.test(text)){
+  const layer=/\bcuatr/i.test(text)?'cuatr':/\btric/i.test(text)?'tric':'bic';
+  const cap=text.match(/\b(\d{3,4})\s*(?:l|lts?|litros?)?\b/i)?.[1]||'';
+  const chato=/\bchato\b/i.test(text)?'chato ':'';
+  const slim=/\bslim\b/i.test(text)?' slim':'';
+  return `${prefix}${chato}${layer}${cap}${slim}`.trim();
+ }
+ if(/\bcisterna\b/i.test(text)&&!/\bautom[aá]tico\b/i.test(text)){
+  const cap=text.match(/\b(\d{3,4})\s*(?:l|lts?|litros?)?\b/i)?.[1]||'';
+  const slim=/\bslim\b/i.test(text)?' slim':'';
+  return `${prefix}cisterna${cap?' '+cap:''}${slim}`.trim();
+ }
+ if(/^base\b/i.test(text))return `${prefix}base`;
+ if(/^flotante\b/i.test(text))return `${prefix}flotante`;
+ if(/^autom[aá]tico\b/i.test(text))return `${prefix}automático`;
+ if(/\btermotanque\b/i.test(text)){
+  const cap=text.match(/\b(\d{2,3})\s*(?:l|lts?|litros?)?\b/i)?.[1];
+  if(cap)return `${prefix}Termo ${cap}L`;
+ }
+ return `${prefix}${text}`.trim();
+}
+export function compactSummary(value){
+ const cleaned=String(value||'')
+  .replace(/\(\s*(?:sin|no\s+incluye)\b[^)]*\)/gi,'')
+  .replace(/(?:[,;·/–—-]\s*|\s+)sin\s+(?:flotante|base(?:\s+de\s+hierro(?:\s+reforzada)?)?|accesorios?|bomba|tapa|instalaci[oó]n|ca[ñn]os?|kit|autom[aá]tico)(?:\s+(?:ni|y)\s+\w+)*/gi,'')
+  .replace(/\s+/g,' ')
+  .trim();
+ if(!cleaned)return '';
+ const rawParts=cleaned.split(/\s*\+\s*/).filter(p=>p&&!isDiscountItem(p));
+ const joined=rawParts.join(' + ');
+ if(/kit|biodigestor|biofort/i.test(joined)&&/500|700/.test(joined)){
+  const size=/autolimpiable/i.test(joined)?'autolimpiable 700':'500';
+  return `Kit bio ${size}${/desengras/i.test(joined)?'+desengrasadora':''}${/ca[ñn]os?|codos?|ramal|termofusi/i.test(joined)?'+caños':''}`;
+ }
+ const parts=[];
+ for(const chunk of rawParts){
+  const subParts=chunk.split(/\s+(?:con|y)\s+(?=(?:\d+\s*(?:x\s+)?)?(?:flotante|base\b|bomba|autom[aá]tico|filtro|escalera|tapa\b))/i);
+  for(const sub of subParts){
+   const item=compactItem(sub);
+   if(item)parts.push(item);
+  }
+ }
+ return parts.length?parts.join('+'):cleaned.replace(/AquaFort\s*[-–]?\s*|Cooper\s*[-–]?\s*/gi,'').replace(/,?\s*(?:1 unidad|x1)\b/gi,'').replace(/\s+/g,' ').trim();
 }
 export function formatLabel(value){return value.replace(/\b(\d{1,2})\/(\d{1,2})(\/\d{4})?\b/g,(_,d,m,y='')=>d.padStart(2,'0')+'/'+m.padStart(2,'0')+y).replace(/\b(\d{1,2})\s*(?:hs|hrs|horas)\b/gi,(_,h)=>h.padStart(2,'0')+':00');}
 export function deliveryLabel(sale,now=new Date()){
- let label=formatLabel(sale.date_label).replace(/\b\d{2}\/\d{2}(?:\/\d{4})?\s*\((?:compra|pedido|venta)\)\s*(?:[/|·,;–—-]\s*)?/gi,'').trim();
- const generic=label.replace(/^\d{2}\/\d{2}(?:\/\d{4})?\s+/,'').replace(/lo antes posible|coordinar entrega|a coordinar|[\s;/,.]/gi,'')==='';
- if(generic&&!sale.availability_uncertain){
-  if(sale.available_from&&sale.available_from<=nextDeliveryDay(now))return 'Desde el próximo reparto ('+displayDate(nextDeliveryDay(now))+')';
-  if(sale.available_from)return 'Desde '+displayDate(sale.available_from)+' (a coordinar)';
+ let label=formatLabel(sale.date_label||'')
+  .replace(/\b\d{2}\/\d{2}(?:\/\d{4})?\s*\((?:compra|pedido|venta)\)\s*(?:[/|·,;–—-]\s*)?/gi,'')
+  .replace(/\(\s*(?:a\s+coordinar|coordinar(?:\s+entrega|\s+fecha)?|confirmar(?:\s+fecha|\s+entrega)?|entrega\s+prevista)\s*\)/gi,'')
+  .replace(/(?:^|[;/,·|–—-]\s*|\s+)(?:coordinar(?:\s+entrega|\s+fecha)?|a\s+coordinar|confirmar(?:\s+fecha|\s+entrega)?)\b/gi,'')
+  .replace(/^[\s;/,·|–—-]+|[\s;/,·|–—-]+$/g,'')
+  .replace(/\s+/g,' ')
+  .trim();
+ const asap=/^(?:\d{2}\/\d{2}(?:\/\d{4})?\s*[;/,·|–—-]?\s*)?lo antes posible$/i.test(label);
+ if(asap||!label){
+  if(sale.available_from&&sale.available_from>nextDeliveryDay(now))return 'Desde '+displayDate(sale.available_from);
+  if(asap||sale.available_from)return 'Lo antes posible';
+  return 'A coordinar';
  }
- return label||'A coordinar';
+ return label;
 }
 export function hasNewMessages(messages,existing){
  if(!existing.length)return true;
@@ -61,7 +134,7 @@ export function renderNotice(sale,now=new Date()){
  const icon=sale.available_from && sale.available_from>nextDeliveryDay(now)?'🔴':'✅';
  const status=sale.status==='loaded'?`📦 <b>CARGADO · ${escape(sale.order_code)}</b>`:sale.status==='cancelled'?'❌ <b>CANCELADO</b>':'⏳ <b>PENDIENTE DE CARGA</b>';
  const number=Number.isSafeInteger(sale.notice_number)&&sale.notice_number>0?`${sale.notice_number}. `:'';
- const notice=`${sale.status==='cancelled'?'❌':icon} <b>${number}${escape(sale.locality)} · ${escape(compactSummary(sale.summary))}</b>\n${status} · 🚚 ${escape(deliveryLabel(sale,now))}${sale.availability_uncertain?' · Confirmar fecha':''}`;
+ const notice=`${sale.status==='cancelled'?'❌':icon} <b>${number}${escape(formatLocality(sale.locality))} · ${escape(compactSummary(sale.summary))}</b>\n${status} · 🚚 ${escape(deliveryLabel(sale,now))}`;
  if(sale.status==='loaded')return notice;
  const link=ticketId(sale.whaticket_link)?` · <a href="${escape(sale.whaticket_link)}">Abrir Whaticket</a>`:'';
  return `${notice}\n👤 ${escape(sale.seller_name)}${link}`;

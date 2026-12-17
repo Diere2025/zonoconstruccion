@@ -32,9 +32,9 @@ test('la lectura de avisos continúa después de 1.000 registros y conserva un a
 });
 test('número de aviso precede localidad y se conserva al cargar el código ERP',async()=>{const c=await core;const pending=c.renderNotice({...sale,notice_number:12});const loaded=c.renderNotice({...sale,notice_number:12,status:'loaded',order_code:'JS123'});assert.ok(pending.includes('<b>12. Cañuelas · '));assert.ok(loaded.includes('<b>12. Cañuelas · '));assert.ok(loaded.includes('CARGADO · JS123'));assert.equal(pending.split('\n').length,3);assert.ok(!c.renderNotice({...sale,notice_number:-1}).includes('-1.'));});
 test('colores contra próximo reparto: viernes a sábado y sábado a lunes, con zona Buenos Aires',async()=>{const c=await core;assert.equal(c.nextDeliveryDay(new Date('2026-11-06T15:00:00Z')),'2026-11-07');assert.equal(c.nextDeliveryDay(new Date('2026-11-07T15:00:00Z')),'2026-11-09');assert.equal(c.nextDeliveryDay(new Date('2026-11-08T01:00:00Z')),'2026-11-09');assert.equal(c.nextDeliveryDay(new Date('2026-11-08T15:00:00Z')),'2026-11-09');const saturday=new Date('2026-11-07T15:00:00Z');assert.ok(c.renderNotice({...sale,available_from:'2026-11-09'},saturday).startsWith('✅'));assert.ok(c.renderNotice({...sale,available_from:'2026-11-10'},saturday).startsWith('🔴'));});
-test('muestra entrega y disponibilidad, sin fecha de compra',async()=>{const c=await core;const now=new Date('2026-11-04T15:00:00Z');assert.equal(c.deliveryLabel({...sale,date_label:'04/11 (compra) / 07/11 (entrega prevista)'},now),'07/11 (entrega prevista)');assert.equal(c.deliveryLabel({...sale,date_label:'04/11 a coordinar / lo antes posible',available_from:'2026-11-04'},now),'Desde el próximo reparto (05/11)');assert.equal(c.deliveryLabel({...sale,date_label:'Lo antes posible; coordinar entrega',available_from:'2026-11-04'},new Date('2026-11-07T15:00:00Z')),'Desde el próximo reparto (09/11)');assert.equal(c.deliveryLabel({...sale,date_label:'09/11 después de las 14:30',available_from:'2026-11-09'},now),'09/11 después de las 14:30');});
+test('muestra entrega escueta sin fecha de compra ni relleno de coordinar/confirmar',async()=>{const c=await core;const now=new Date('2026-11-04T15:00:00Z');assert.equal(c.deliveryLabel({...sale,date_label:'04/11 (compra) / 07/11 (entrega prevista)'},now),'07/11');assert.equal(c.deliveryLabel({...sale,date_label:'04/11 a coordinar / lo antes posible',available_from:'2026-11-04'},now),'Lo antes posible');assert.equal(c.deliveryLabel({...sale,date_label:'Lo antes posible; coordinar entrega',available_from:'2026-11-04',availability_uncertain:true},new Date('2026-11-07T15:00:00Z')),'Lo antes posible');assert.equal(c.deliveryLabel({...sale,date_label:'A coordinar',available_from:'2026-11-09'},now),'Desde 09/11');assert.equal(c.deliveryLabel({...sale,date_label:'09/11 después de las 14:30',available_from:'2026-11-09'},now),'09/11 después de las 14:30');});
 test('no reemplaza una fecha adjudicada al releer mensajes viejos o agradecimientos',async()=>{const c=await core;const existing=[{updated_at:'2026-11-04T20:00:00+00:00'}];assert.equal(c.hasNewMessages([{createdAt:'2026-11-04T19:00:00Z',body:'Desde 09/11'}],existing),false);assert.equal(c.hasNewMessages([{createdAt:'2026-11-04T21:00:00Z',body:'Gracias!'}],existing),false);assert.equal(c.hasNewMessages([{createdAt:'2026-11-04T21:00:00Z',body:'Ahora puedo recibir desde el 06/11'}],existing),true);});
-test('fecha inconsistente queda en revisión y el resumen del kit queda compacto',async()=>{const c=await core;const s={sale_key:'m1',summary:'Kit BioFort Autolimpiable 700L con cámara de lodos, desengrasadora y 3 caños',locality:'La Plata',date_label:'Sábado 09/11',available_from:'2026-11-07',status:'pending',evidence_ids:['m1']};c.validateSale(s,[{id:'m1',body:'La Plata'}]);assert.equal(s.status,'review');assert.equal(c.compactSummary(s.summary),'Kit bio autolimpiable 700 L + desengrasadora + caños y accesorios');assert.equal(c.formatLabel('7/11 desde las 8hs'),'07/11 desde las 08:00');});
+test('fecha inconsistente queda en revisión y el resumen del kit queda compacto',async()=>{const c=await core;const s={sale_key:'m1',summary:'Kit BioFort Autolimpiable 700L con cámara de lodos, desengrasadora y 3 caños',locality:'La Plata',date_label:'Sábado 09/11',available_from:'2026-11-07',status:'pending',evidence_ids:['m1']};c.validateSale(s,[{id:'m1',body:'La Plata'}]);assert.equal(s.status,'review');assert.equal(c.compactSummary(s.summary),'Kit bio autolimpiable 700+desengrasadora+caños');assert.equal(c.formatLabel('7/11 desde las 8hs'),'07/11 desde las 08:00');});
 function fakeDb(initial){let state={...initial};return {get state(){return state;},async db(path,options){if(path==='rpc/claim_route_sale_notice'){if(state.delivery_state&&state.delivery_state!=='idle')return [];state.delivery_state=state.telegram_message_id?'editing':'sending';return [{...state}];}if(options?.method==='PATCH'){Object.assign(state,options.body);return [state];}throw Error('Unexpected DB '+path);}};}
 test('un envío y luego edición del mismo aviso al cargar ERP',async()=>{const c=await core;const f=fakeDb(sale),calls=[];const fetcher=async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return Response.json({ok:true,result:{message_id:101}});};await c.deliverNotice(f.db,{},sale.id,fetcher);assert.equal(f.state.telegram_message_id,101);f.state.status='loaded';f.state.order_code='JS123';await c.deliverNotice(f.db,{},sale.id,fetcher);assert.ok(calls[0].url.endsWith('/sendMessage'));assert.ok(calls[1].url.endsWith('/editMessageText'));assert.equal(calls[1].body.message_id,101);await c.deliverNotice(f.db,{},sale.id,fetcher);assert.equal(calls.length,2);});
 test('al cargar se quita la línea de vendedor y Whaticket del aviso', async () => {
@@ -97,4 +97,29 @@ test('interpret excluye source_key de ventas loaded/cancelled del enum de sale_k
  assert.ok(allowed.includes('m-new'));
  assert.ok(allowed.includes('m-open'));
  assert.ok(!allowed.includes('erp:JS27739'));
+});
+test('avisos escuetos: omite descuentos, compacta tric/bic/accesorios, quita negaciones y relleno de entrega',async()=>{
+ const {compactSummary,renderNotice,isDiscountItem}=await core;
+ assert.equal(isDiscountItem('Descuento Compra Mayorista',-15000),true);
+ assert.equal(isDiscountItem('Ajuste promo',-5000),true);
+ assert.equal(isDiscountItem('AquaFort - CISTERNA 500L',120000),false);
+ assert.equal(compactSummary('4 CISTERNA 500L + 1 Descuento Compra Mayorista'),'4 cisterna 500');
+ assert.equal(compactSummary('Tanque tricapa 500L gris + base de hierro reforzada (sin flotante)'),'tric500+base');
+ assert.equal(compactSummary('1 AquaFort - TRIC 500L Gris + 1 Flotante Completo Varilla Bronce Rao 1/2 + 1 Base Hierro Reforzada 85 cms + 1 Descuento Accesorios Tanques'),'tric500+flotante+base');
+ assert.equal(compactSummary('Tanque bicapa 1000L con flotante y base de hierro'),'bic1000+flotante+base');
+ assert.equal(compactSummary('2 AquaFort - TRIC (Slim) 500L Beige (CIEGO)'),'2 tric500 slim');
+ assert.equal(compactSummary('AquaFort - Chato TRIC 1000L Gris'),'chato tric1000');
+ assert.equal(compactSummary('Tanque tricapa 500L sin flotante ni base'),'tric500');
+ const now=new Date('2026-12-17T14:00:00Z');
+ const rendered=renderNotice({
+  ...sale,
+  notice_number:3,
+  locality:'José c paz',
+  summary:'Tanque tricapa 500L gris + base de hierro reforzada (sin flotante)',
+  date_label:'Lo antes posible; coordinar entrega',
+  available_from:'2026-12-17',
+  availability_uncertain:true,
+ },now);
+ assert.ok(rendered.startsWith('✅ <b>3. José C Paz · tric500+base</b>\n⏳ <b>PENDIENTE DE CARGA</b> · 🚚 Lo antes posible\n'));
+ assert.doesNotMatch(rendered,/sin flotante|coordinar|Confirmar fecha|Descuento/i);
 });
