@@ -240,6 +240,7 @@ export const VALID_SHEET_PRODUCTS: readonly string[] = [
   "GM IMLMB/CC10 BORGOÑA - Lavatorio Cabezal C/Ceramico",
   "GardenLife - Escalera Multifunción Alum 16 escalones (TE1700)",
   "Guante Moteado",
+  "KLD - Bomba Periférica 1/2 HP (KLDBO120)",
   "KLD - Llave Impacto Neumática 310nm y 16 Acc 4Vel (KLD3065)",
   "Kit Instalación Biodigestor Autolimpiante 700L",
   "Kit Instalación Biodigestor Convencional 1000L",
