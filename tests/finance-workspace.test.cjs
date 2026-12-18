@@ -45,13 +45,21 @@ test('cancellation refreshes a fresh read without hiding the table or repeating 
   };
   const app=workspace({transactions:[row]},'',{request});
   const action=app.find(el=>el.props?.title==='Anular movimiento');
-  const first=action.props.onClick();
+  action.props.onClick();
+  app.render();
+  assert.equal(app.state.get('cancelTarget')?.id, row.id);
+  const reasonInput=app.find(el=>el.props?.['aria-label']==='Motivo de anulación');
+  reasonInput.props.onChange({target:{value:'Prueba de anulación'}});
+  app.render();
+  const dialog=app.find(el=>el.props?.['aria-label']==='Anular movimiento');
+  const form=app.find(el=>el.type==='form', dialog);
+  const first=form.props.onSubmit({preventDefault(){}});
   await Promise.resolve();await Promise.resolve();
-  await action.props.onClick();
+  await form.props.onSubmit({preventDefault(){}});
   assert.equal(calls.filter(c=>c.options?.method==='POST').length,1);
   assert.equal(app.state.get('loading'),false);
   release();await first;
-  assert.equal(app.state.get('loading'),false);assert.equal(app.state.get('cancellingTransactionId'),null);
+  assert.equal(app.state.get('loading'),false);assert.equal(app.state.get('cancellingTransactionId'),null);assert.equal(app.state.get('cancelTarget'),null);
   const read=calls.find(c=>c.url.includes('action=transactions'));assert.ok(read.options,'Refresh bypasses pre-mutation shared reads');
   assert.ok(!app.markup().includes('Pago para anular'));
 });
@@ -124,8 +132,11 @@ test('daily shortcuts open dedicated editors without direct database writes', ()
   assert.equal(app.writes(),0);
 });
 
-test('new movement chooses a business family before opening its specific form',()=>{
+test('new movement opens the compact editor and more operations opens the business family chooser',()=>{
  const app=workspace();app.toolbar().onNew('general');app.render();
+ const current=app.state.get('operationEditor');assert.equal(current?.kind,'general');assert.equal(current?.compact,true);
+ const editor=app.find(el=>typeof el.props?.onMoreOperations==='function' && !el.props?.inline);assert.ok(editor);
+ editor.props.onMoreOperations();app.render();
  assert.equal(app.state.get('choosingOperation'),true);
  const chooser=app.find(el=>typeof el.props?.onChoose==='function');assert.ok(chooser);
  chooser.props.onChoose('custody_fund');assert.equal(app.state.get('choosingOperation'),false);
@@ -174,7 +185,7 @@ test('compact defaults show 50 rows with optional fields accessible through deta
   app.toolbar().onColumn('subcategory');
   html = app.markup();
   assert.ok(html.includes('>Subcategoría</th>'));
-  assert.ok(html.includes('colSpan="9"'));
+  assert.ok(html.includes('colSpan="7"'));
 });
 
 test('direct section URLs select the appropriate workspace without an internal tab bar', () => {

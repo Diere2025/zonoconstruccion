@@ -70,7 +70,11 @@ function workspace(overrides = {}, query = '', environment = {}) {
     'next/navigation': { useSearchParams: () => new URLSearchParams(query), useRouter: () => ({ push() {}, replace() {} }) },
     '@/lib/treasuryTransactionTime': { treasuryToday: () => '2026-09-28', treasuryDateTime: value => `${value}T12:00:00-03:00` },
     '@/lib/supabase': { supabase: { from: () => { writes++; throw new Error('Unexpected database call in UI check'); } } },
-    '@/lib/authenticatedRequest': {createAuthenticatedRequester:()=>environment.request || (()=>{throw new Error('Unexpected request in render');})},
+    '@/lib/authenticatedRequest': {
+      createAuthenticatedRequester: () => environment.request || (() => { throw new Error('Unexpected request in render'); }),
+      sharedAuthenticatedRequester: () => environment.request || (() => { throw new Error('Unexpected request in render'); }),
+      invalidateAuthenticatedCache: () => {}
+    },
     '@/lib/financialOperations/types': compile(fs.readFileSync('src/lib/financialOperations/types.ts','utf8'),require),
     '@/lib/financialOperations/voucherStatus': compile(fs.readFileSync('src/lib/financialOperations/voucherStatus.ts','utf8'),name=>name==='./validation'?{OperationError:class extends Error{}}:require(name)),
     '@/components/finanzas/operations/OperationEditor': {__esModule:true,default:()=>null},

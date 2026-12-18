@@ -6,16 +6,16 @@ import AdaptiveSelect from "@/components/ui/AdaptiveSelect";
 
 import React, { useState, useEffect, useMemo, useRef, Suspense } from "react";
 import { financeDateRange } from '@/lib/financeDateRange';
-import { treasuryDateTime, treasuryToday } from "@/lib/treasuryTransactionTime";
+import { treasuryToday } from "@/lib/treasuryTransactionTime";
 import { supabase } from "@/lib/supabase";
 import OrderApplications from '@/components/finanzas/operations/OrderApplications';
 import OperationEditor from '@/components/finanzas/operations/OperationEditor';
 import MovementClassificationDetail from '@/components/finanzas/MovementClassificationDetail';
 import OperationChooser from '@/components/finanzas/operations/OperationChooser';
-import { createAuthenticatedRequester } from '@/lib/authenticatedRequest';
+import { sharedAuthenticatedRequester, invalidateAuthenticatedCache } from '@/lib/authenticatedRequest';
 import CollectionOrderLinkModal from '@/components/finanzas/operations/CollectionOrderLinkModal';
 import { inferOperationType, isInactiveFinancialMovement, isSupplierApplicationSource, operationLabels, type OperationType, type OperationSummary } from '@/lib/financialOperations/types';
-const financialRequest = createAuthenticatedRequester(supabase);
+const financialRequest = sharedAuthenticatedRequester(supabase);
 const localOperationRead = (url:string,options?:RequestInit) => {
   if(options && (options.method || 'GET')!=='GET')throw new Error('La revisión local solo permite consultar.');
   return financialRequest(url==='/api/admin/financial-operations'?`${url}?preview=real`:url,options);
@@ -35,11 +35,9 @@ import {
   ChevronDown,
   Trash2,
   X,
-  Lock,
   Edit2,
   Copy,
   FileText,
-  Calendar,
   CheckCircle2,
   AlertTriangle,
   ShieldCheck,
@@ -53,121 +51,11 @@ import { displayReportDate } from "@/components/ui/ReportDateRangePicker";
 import SupplierAccounts from "@/components/finanzas/SupplierAccounts";
 import FinancialConceptManager from "@/components/finanzas/FinancialConceptManager";
 import BankSheetImportModal from "@/components/finanzas/BankSheetImportModal";
-import SearchableSelect from "@/components/ui/SearchableSelect";
 import FinancialAccountBadge from '@/components/finanzas/FinancialAccountBadge';
 import { financialAccountLabel } from "@/lib/financialAccountLabels";
 import { downloadTreasuryMovements } from "@/lib/financialOperations/downloadTreasuryMovements";
 import type { FinancialConcept } from "@/lib/financialConcepts";
 
-
-const normalizeConceptSearch = (value: string) => value
-  .normalize("NFD")
-  .replace(/[\u0300-\u036f]/g, "")
-  .toLocaleLowerCase("es")
-  .trim();
-
-// Historical transfer review (2026-09-28): MP2 → MP1 is the most frequent pair.
-function defaultTransferAccounts(accounts: FinancialAccount[], sourceId?: string) {
-  const active = accounts.filter(account => account.is_active);
-  const source = sourceId ? active.find(account => account.id === sourceId)
-    : active.find(account => account.name.trim().toLowerCase() === "cuenta mp2")
-      || active.find(account => account.currency === "ARS") || active[0];
-  const destinations = active.filter(account => account.id !== source?.id && account.currency === source?.currency);
-  const destination = destinations.find(account => account.name.trim().toLowerCase() === "cuenta mp1") || destinations[0];
-  return { sourceId: source?.id || "", destinationId: destination?.id || "" };
-}
-
-const DEFAULT_FINANCIAL_CATEGORIES = [
-  "Gastos Operativos", "Cobranza", "Recaudación", "Impuestos", "Insumo de Producto", "IIGG",
-  "Deuda bancaria", "Publicidad", "Servicio de Flete", "Servicio de Limpieza",
-  "Peajes", "Proveedores", "Sueldos", "Comisiones Bancarias", "Otro"
-];
-
-const COMMON_SUBCATEGORIES_BY_CATEGORY: Record<string, string[]> = {
-  "Recaudación": [
-    "Venta - Recorridos",
-    "Cambio Entregas",
-    "Venta Aquafort",
-    "Venta - Alias",
-    "Venta - Depósito",
-    "Cobro Venta Directa"
-  ],
-  "Gastos Operativos": [
-    "Servicio de Limpieza",
-    "Alimentos",
-    "Gastos Financieros",
-    "Gasto en Transporte",
-    "Mantenimiento Maquinaria",
-    "Insumos de Librería",
-    "Servicios de Marketing y Publicidad",
-    "Art. Limpieza",
-    "Gastos de Recorridos",
-    "Mantenimiento Instalaciones",
-    "Indumentaria Personal",
-    "Gastos de Suministros",
-    "Combustible",
-    "Peajes"
-  ],
-  "Servicio de Flete": [
-    "Servicio de Flete",
-    "Flete",
-    "Gastos de Recorridos",
-    "Combustible",
-    "Peajes"
-  ],
-  "Peajes": ["Peajes"],
-  "Servicio de Limpieza": ["Servicio de Limpieza", "Art. Limpieza"],
-  "Sueldos": [
-    "Sueldos y Jornales",
-    "Liquidación Sueldo",
-    "Sueldos Eventuales",
-    "Adelanto de Sueldo",
-    "Acuerdos Legales",
-    "Extracciones Carolina"
-  ],
-  "Proveedores": [
-    "Proveedores",
-    "Proveedores (Deuda)",
-    "Pago Factura",
-    "Insumo de Producto"
-  ],
-  "Insumo de Producto": [
-    "Insumo de Producto",
-    "Materia Prima",
-    "Fábrica"
-  ],
-  "Publicidad": [
-    "Publicidad",
-    "Meta Ads",
-    "Servicios de Marketing y Publicidad"
-  ],
-  "Impuestos": [
-    "Impuestos",
-    "IIGG",
-    "IVA",
-    "Ingresos Brutos",
-    "Tasas Municipales"
-  ],
-  "Deuda bancaria": [
-    "Deuda bancaria",
-    "Préstamo",
-    "Intereses"
-  ],
-  "Comisiones Bancarias": [
-    "Comisiones Bancarias",
-    "Gastos de Mantenimiento",
-    "Impuesto al Débito/Crédito"
-  ],
-  "Otro": [
-    "Extracciones",
-    "Extracciones Diego",
-    "Tarjetas - Diego",
-    "Gastos Fijos - Diego",
-    "Rendir/Rendido",
-    "Saldo Inicial",
-    "Movimiento de cuentas"
-  ]
-};
 
 interface FinancialAccount {
   id: string;
@@ -189,33 +77,6 @@ interface CostCenter {
   code: string;
   is_active: boolean;
 }
-interface Employee {
-  id: string;
-  full_name: string;
-  cuit: string | null;
-  role: string | null;
-  base_salary: number;
-  is_active: boolean;
-}
-
-interface Supplier {
-  id: string;
-  name: string;
-}
-
-interface PendingPurchase {
-  id: string;
-  supplier_id: string;
-  invoice_number: string;
-  total_amount: number;
-  paid_amount: number;
-  status: string;
-  currency?: 'ARS' | 'USD';
-  supplier?: {
-    name: string;
-  } | null;
-}
-
 interface PendingOrder {
   id: string;
   legacy_code: string | null;
@@ -353,83 +214,28 @@ export interface AccountReconciliation {
   appNet: number;
 }
 
-function DateInput({
-  label,
-  value,
-  onChange,
-  required,
-  className
-}: {
-  label?: string;
-  value: string;
-  onChange: (val: string) => void;
-  required?: boolean;
-  className?: string;
-}) {
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const inputId = React.useId();
-
-  const displayValue = React.useMemo(() => {
-    if (!value) return "DD/MM/AAAA";
-    const parts = value.split("-");
-    if (parts.length === 3) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    }
-    return value;
-  }, [value]);
-
-  return (
-    <div className="space-y-1">
-      {label && (
-        <label htmlFor={inputId} className="block text-xs font-semibold text-slate-500">
-          {label}
-        </label>
-      )}
-      <div
-        onClick={() => {
-          if (inputRef.current) {
-            try {
-              if (typeof inputRef.current.showPicker === 'function') {
-                inputRef.current.showPicker();
-              } else {
-                inputRef.current.focus();
-              }
-            } catch {
-              inputRef.current.focus();
-            }
-          }
-        }}
-        className={`relative flex items-center justify-between ${className || "px-3 py-1.5 rounded-xl border border-slate-200 font-bold text-xs bg-slate-50 text-slate-700 cursor-pointer hover:bg-white hover:border-slate-300 transition-colors"}`}
-      >
-        <span className="tabular-nums select-none">{displayValue}</span>
-        <Calendar className="w-3.5 h-3.5 text-slate-400 ml-2 pointer-events-none shrink-0" />
-        <input
-          ref={inputRef}
-          id={inputId}
-          type="date"
-          aria-label={label || 'Fecha'}
-          required={required}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-        />
-      </div>
-    </div>
-  );
-}
-
 export default function AdminFinanzasPage() {
   return <Suspense fallback={<div className="p-4 text-sm text-slate-500">Cargando finanzas…</div>}><FinanceWorkspace /></Suspense>;
 }
 
 function FinanceWorkspace() {
   const approvalAttempt = useRef<{signature:string;key:string}|null>(null);
-  const [operationEditor, setOperationEditor] = useState<{compact?:boolean;kind:OperationType;payrollKind?:string;transactionId?:string;sourceAccountId?:string;duplicate?:boolean;linkSupplier?:boolean}|null>(null);
+  const [operationEditor, setOperationEditor] = useState<{compact?:boolean;kind:OperationType;payrollKind?:string;transactionId?:string;operationId?:string;initialAction?:string;initialResourceId?:string;sourceAccountId?:string;duplicate?:boolean;linkSupplier?:boolean}|null>(null);
   const [choosingOperation,setChoosingOperation]=useState(false);
-  const operationSaved = async () => { await Promise.all([loadTransactions(false, true), initData(), ...(activeTab==='validations'?[loadValidationOrders()]:[])]); };
+  const operationSaved = async () => {
+    invalidateAuthenticatedCache(supabase);
+    await Promise.all([
+      loadTransactions(false, true),
+      ...(activeTab==='accounts'?[loadFinancialAccounts(true)]:[]),
+      ...(activeTab==='validations'?[loadValidationOrders()]:[])
+    ]);
+  };
   const transactionLoadVersion = useRef(0);
   const cancellationInFlight = useRef(false);
   const [cancellingTransactionId, setCancellingTransactionId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<{ id: string; concept: string } | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelError, setCancelError] = useState("");
   const [showCancelled, setShowCancelled] = useState(false);
   const [onlyPendingRefundOrders, setOnlyPendingRefundOrders] = useState(false);
   const searchParams = useSearchParams();
@@ -441,20 +247,20 @@ function FinanceWorkspace() {
     const id=searchParams.get('transaction');
     if(!id || !/^[0-9a-f-]{36}$/i.test(id))return;
     let active=true;
-    financialRequest(`/api/admin/financial-operations?transaction_id=${id}`).then(s=>{if(active)setOperationEditor({kind:s.payload.operation_type,transactionId:id});}).catch(e=>{if(active)setTransactionNotice(e.message);});
+    financialRequest(`/api/admin/financial-operations?transaction_id=${id}`).then(s=>{if(active)setOperationEditor({kind:s.payload.operation_type,transactionId:id});}).catch(e=>{if(active)notify(e.message, 'error');});
     return()=>{active=false;};
   },[searchParams]);
   const activeTab = tab === "accounts" || tab === "cc" || tab === "cc-clientes" || tab === "validations" ? tab : "flow";
   useEffect(() => { if (tab === "eerr") router.replace("/admin/finanzas/eerr/sistema"); }, [tab, router]);
   const [showSummary, setShowSummary] = useState(false);
-  const [optionalColumns, setOptionalColumns] = useState<Record<OptionalFinanceColumn, boolean>>({ subcategory: false, efe: false, notes: false });
+  const [optionalColumns, setOptionalColumns] = useState<Record<OptionalFinanceColumn, boolean>>({ code: false, subcategory: false, efe: false, notes: false });
   const [expandedTransactions, setExpandedTransactions] = useState<Record<string, boolean>>({});
   const [classificationTransactionId, setClassificationTransactionId] = useState<string|null>(null);
   useEffect(() => {
     try {
       setShowSummary(localStorage.getItem("zono_finanzas_summary") === "true");
       const saved = JSON.parse(localStorage.getItem("zono_finanzas_columns") || "{}");
-      setOptionalColumns({ subcategory: saved.subcategory === true, efe: saved.efe === true, notes: saved.notes === true });
+      setOptionalColumns({ code: saved.code === true, subcategory: saved.subcategory === true, efe: saved.efe === true, notes: saved.notes === true });
     } catch { /* Preferences are optional when storage is unavailable. */ }
   }, []);
   const toggleSummary = () => setShowSummary(value => {
@@ -466,11 +272,11 @@ function FinanceWorkspace() {
     try { localStorage.setItem("zono_finanzas_columns", JSON.stringify(next)); } catch {}
     return next;
   });
-  const columnCount = 10 + Object.values(optionalColumns).filter(Boolean).length;
+  const columnCount = 6 + Object.values(optionalColumns).filter(Boolean).length;
   const [loading, setLoading] = useState(true);
-  const [userId, setUserId] = useState<string | null>(null);
   const [isBankImportOpen, setIsBankImportOpen] = useState(false);
-  const [transactionNotice, setTransactionNotice] = useState<string | null>(null);
+  const [transactionNotice, setTransactionNotice] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+  const notify = (text: string, tone: 'success' | 'error' = 'success') => setTransactionNotice({ text, tone });
 
   // Lists from DB
   const [financialAccounts, setFinancialAccounts] = useState<FinancialAccount[]>([]);
@@ -500,34 +306,13 @@ function FinanceWorkspace() {
   const [isReconciliationModalOpen, setIsReconciliationModalOpen] = useState(false);
 
   // Modales
-  const [isTxModalOpen, setIsTxModalOpen] = useState(false);
-  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
-  const [submittingTx, setSubmittingTx] = useState(false);
-  const [submittingTransfer, setSubmittingTransfer] = useState(false);
   const [submittingAccount, setSubmittingAccount] = useState(false);
 
   // Form de nueva caja / cuenta financiera
   const [accountName, setAccountName] = useState("");
   const [accountType, setAccountType] = useState<FinancialAccount['type']>('efectivo');
   const [accountCurrency, setAccountCurrency] = useState<FinancialAccount['currency']>('ARS');
-
-  // Form de Transacción Manual
-  const [txType, setTxType] = useState<'ingreso' | 'egreso'>('egreso');
-  const [txAccountId, setTxAccountId] = useState("");
-  const [txCategory, setTxCategory] = useState("Gastos Operativos");
-  const [txSubCategory, setTxSubCategory] = useState("");
-  const [txEfeCategory, setTxEfeCategory] = useState("");
-  const [txAmount, setTxAmount] = useState("");
-  const [txConcept, setTxConcept] = useState("");
-  const [conceptSearch, setConceptSearch] = useState("");
-  const [isConceptSearchOpen, setIsConceptSearchOpen] = useState(false);
-  const [selectedConcept, setSelectedConcept] = useState<FinancialConcept | null>(null);
-  const [txFinancialConceptId, setTxFinancialConceptId] = useState<string | null>(null);
-  const [financialTypeNeedsReview, setFinancialTypeNeedsReview] = useState(false);
-  const [txCostCenterId, setTxCostCenterId] = useState("");
-  const [txNotes, setTxNotes] = useState("");
-  const [txCreatedAt, setTxCreatedAt] = useState("");
   const [collapsedDates, setCollapsedDates] = useState<Record<string, boolean>>({});
 
   const toggleDateCollapse = (dateStr: string) => {
@@ -536,14 +321,6 @@ function FinanceWorkspace() {
       [dateStr]: !prev[dateStr]
     }));
   };
-
-  // Form de Transferencia Interna
-  const [tfSourceId, setTfSourceId] = useState("");
-  const [tfDestId, setTfDestId] = useState("");
-  const [tfAmount, setTfAmount] = useState("");
-  const [tfConcept, setTfConcept] = useState("");
-  const [tfNotes, setTfNotes] = useState("");
-  const [tfDate, setTfDate] = useState(treasuryToday);
 
   // Filtros del Flujo de Caja
   const defaultPeriod = financeDateRange('7dias');
@@ -559,44 +336,9 @@ function FinanceWorkspace() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(50);
 
-  // Nuevos estados para Vinculaciones y Nómina
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [pendingPurchases, setPendingPurchases] = useState<PendingPurchase[]>([]);
-  const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
-
-  // Form states for linking inside register modal
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
-  const [selectedSupplierId, setSelectedSupplierId] = useState("");
-  const [selectedPurchaseId, setSelectedPurchaseId] = useState("");
-  const [selectedOrderId, setSelectedOrderId] = useState("");
-  const [selectedOrder, setSelectedOrder] = useState<PendingOrder | null>(null);
-  const [orderSearchQuery, setOrderSearchQuery] = useState("");
-  const [orderSearchResults, setOrderSearchResults] = useState<PendingOrder[]>([]);
-  const [isSearchingOrders, setIsSearchingOrders] = useState(false);
-  const [linkToOrder, setLinkToOrder] = useState(false);
-  const [linkToPurchase, setLinkToPurchase] = useState(false);
-
   // Vincular Modal (para movimientos ya registrados y no asociados)
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
   const [reconcilingTx, setReconcilingTx] = useState<CashTransactionWithRelations | null>(null);
-  const [linkSupplierId, setLinkSupplierId] = useState("");
-  const [linkPurchaseId, setLinkPurchaseId] = useState("");
-  const [linkOrderId, setLinkOrderId] = useState("");
-  const [linkSelectedOrder, setLinkSelectedOrder] = useState<PendingOrder | null>(null);
-  const [linkOrderSearchQuery, setLinkOrderSearchQuery] = useState("");
-  const [linkOrderSearchResults, setLinkOrderSearchResults] = useState<PendingOrder[]>([]);
-  const [isSearchingLinkOrders, setIsSearchingLinkOrders] = useState(false);
-  const [linkEmployeeId, setLinkEmployeeId] = useState("");
-  const [linkAmount, setLinkAmount] = useState("");
-  const [submittingLink, setSubmittingLink] = useState(false);
-
-  // States for editing transactions and route sheets costing
-  const [editingTx, setEditingTx] = useState<CashTransactionWithRelations | null>(null);
-  const [duplicatingTx, setDuplicatingTx] = useState(false);
-  const [routeSheets, setRouteSheets] = useState<any[]>([]);
-  const [txRouteSheetId, setTxRouteSheetId] = useState("");
-  const [linkRouteSheetId, setLinkRouteSheetId] = useState("");
 
   // Validación de Comprobantes
   const [validationOrders, setValidationOrders] = useState<PendingOrder[]>([]);
@@ -607,7 +349,6 @@ function FinanceWorkspace() {
   const [valConcept, setValConcept] = useState("");
   const [submittingValidation, setSubmittingValidation] = useState(false);
 
-  const loadHelperLists = async () => {};
   const loadFinancialAccounts = async (includeInactive = activeTab === 'accounts') => {
     try {
       const res = await financeFetch(`/api/admin/finanzas-data?action=accounts${includeInactive ? '&includeInactive=true' : ''}`);
@@ -650,7 +391,7 @@ function FinanceWorkspace() {
         })
       });
       await loadFinancialAccounts(true);
-      setTransactionNotice(
+      notify(
         `Cuenta ${financialAccountLabel(account.name)} marcada como ${nextActive ? "Activa" : "Inactiva"}.`
       );
     } catch (err) {
@@ -659,8 +400,6 @@ function FinanceWorkspace() {
       setTogglingAccountId(null);
     }
   };
-  const loadCostCenters = async () => {};
-
   const loadFinancialConcepts = async () => {
     const response = await financeFetch("/api/admin/financial-classification-catalog");
     const catalog = await response.json();
@@ -682,20 +421,12 @@ function FinanceWorkspace() {
 
   const initData = async () => {
     try {
-      const res = await financeFetch("/api/admin/finanzas-data?action=init");
+      const res = await financeFetch("/api/admin/finanzas-data?action=init&light=1");
       if (!res.ok) throw new Error("No se pudo cargar la configuración de Finanzas.");
       const payload = await res.json();
       setInitDataError("");
 
-      if (payload.employees) setEmployees(payload.employees);
-      if (payload.suppliers) setSuppliers(payload.suppliers);
-      if (payload.pendingPurchases) setPendingPurchases(payload.pendingPurchases);
-      if (payload.pendingOrders) setPendingOrders(payload.pendingOrders);
-      if (payload.routeSheets) setRouteSheets(payload.routeSheets);
-      if (payload.costCenters) {
-        setCostCenters(payload.costCenters);
-        if (payload.costCenters.length > 0) setTxCostCenterId(payload.costCenters[0].id);
-      }
+      if (payload.costCenters) setCostCenters(payload.costCenters);
       if (payload.validationOrders) setValidationOrders(payload.validationOrders);
 
       if (payload.financialAccounts) {
@@ -705,36 +436,16 @@ function FinanceWorkspace() {
           total_income: Number(acc.total_income) || 0,
           total_expense: Number(acc.total_expense) || 0
         }));
-        const activeAccounts = accountsWithBalances.filter(acc => acc.is_active);
-
-        setFinancialAccounts(activeAccounts);
-
-        if (activeAccounts.length > 0) {
-          const defaultAcc = activeAccounts.find(a => a.name.toLowerCase().includes("efectivo pesos") || a.name.toLowerCase() === "caja efectivo pesos") || activeAccounts[0];
-          setTxAccountId(defaultAcc.id);
-          const transferDefaults = defaultTransferAccounts(activeAccounts);
-          setTfSourceId(transferDefaults.sourceId);
-          setTfDestId(transferDefaults.destinationId);
-        }
+        setFinancialAccounts(accountsWithBalances.filter(acc => acc.is_active));
       }
     } catch (err) {
       setInitDataError(err instanceof Error ? err.message : "No se pudo cargar la configuración de Finanzas.");
     }
   };
 
-  // Cargar datos al montar
+  // Cargar datos al montar (el catálogo de conceptos se carga al abrir su administrador)
   useEffect(() => {
-    async function init() {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) setUserId(user.id);
-      if (user) await loadFinancialConcepts();
-
-      const now = new Date();
-      const tzOffset = now.getTimezoneOffset() * 60000;
-      setTxCreatedAt(new Date(now.getTime() - tzOffset).toISOString().slice(0, 10));
-    }
-    init();
-    initData();
+    void initData();
   }, []);
 
   useEffect(() => {
@@ -752,108 +463,9 @@ function FinanceWorkspace() {
 
   useEffect(() => {
     if (!transactionNotice) return;
-    const timer = window.setTimeout(() => setTransactionNotice(null), 3500);
+    const timer = window.setTimeout(() => setTransactionNotice(null), transactionNotice.tone === 'error' ? 6000 : 4000);
     return () => window.clearTimeout(timer);
   }, [transactionNotice]);
-
-  const financialCategories = useMemo(() => Array.from(new Set([
-    ...DEFAULT_FINANCIAL_CATEGORIES,
-    ...financialConcepts.filter(item => item.is_active).map(item => item.category).filter(Boolean)
-  ])), [financialConcepts]);
-
-  // Lista de subcategorías disponibles según la categoría seleccionada y el histórico
-  const availableSubCategories = useMemo(() => {
-    const defaults = COMMON_SUBCATEGORIES_BY_CATEGORY[txCategory] || [];
-    const fromConcepts = financialConcepts
-      .filter(item => item.is_active && item.category === txCategory)
-      .map(item => item.sub_category)
-      .filter(Boolean);
-    const fromTxs = transactions
-      .filter(t => !txCategory || t.category === txCategory)
-      .map(t => t.sub_category)
-      .filter((s): s is string => Boolean(s && s.trim()));
-    return Array.from(new Set([...defaults, ...fromConcepts, ...fromTxs])).sort();
-  }, [txCategory, transactions, financialConcepts]);
-
-  const matchingConcepts = useMemo(() => {
-    const query = normalizeConceptSearch(conceptSearch);
-    const activeConcepts = financialConcepts.filter(item => item.is_active);
-    if (!query) return activeConcepts.slice(0, 12);
-    return activeConcepts
-      .filter(item => normalizeConceptSearch(item.concept).includes(query))
-      .slice(0, 30);
-  }, [conceptSearch, financialConcepts]);
-
-  const selectFinancialConcept = (item: FinancialConcept) => {
-    setSelectedConcept(item);
-    setTxFinancialConceptId(item.id);
-    setConceptSearch(item.concept);
-    setTxConcept(item.concept);
-    setTxCategory(item.category);
-    setTxSubCategory(item.sub_category);
-    setTxEfeCategory(item.efe_category);
-    if (item.movement_type === "Ingreso") setTxType("ingreso");
-    if (item.movement_type === "Egreso") setTxType("egreso");
-    setFinancialTypeNeedsReview(item.movement_type === "Mov. Financiero");
-    if (!["Recaudación", "Cobranza"].includes(item.category)) {
-      setLinkToOrder(false);
-      setSelectedOrderId("");
-      setSelectedOrder(null);
-      setOrderSearchQuery("");
-      setOrderSearchResults([]);
-    }
-    setIsConceptSearchOpen(false);
-  };
-
-  // Búsqueda dinámica de ventas pendientes para registrar movimiento (min 3 caracteres)
-  useEffect(() => {
-    if (!linkToOrder) return;
-    const q = orderSearchQuery.trim();
-    if (q.length < 3) {
-      setOrderSearchResults([]);
-      setIsSearchingOrders(false);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      setIsSearchingOrders(true);
-      try {
-        const res = await financeFetch(`/api/admin/finanzas-data?action=search-pending-orders&q=${encodeURIComponent(q)}`);
-        const data = await res.json();
-        setOrderSearchResults((data.pendingOrders || []) as PendingOrder[]);
-      } catch (err) {
-        console.error("Error buscando ventas pendientes:", err);
-        setOrderSearchResults([]);
-      } finally {
-        setIsSearchingOrders(false);
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [orderSearchQuery, linkToOrder]);
-
-  // Búsqueda dinámica de ventas pendientes para modal de conciliación/vinculación
-  useEffect(() => {
-    if (!isLinkModalOpen || !reconcilingTx || reconcilingTx.type !== 'ingreso') return;
-    const q = linkOrderSearchQuery.trim();
-    if (q.length < 3) {
-      setLinkOrderSearchResults([]);
-      setIsSearchingLinkOrders(false);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      setIsSearchingLinkOrders(true);
-      try {
-        const res = await financeFetch(`/api/admin/finanzas-data?action=search-pending-orders&q=${encodeURIComponent(q)}`);
-        const data = await res.json();
-        setLinkOrderSearchResults((data.pendingOrders || []) as PendingOrder[]);
-      } catch (err) {
-        console.error("Error buscando ventas pendientes:", err);
-        setLinkOrderSearchResults([]);
-      } finally {
-        setIsSearchingLinkOrders(false);
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [linkOrderSearchQuery, isLinkModalOpen, reconcilingTx]);
 
   const loadTransactions = async (showLoading = true, fresh = false) => {
     const version = ++transactionLoadVersion.current;
@@ -911,7 +523,7 @@ function FinanceWorkspace() {
 
     const normalizedName = accountName.trim();
     if (!normalizedName) {
-      alert("Ingresá un nombre para la nueva caja.");
+      notify("Ingresá un nombre para la nueva caja.", "error");
       return;
     }
 
@@ -920,13 +532,13 @@ function FinanceWorkspace() {
       account => account.name.trim().toLocaleLowerCase('es-AR') === normalizedName.toLocaleLowerCase('es-AR')
     );
     if (alreadyExists) {
-      alert("Ya existe una caja o cuenta con ese nombre (verificá también las cuentas inactivas).");
+      notify("Ya existe una caja o cuenta con ese nombre (verificá también las cuentas inactivas).", "error");
       return;
     }
 
     setSubmittingAccount(true);
     try {
-      const { data: newAccount, error } = await supabase
+      const { error } = await supabase
         .from('financial_accounts')
         .insert({
           name: normalizedName,
@@ -944,14 +556,12 @@ function FinanceWorkspace() {
       setAccountType('efectivo');
       setAccountCurrency('ARS');
 
+      invalidateAuthenticatedCache(supabase, '/api/admin/finanzas-data?action=init');
       await loadFinancialAccounts(true);
-      if (newAccount?.id) {
-        setTxAccountId(newAccount.id);
-      }
-      alert("¡Caja creada correctamente!");
+      notify("Caja creada correctamente.");
     } catch (err) {
       console.error(err);
-      alert("Error al crear la caja: " + (err as Error).message);
+      notify("Error al crear la caja: " + (err as Error).message, "error");
     } finally {
       setSubmittingAccount(false);
     }
@@ -964,15 +574,15 @@ function FinanceWorkspace() {
 
   const handleApproveValidation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(operationsAvailable===false){alert('Falta activar la migración 136 para registrar operaciones reales. Los formularios se pueden revisar en la vista previa local.');return;}
+    if(operationsAvailable===false){notify('Falta activar la migración 136 para registrar operaciones reales.', 'error');return;}
     if (!selectedValidationOrder || !valAccountId || !valAmount) {
-      alert("Por favor completá todos los campos.");
+      notify("Por favor completá todos los campos.", "error");
       return;
     }
 
     const amount = Number(valAmount);
     if (isNaN(amount) || amount <= 0) {
-      alert("Monto inválido.");
+      notify("Monto inválido.", "error");
       return;
     }
 
@@ -1012,33 +622,56 @@ function FinanceWorkspace() {
       await Promise.all([
         loadTransactions(),
         loadFinancialAccounts(),
-        loadHelperLists(),
         loadValidationOrders()
       ]);
 
-      alert("¡Comprobante de pago validado y aprobado exitosamente!");
+      notify("Comprobante de pago validado y aprobado.");
     } catch (err) {
       console.error(err);
-      alert("Error al aprobar comprobante: " + (err as Error).message);
+      notify("Error al aprobar comprobante: " + (err as Error).message, "error");
     } finally {
       setSubmittingValidation(false);
     }
   };
 
-  // Eliminar Transacción (Solo Admin)
-  const handleDeleteTx = async (txId: string, concept: string | null) => {
+  // Anular Transacción (abre modal de confirmación con motivo)
+  const handleDeleteTx = (txId: string, concept: string | null) => {
     if(operationsAvailable===false || cancellationInFlight.current || transactions.some(t => t.id === txId && isInactiveFinancialMovement(t)))return;
-    const reason = prompt(`Motivo de anulación de "${concept || 'Sin concepto'}". Se conservará el historial y se compensará el importe:`);
-    if (!reason?.trim()) return;
+    setCancelTarget({ id: txId, concept: concept || 'Sin concepto' });
+    setCancelReason("");
+    setCancelError("");
+  };
+
+  const confirmCancelTx = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!cancelTarget || cancellationInFlight.current) return;
+    const reason = cancelReason.trim();
+    if (reason.length < 3) {
+      setCancelError("Indicá un motivo de al menos 3 caracteres.");
+      return;
+    }
+    const txId = cancelTarget.id;
     cancellationInFlight.current = true;
     setCancellingTransactionId(txId);
+    setCancelError("");
     try {
       const snapshot = await financialRequest(`/api/admin/financial-operations?transaction_id=${txId}`);
-      if (snapshot.operation?.status === 'cancelled' || snapshot.transaction.reversal_of_transaction_id) { await loadTransactions(false, true); return; }
-      await financialRequest('/api/admin/financial-operations',{method:'POST',body:JSON.stringify({action:'cancel',key:crypto.randomUUID(),reason:reason.trim(),
+      if (snapshot.operation?.status === 'cancelled' || snapshot.transaction.reversal_of_transaction_id) {
+        setCancelTarget(null);
+        await loadTransactions(false, true);
+        return;
+      }
+      await financialRequest('/api/admin/financial-operations',{method:'POST',body:JSON.stringify({action:'cancel',key:crypto.randomUUID(),reason,
         target:{transaction_id:snapshot.transaction.id,operation_id:snapshot.operation?.id,expected_version:snapshot.operation?.version,expected_transaction:snapshot.transaction}})});
+      setCancelTarget(null);
+      setCancelReason("");
       await operationSaved();
-    } catch(error) { alert(error instanceof Error?error.message:'No se pudo anular.'); }
+      notify("Movimiento anulado. Se registró la compensación.");
+    } catch(error) {
+      const msg = error instanceof Error ? error.message : 'No se pudo anular.';
+      setCancelError(msg);
+      notify(msg, "error");
+    }
     finally { cancellationInFlight.current = false; setCancellingTransactionId(null); }
   };
 
@@ -1055,13 +688,20 @@ function FinanceWorkspace() {
     return Array.from(catsSet).sort();
   }, [transactions]);
 
+  const accountingDayByTxId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of transactions) map.set(t.id, treasuryToday(new Date(t.created_at)));
+    return map;
+  }, [transactions]);
+
   // Transacciones Filtradas
   const filteredTransactions = useMemo(() => {
+    const search = searchTerm.trim().toLowerCase();
     return transactions.filter(t => {
       if (!showCancelled && isInactiveFinancialMovement(t)) return false;
       if (onlyPendingRefundOrders && !t.refund_order_pending) return false;
       // 0. Rango de Fechas (Filtro en cliente para Fecha Inicio)
-      const txDate = treasuryToday(new Date(t.created_at));
+      const txDate = accountingDayByTxId.get(t.id) || treasuryToday(new Date(t.created_at));
       if (txDate < startDate) {
         return false;
       }
@@ -1087,8 +727,7 @@ function FinanceWorkspace() {
       }
 
       // 5. Buscador
-      if (searchTerm.trim() !== "") {
-        const search = searchTerm.toLowerCase();
+      if (search !== "") {
         const acc = t.financial_accounts?.name?.toLowerCase() || "";
         const cat = t.category.toLowerCase();
         const sub = t.sub_category?.toLowerCase() || "";
@@ -1111,7 +750,21 @@ function FinanceWorkspace() {
 
       return true;
     });
-  }, [transactions, showCancelled, onlyPendingRefundOrders, filterAccountIds, filterType, filterCategory, filterCostCenterId, searchTerm, startDate]);
+  }, [transactions, accountingDayByTxId, showCancelled, onlyPendingRefundOrders, filterAccountIds, filterType, filterCategory, filterCostCenterId, searchTerm, startDate]);
+
+  const countsByAccountingDay = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of filteredTransactions) {
+      const day = accountingDayByTxId.get(t.id) || '';
+      map.set(day, (map.get(day) || 0) + 1);
+    }
+    return map;
+  }, [filteredTransactions, accountingDayByTxId]);
+
+  const pendingRefundCount = useMemo(
+    () => transactions.filter(t => t.refund_order_pending && !isInactiveFinancialMovement(t)).length,
+    [transactions]
+  );
 
   // KPIs Financieros Consolidados (Pesos y Dólares por separado)
   const financialKPIs = useMemo(() => {
@@ -1194,7 +847,7 @@ function FinanceWorkspace() {
   const handleExportExcel = async () => {
     if (excelExportDisabled) return;
     if (!filteredTransactions.length) {
-      alert("No hay registros para exportar.");
+      notify("No hay registros para exportar.", "error");
       return;
     }
     setExportingExcel(true);
@@ -1202,7 +855,7 @@ function FinanceWorkspace() {
       await downloadTreasuryMovements(filteredTransactions);
     } catch (err) {
       console.error("Error exportando movimientos a Excel:", err);
-      alert("No se pudo descargar el archivo Excel. Volvé a intentar.");
+      notify("No se pudo descargar el archivo Excel. Volvé a intentar.", "error");
     } finally {
       setExportingExcel(false);
     }
@@ -1211,7 +864,7 @@ function FinanceWorkspace() {
   // Exportar a CSV
   const handleExportCSV = () => {
     if (filteredTransactions.length === 0) {
-      alert("No hay registros para exportar.");
+      notify("No hay registros para exportar.", "error");
       return;
     }
 
@@ -1273,9 +926,10 @@ function FinanceWorkspace() {
   return (
     <div className="space-y-3 w-full pb-6">
       {transactionNotice && (
-        <div className="fixed right-5 top-20 z-[70] flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-black text-emerald-800 shadow-lg pointer-events-none animate-in fade-in slide-in-from-top-2 duration-200">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          {transactionNotice}
+        <div role={transactionNotice.tone === 'error' ? 'alert' : 'status'} className={`fixed right-5 top-20 z-[110] flex max-w-md items-center gap-2 rounded-xl border px-4 py-3 text-xs font-semibold shadow-lg animate-in fade-in slide-in-from-top-2 duration-200 ${transactionNotice.tone === 'error' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+          {transactionNotice.tone === 'error' ? <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" /> : <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />}
+          <span className="min-w-0 flex-1">{transactionNotice.text}</span>
+          <button type="button" aria-label="Cerrar aviso" onClick={() => setTransactionNotice(null)} className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
         </div>
       )}
 
@@ -1309,9 +963,10 @@ function FinanceWorkspace() {
             unit={filterCostCenterId} onUnit={value => { setFilterCostCenterId(value); setCurrentPage(1); }} units={costCenters}
             showCancelled={showCancelled} onShowCancelled={value => { setShowCancelled(value); setCurrentPage(1); }}
             onlyPendingRefundOrders={onlyPendingRefundOrders} onPendingRefundOrders={value => { setOnlyPendingRefundOrders(value); setCurrentPage(1); }}
+            pendingRefundCount={pendingRefundCount}
             onClear={() => { setShowCancelled(false); setOnlyPendingRefundOrders(false); setSearchTerm(""); setFilterAccountIds([]); setFilterType("all"); setFilterCategory("all"); setFilterCostCenterId("all"); changePeriod(defaultPeriod.start, defaultPeriod.end); }}
-            onRefresh={() => { void loadTransactions(); }} onNew={openQuickMovement} onTransfer={() => openQuickTransfer()}
-            onConcepts={() => setIsConceptManagerOpen(true)} onExport={handleExportCSV} onSync={handleSyncFromSheets}
+            onRefresh={() => { void loadTransactions(); }} onNew={openQuickMovement} onTransfer={() => openQuickTransfer()} onSpecial={kind => { if (operationsAvailable !== false || localInspection) setOperationEditor({ kind }); }}
+            onConcepts={() => { setIsConceptManagerOpen(true); void loadFinancialConcepts(); }} onExport={handleExportCSV} onSync={handleSyncFromSheets}
             onExportExcel={handleExportExcel} exportDisabled={excelExportDisabled}
             syncing={false} disabled={(operationsAvailable===false && !localInspection) || Boolean(initDataError && financialAccounts.length === 0)}
             showSummary={showSummary} onSummary={toggleSummary} columns={optionalColumns} onColumn={toggleColumn}
@@ -1389,27 +1044,29 @@ function FinanceWorkspace() {
               {onlyPendingRefundOrders ? 'No hay devoluciones pendientes de asociar para los filtros y fechas seleccionados.' : 'No se encontraron movimientos financieros para los filtros y fechas seleccionados.'}
             </div>
           ) : (
-            <div className="bg-white p-2 rounded-xl border border-slate-200/60 shadow-sm space-y-2">
-              <div className="max-h-[calc(100dvh-260px)] min-h-48 overflow-auto pb-20 lg:pb-16">
+            <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto pb-16">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 z-10 bg-white shadow-sm">
-                    <tr className="border-b border-slate-200 text-slate-400 font-black uppercase tracking-wider text-[9px]">
-                      <th className="py-2 px-2">Fecha</th><th className="py-2 px-2">Código</th><th className="py-2 px-2">Aplicaciones</th>
-                      <th className="py-2 px-2 text-center">Tipo</th>
-                      <th className="py-2 px-2">Concepto</th>
-                      <th className="py-2 px-2">Categoría</th>
-                      <th className="py-2 px-2">Cuenta</th>
-                      <th className="py-2 px-2 text-right">Monto</th>
-                      <th className="py-2 px-2 text-right">Saldo</th>
-                      {optionalColumns.subcategory && (<th className="py-2 px-2">Subcategoría</th>)}
-                      {optionalColumns.efe && (<th className="py-2 px-2">EFE</th>)}
-                      {optionalColumns.notes && (<th className="py-2 px-2">Observaciones</th>)}
-                      <th className="py-2 px-2 text-right">Acciones</th>
+                  <thead className="bg-slate-50/80 border-b border-slate-200">
+                    <tr className="text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
+                      {optionalColumns.code && <th className="py-2.5 px-3 whitespace-nowrap">Código</th>}
+                      <th className="py-2.5 px-3 min-w-[260px]">Concepto</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Vínculos</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Cuenta</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Monto</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap" title={filterAccountIds.length === 1 ? "Saldo acumulado de la cuenta" : "Saldo acumulado de la cuenta de cada fila"}>
+                        {filterAccountIds.length === 1 ? "Saldo" : "Saldo (cuenta)"}
+                      </th>
+                      {optionalColumns.subcategory && <th className="py-2.5 px-3 whitespace-nowrap">Subcategoría</th>}
+                      {optionalColumns.efe && <th className="py-2.5 px-3 whitespace-nowrap">EFE</th>}
+                      {optionalColumns.notes && <th className="py-2.5 px-3">Observaciones</th>}
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {(() => {
                       let lastDate = "";
+                      const singleAccount = filterAccountIds.length === 1;
                       return paginatedTransactions.map(t => {
                         const isIngreso = t.type === 'ingreso';
                         const inactive = isInactiveFinancialMovement(t);
@@ -1419,28 +1076,45 @@ function FinanceWorkspace() {
                           && !t.supplier_payments?.some(p=>!p.reversed_at) && !t.client_payments?.some(p=>!p.reversed_at)
                           && !t.payment_planning_realizations?.length
                           && t.category!=='Movimiento de cuentas' && !t.applications?.some(a=>a.kind!=='Comprobante');
-                        const accountingDay = treasuryToday(new Date(t.created_at));
+                        const accountingDay = accountingDayByTxId.get(t.id) || treasuryToday(new Date(t.created_at));
                         const currentDate = displayReportDate(accountingDay);
                         const showDateDivider = currentDate !== lastDate;
                         lastDate = currentDate;
+                        const dayCount = countsByAccountingDay.get(accountingDay) || 0;
+                        const title = t.classification?.concept || t.concept || "-";
+                        const subtitleParts = [
+                          t.classification?.person,
+                          t.classification?.detail && t.classification.detail !== title ? t.classification.detail : null,
+                          t.classification?.destination,
+                          !t.classification?.person && t.recipient_name && t.recipient_name !== title ? t.recipient_name : null,
+                          t.classification?.concept && t.concept && t.concept !== t.classification.concept ? t.concept : null,
+                        ].filter((v): v is string => Boolean(v && v.trim()));
+                        const subtitle = Array.from(new Set(subtitleParts)).join(" · ");
+                        const code = movementCode(t);
+                        const formattedAmount = t.currency === 'USD'
+                          ? `US$ ${Number(t.amount).toLocaleString('es-AR', { minimumFractionDigits: 2 })}`
+                          : formatPrice(t.amount);
+                        const formattedBalance = t.running_balance !== undefined
+                          ? (t.currency === 'USD' ? `US$ ${Number(t.running_balance).toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : formatPrice(t.running_balance))
+                          : '—';
 
                         return (
                           <React.Fragment key={t.id}>
                             {showDateDivider && (
                               <tr
                                 onClick={() => toggleDateCollapse(currentDate)}
-                                className="bg-slate-100/90 hover:bg-slate-200/60 border-y border-slate-200/60 text-slate-800 font-extrabold text-[11px] uppercase tracking-wider cursor-pointer select-none transition-colors"
+                                className="bg-slate-50/90 hover:bg-slate-100/80 border-y border-slate-200/70 text-slate-700 font-semibold text-xs cursor-pointer select-none transition-colors"
                               >
                                 <td colSpan={columnCount} className="py-1.5 px-3">
                                   <div className="flex items-center gap-2">
                                     {collapsedDates[currentDate] ? (
-                                      <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                                     ) : (
-                                      <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                                     )}
-                                    <span>{currentDate}</span>
-                                    <span className="text-[9px] bg-slate-200 text-slate-650 px-1.5 py-0.2 rounded-full font-bold">
-                                      {filteredTransactions.filter(tx => treasuryToday(new Date(tx.created_at)) === accountingDay).length}
+                                    <span className="tabular-nums">{currentDate}</span>
+                                    <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                      {dayCount} {dayCount === 1 ? 'mov.' : 'movs.'}
                                     </span>
                                   </div>
                                 </td>
@@ -1448,224 +1122,166 @@ function FinanceWorkspace() {
                             )}
                             {!collapsedDates[currentDate] && (
                               <React.Fragment>
-                              <tr className="hover:bg-slate-50/70 transition-colors font-semibold text-slate-700">
-                                <td className="py-1.5 px-2 text-slate-400">{currentDate}</td>
-                                <td className="py-1.5 px-2 font-mono text-xs"><button type="button" className="text-brand-700 underline" onClick={()=>setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}>{movementCode(t)}</button></td>
-                                <td className="py-1.5 px-2 text-xs">
-                                  {t.applications?.map((a,i)=><a key={a.id+'-'+i} href={a.href} className="block text-brand-700 underline" title={a.amount!==undefined?`Importe aplicado: ${a.amount.toLocaleString('es-AR')}`:undefined}>{a.kind} · {a.code}</a>)}
-                                  {t.refund_order_pending ? <button type="button" title="Abrir la devolución para asociar el pedido" className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800" onClick={()=>setOperationEditor({kind:'general',transactionId:t.id})}>Pendiente de asociar</button> : !t.applications?.length && '—'}
-                                </td>
-                                <td className="py-1.5 px-2 text-center">
-                                  {isIngreso ? (
-                                    <span className="inline-flex items-center gap-0.5 text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded text-[9px] font-black uppercase">
-                                      <ArrowUpRight className="w-2.5 h-2.5 text-emerald-600" /> Ingreso
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-0.5 text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded text-[9px] font-black uppercase">
-                                      <ArrowDownRight className="w-2.5 h-2.5 text-rose-600" /> Egreso
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-1.5 px-2 text-slate-900 font-semibold max-w-[200px]">
-                                  <div className="flex min-w-0 items-center gap-1">
-                                    <div className="flex min-w-0 items-center gap-1.5">
-                                      <button type="button" aria-label={`Ver detalle de ${t.concept || "movimiento"}`} aria-expanded={Boolean(expandedTransactions[t.id])} onClick={() => setExpandedTransactions(value => ({ ...value, [t.id]: !value[t.id] }))} className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-brand-600"><ChevronRight className={`h-3 w-3 transition-transform ${expandedTransactions[t.id] ? "rotate-90" : ""}`} /></button>
-                                      <span className="truncate font-bold" title={t.concept || ""}>{t.classification?.concept || t.concept || "-"}</span>
-                                      {inactive && <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800">{t.reversal_of_transaction_id ? 'Compensación' : 'Anulado'}</span>}
-                                      {t.bank_review_status && <span className={'shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold '+(t.bank_review_status==='pending'?'bg-amber-50 text-amber-800':'bg-emerald-50 text-emerald-800')}>{t.bank_review_status==='pending'?'Sin revisar':'Revisado'}</span>}
-                                      {t.is_imported && (
-                                        <span className="inline-flex items-center gap-0.5 text-blue-700 bg-blue-50 px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-wider scale-90 select-none shrink-0" title="Movimiento importado">
-                                          Importado
-                                        </span>
-                                      )}
+                              <tr className={`hover:bg-slate-50/80 transition-colors text-slate-700 ${inactive ? 'opacity-65 bg-slate-50/40' : ''}`}>
+                                {optionalColumns.code && (
+                                  <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                                    <button type="button" className="text-brand-700 hover:underline" onClick={()=>setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}>{code}</button>
+                                  </td>
+                                )}
+                                <td className="py-2 px-3 align-top">
+                                  <div className="flex items-start gap-1.5 min-w-0">
+                                    <button
+                                      type="button"
+                                      aria-label={`Ver detalle de ${t.concept || "movimiento"}`}
+                                      aria-expanded={Boolean(expandedTransactions[t.id])}
+                                      onClick={() => setExpandedTransactions(value => ({ ...value, [t.id]: !value[t.id] }))}
+                                      className="mt-0.5 shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-brand-600"
+                                    >
+                                      <ChevronRight className={`h-3.5 w-3.5 transition-transform ${expandedTransactions[t.id] ? "rotate-90" : ""}`} />
+                                    </button>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-semibold text-slate-900 text-[13px] leading-snug break-words" title={`${code} · ${t.concept || ""}`}>{title}</span>
+                                        {inactive && <span className="shrink-0 rounded-md bg-amber-50 border border-amber-200/70 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">{t.reversal_of_transaction_id ? 'Compensación' : 'Anulado'}</span>}
+                                        {t.bank_review_status === 'pending' && <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">Sin revisar</span>}
+                                        {t.is_imported && <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700" title="Movimiento importado">Importado</span>}
+                                        {supplierVoucherPending(t) && (
+                                          <button type="button" className="shrink-0 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100" title="Abrir el pago para cargar el comprobante" onClick={()=>setOperationEditor({kind:'supplier_payment',transactionId:t.id})}>Sin comprobante</button>
+                                        )}
+                                      </div>
+                                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                                        <span className="rounded bg-slate-100 px-1.5 py-0.2 font-medium text-slate-600">{t.category}</span>
+                                        {subtitle && <span className="truncate max-w-md" title={subtitle}>{subtitle}</span>}
+                                      </div>
                                     </div>
-
                                   </div>
-                                      {supplierVoucherPending(t)&&<button type="button" className="ml-6 mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800" title="Abrir el pago para cargar el comprobante" onClick={()=>setOperationEditor({kind:'supplier_payment',transactionId:t.id})}>Pendiente de comprobante</button>}
                                 </td>
-                                <td className="py-1.5 px-2">
-                                  <span title={t.category} className="inline-block max-w-48 truncate align-middle bg-slate-100 border px-2 py-0.5 rounded text-[10px] text-slate-600 font-bold uppercase tracking-wide">
-                                    {t.category}
-                                  </span>
+                                <td className="py-2 px-3 text-xs align-top whitespace-nowrap">
+                                  {t.applications?.map((a,i)=><a key={a.id+'-'+i} href={a.href} className="block text-brand-700 hover:underline leading-5" title={a.amount!==undefined?`Importe aplicado: ${a.amount.toLocaleString('es-AR')}`:undefined}>{a.kind} · {a.code}</a>)}
+                                  {t.refund_order_pending ? <button type="button" title="Abrir la devolución para asociar el pedido" className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100" onClick={()=>setOperationEditor({kind:'general',transactionId:t.id})}>Pendiente de asociar</button> : !t.applications?.length && <span className="text-slate-300">—</span>}
                                 </td>
-                                <td className="py-1.5 px-2 whitespace-nowrap text-slate-900 font-bold">
+                                <td className="py-2 px-3 whitespace-nowrap align-top">
                                   <FinancialAccountBadge name={t.financial_accounts?.name || "Efectivo Diario"}/>
                                 </td>
-                                <td className={`py-1.5 px-2 whitespace-nowrap text-right font-black tabular-nums ${isIngreso ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                  {t.currency === 'USD' ? `US$ ${t.amount.toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : formatPrice(t.amount)}
+                                <td className={`py-2 px-3 whitespace-nowrap text-right align-top font-bold text-[13px] tabular-nums ${isIngreso ? 'text-emerald-700' : 'text-rose-700'} ${inactive ? 'line-through' : ''}`}>
+                                  <span className="inline-flex items-center justify-end gap-0.5">
+                                    {isIngreso ? <ArrowUpRight className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <ArrowDownRight className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
+                                    {isIngreso ? `+${formattedAmount}` : `-${formattedAmount}`}
+                                  </span>
                                 </td>
-                                <td className="py-1.5 px-2 whitespace-nowrap text-right font-bold text-slate-700 tabular-nums">
-                                  {t.running_balance !== undefined ? (t.currency === 'USD' ? `US$ ${t.running_balance.toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : formatPrice(t.running_balance)) : '-'}
+                                <td className={`py-2 px-3 whitespace-nowrap text-right align-top tabular-nums ${singleAccount ? 'font-semibold text-slate-800' : 'font-medium text-slate-500'}`}>
+                                  {formattedBalance}
                                 </td>
-                                {optionalColumns.subcategory && (<td className="py-1.5 px-2 text-slate-500">{t.sub_category || "-"}</td>)}
-                                {optionalColumns.efe && (<td className="py-1.5 px-2 text-slate-500">{t.efe_category || "-"}</td>)}
-                                {optionalColumns.notes && (<td className="py-1.5 px-2 text-slate-400 max-w-[150px] truncate" title={t.notes || ""}>
-                                  {t.notes || "-"}
+                                {optionalColumns.subcategory && (<td className="py-2 px-3 align-top text-slate-600">{t.sub_category || "—"}</td>)}
+                                {optionalColumns.efe && (<td className="py-2 px-3 align-top text-slate-600">{t.efe_category || "—"}</td>)}
+                                {optionalColumns.notes && (<td className="py-2 px-3 align-top text-slate-500 max-w-[180px] truncate" title={t.notes || ""}>
+                                  {t.notes || "—"}
                                 </td>)}
-                                <td className="py-1.5 px-2 text-right">
+                                <td className="py-2 px-3 text-right align-top whitespace-nowrap">
                                   <div className="flex justify-end gap-1">
                                     <button
                                       type="button" disabled={operationsAvailable===false || inactive || Boolean(cancellingTransactionId)}
                                       onClick={() => setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}
-                                      className="p-1 text-slate-400 hover:text-brand-600 hover:bg-brand-50 rounded transition-colors"
+                                      className="p-1.5 text-slate-400 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition-colors disabled:opacity-40"
                                       title="Editar movimiento"
                                     >
                                       <Edit2 className="w-3.5 h-3.5" />
                                     </button>
                                     <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false; }}>
-                                      <summary aria-label="Más acciones del movimiento" className="cursor-pointer list-none rounded p-1 text-slate-400 hover:bg-slate-100"><MoreHorizontal className="h-3.5 w-3.5" /></summary>
-                                      <div className="absolute right-0 top-full z-20 min-w-48 rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
-                                    <button type="button" className="block w-full rounded px-2 py-2 text-left text-xs hover:bg-slate-50" onClick={()=>setClassificationTransactionId(t.id)}>Ver pago / cambiar clasificación</button>
-                                    {canLinkSupplier&&<button type="button" disabled={Boolean(cancellingTransactionId)} className="block w-full rounded px-2 py-2 text-left text-xs hover:bg-slate-50" onClick={e=>{const menu=e.currentTarget.closest('details');if(menu)menu.open=false;setOperationEditor({kind:'supplier_payment',transactionId:t.id,linkSupplier:true});}}>Vincular a proveedor y comprobantes</button>}
-                                    <button
-                                      type="button" disabled={operationsAvailable===false || inactive || Boolean(cancellingTransactionId)}
-                                      onClick={() => handleDuplicateTx(t)}
-                                      className="flex w-full items-center gap-2 rounded px-2 py-2 text-xs text-slate-700 hover:bg-slate-50"
-                                      title="Duplicar movimiento"
-                                    >
-                                      <Copy className="w-3.5 h-3.5" /> Duplicar
-                                    </button>
-                                    <button
-                                      type="button" disabled={operationsAvailable===false || inactive || Boolean(cancellingTransactionId)}
-                                      onClick={() => handleDeleteTx(t.id, t.concept)}
-                                      className="flex w-full items-center gap-2 rounded px-2 py-2 text-xs text-red-600 hover:bg-red-50"
-                                      title="Anular movimiento"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" /> {cancellingTransactionId === t.id ? 'Anulando…' : 'Anular'}
-                                    </button>
+                                      <summary aria-label="Más acciones del movimiento" className="cursor-pointer list-none rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"><MoreHorizontal className="h-3.5 w-3.5" /></summary>
+                                      <div className="absolute right-0 top-full z-20 mt-1 min-w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                                        <button type="button" className="block w-full rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50" onClick={()=>setClassificationTransactionId(t.id)}>Ver pago / cambiar clasificación</button>
+                                        {canLinkSupplier&&<button type="button" disabled={Boolean(cancellingTransactionId)} className="block w-full rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50" onClick={e=>{const menu=e.currentTarget.closest('details');if(menu)menu.open=false;setOperationEditor({kind:'supplier_payment',transactionId:t.id,linkSupplier:true});}}>Vincular a proveedor y comprobantes</button>}
+                                        <button
+                                          type="button" disabled={operationsAvailable===false || inactive || Boolean(cancellingTransactionId)}
+                                          onClick={() => handleDuplicateTx(t)}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                                          title="Duplicar movimiento"
+                                        >
+                                          <Copy className="w-3.5 h-3.5" /> Duplicar
+                                        </button>
+                                        <button
+                                          type="button" disabled={operationsAvailable===false || inactive || Boolean(cancellingTransactionId)}
+                                          onClick={() => handleDeleteTx(t.id, t.concept)}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                                          title="Anular movimiento"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" /> {cancellingTransactionId === t.id ? 'Anulando…' : 'Anular'}
+                                        </button>
                                       </div>
                                     </details>
                                   </div>
                                 </td>
                               </tr>
-                              {expandedTransactions[t.id] && <tr className="bg-slate-50/80"><td colSpan={columnCount} className="px-4 py-3">
+                              {expandedTransactions[t.id] && <tr className="bg-slate-50/70"><td colSpan={columnCount} className="px-6 py-3">
                                 <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-600">
-                                  <span><b>Subcategoría:</b> {t.sub_category || "—"}</span>
-                                  <span><b>EFE:</b> {t.efe_category || "—"}</span>
-                                  <span className="whitespace-pre-wrap break-words"><b>Observaciones:</b> {t.notes || "—"}</span>
-                                  <button type="button" className="text-brand-700 underline" onClick={()=>setClassificationTransactionId(t.id)}>Ver pago original y clasificación</button>
-                                  <span><b>Concepto del movimiento:</b> {t.concept || "—"}</span>{t.classification&&<><span><b>Persona:</b> {t.classification.person||"—"}</span><span><b>Destino:</b> {t.classification.destination||"—"}</span><span><b>Detalle:</b> {t.classification.detail||"—"}</span></>}
-                                  {t.financial_operations && <span><b>Operación:</b> {operationLabels[t.financial_operations.operation_type]} · {t.financial_operations.status==='cancelled'?'Anulada':'Registrada'} · versión {t.financial_operations.version}{t.financial_operations.detail.period?` · período ${t.financial_operations.detail.period}`:''}</span>}
-                                  {t.reversal_of_transaction_id && <span className="font-semibold text-amber-700">Compensación de anulación</span>}
-                                  {t.treasury_settlement_id && <a href="/admin/rendiciones" className="font-semibold text-brand-700 underline">Origen: Rendiciones</a>}
-                                  {t.payment_planning_realizations?.some(r=>!r.reversed_at) && <a href="/admin/finanzas/planificacion" className="font-semibold text-brand-700 underline">Origen: Planificación</a>}
+                                  <span><b className="text-slate-700">Código:</b> <button type="button" className="font-mono text-brand-700 hover:underline" onClick={()=>setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}>{code}</button></span>
+                                  <span><b className="text-slate-700">Fecha:</b> {currentDate}</span>
+                                  <span><b className="text-slate-700">Subcategoría:</b> {t.sub_category || "—"}</span>
+                                  <span><b className="text-slate-700">EFE:</b> {t.efe_category || "—"}</span>
+                                  <span className="whitespace-pre-wrap break-words"><b className="text-slate-700">Observaciones:</b> {t.notes || "—"}</span>
+                                  <span><b className="text-slate-700">Concepto:</b> {t.concept || "—"}</span>
+                                  {t.classification&&<><span><b className="text-slate-700">Persona:</b> {t.classification.person||"—"}</span><span><b className="text-slate-700">Destino:</b> {t.classification.destination||"—"}</span><span><b className="text-slate-700">Detalle:</b> {t.classification.detail||"—"}</span></>}
+                                  {t.financial_operations && <span><b className="text-slate-700">Operación:</b> {operationLabels[t.financial_operations.operation_type]} · {t.financial_operations.status==='cancelled'?'Anulada':'Registrada'} · v{t.financial_operations.version}{t.financial_operations.detail.period?` · ${t.financial_operations.detail.period}`:''}</span>}
+                                  {t.reversal_of_transaction_id && <span className="font-medium text-amber-700">Compensación de anulación</span>}
+                                  {t.treasury_settlement_id && <a href="/admin/rendiciones" className="font-medium text-brand-700 hover:underline">Origen: Rendiciones</a>}
+                                  {t.payment_planning_realizations?.some(r=>!r.reversed_at) && <a href="/admin/finanzas/planificacion" className="font-medium text-brand-700 hover:underline">Origen: Planificación</a>}
+                                  <button type="button" className="text-brand-700 font-medium hover:underline" onClick={()=>setClassificationTransactionId(t.id)}>Ver pago original y clasificación</button>
                                 </div>
-                                                                    <div className="flex flex-wrap gap-1 items-center">
-                                      {t.category === 'Sueldos' && (
-                                        t.employees?.full_name ? (
-                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-emerald-50 border border-emerald-100 text-emerald-700 uppercase">
-                                            👤 {t.employees.full_name}
-                                          </span>
-                                        ) : (
-                                          <div className="flex items-center gap-1">
-                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-rose-50 border border-rose-100 text-rose-700 uppercase">
-                                              ⚠️ Empleado no asociado
-                                            </span>
-                                            <button
-                                              type="button" disabled={inactive || Boolean(cancellingTransactionId)}
-                                              onClick={() => {
-                                                if(operationsAvailable===false || inactive)return;
-                                                setReconcilingTx(t);
-                                                setLinkEmployeeId("");
-                                                setLinkAmount(t.amount.toString());
-                                                setIsLinkModalOpen(true);
-                                              }}
-                                              className="text-[8px] font-black uppercase text-brand-650 hover:underline cursor-pointer"
-                                            >
-                                              [Vincular]
-                                            </button>
-                                          </div>
-                                        )
-                                      )}
-
-                                      {t.category === 'Proveedores' && (
-                                        t.supplier_payments && t.supplier_payments.length > 0 ? (
-                                          t.supplier_payments.map(p => (
-                                            <span key={p.id} className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-blue-50 border border-blue-100 text-blue-700 uppercase">
-                                              🚚 Fac: {p.supplier_purchases?.invoice_number || 'S/D'} ({p.suppliers?.name || 'S/D'})
-                                            </span>
-                                          ))
-                                        ) : (
-                                          <div className="flex items-center gap-1">
-                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-rose-50 border border-rose-100 text-rose-700 uppercase">
-                                              ⚠️ Compra no asociada
-                                            </span>
-                                            <button
-                                              type="button" disabled={inactive || Boolean(cancellingTransactionId)}
-                                              onClick={() => {
-                                                if(operationsAvailable===false || inactive)return;
-                                                setReconcilingTx(t);
-                                                setLinkSupplierId("");
-                                                setLinkPurchaseId("");
-                                                setLinkAmount(t.amount.toString());
-                                                setIsLinkModalOpen(true);
-                                              }}
-                                              className="text-[8px] font-black uppercase text-brand-650 hover:underline cursor-pointer"
-                                            >
-                                              [Vincular]
-                                            </button>
-                                          </div>
-                                        )
-                                      )}
-
-                                      {['Recaudación','Cobranza'].includes(t.category) && t.type === 'ingreso' && (
-                                        movementOrderReferences(t).length > 0 ? (
-                                          movementOrderReferences(t).map(p => (
-                                            <span key={p.id} className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-purple-50 border border-purple-100 text-purple-700 uppercase">
-                                              🛍️ {p.code}
-                                            </span>
-                                          ))
-                                        ) : (
-                                          <div className="flex items-center gap-1">
-                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-rose-50 border border-rose-100 text-rose-700 uppercase">
-                                              ⚠️ Venta no asociada
-                                            </span>
-                                            <button
-                                              type="button" disabled={inactive || Boolean(cancellingTransactionId)}
-                                              onClick={() => {
-                                                if(operationsAvailable===false || inactive)return;
-                                                setReconcilingTx(t);
-                                                setLinkOrderId("");
-                                                setLinkSelectedOrder(null);
-                                                setLinkOrderSearchQuery("");
-                                                setLinkOrderSearchResults([]);
-                                                setLinkAmount(t.amount.toString());
-                                                setIsLinkModalOpen(true);
-                                              }}
-                                              className="text-[8px] font-black uppercase text-brand-650 hover:underline cursor-pointer"
-                                            >
-                                              [Vincular]
-                                            </button>
-                                          </div>
-                                        )
-                                      )}
-
-                                      {(t.category === 'Peajes' || t.category === 'Servicio de Flete') && (
-                                        t.route_sheets ? (
-                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-orange-50 border border-orange-100 text-orange-700 uppercase">
-                                            🚚 HR: {t.route_sheets.code || `#${t.route_sheets.run_number}`} ({t.route_sheets.carriers?.name || 'S/D'})
-                                          </span>
-                                        ) : (
-                                          <div className="flex items-center gap-1">
-                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-black bg-rose-50 border border-rose-100 text-rose-700 uppercase">
-                                              ⚠️ HR no asociada
-                                            </span>
-                                            <button
-                                              type="button" disabled={inactive || Boolean(cancellingTransactionId)}
-                                              onClick={() => {
-                                                if(operationsAvailable===false || inactive)return;
-                                                setReconcilingTx(t);
-                                                setLinkRouteSheetId("");
-                                                setIsLinkModalOpen(true);
-                                              }}
-                                              className="text-[8px] font-black uppercase text-brand-650 hover:underline cursor-pointer"
-                                            >
-                                              [Vincular]
-                                            </button>
-                                          </div>
-                                        )
-                                      )}
-                                    </div>
+                                <div className="mt-2 flex flex-wrap gap-2 items-center">
+                                  {t.category === 'Sueldos' && (
+                                    t.employees?.full_name ? (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 border border-emerald-200/70 text-emerald-800">
+                                        Empleado: {t.employees.full_name}
+                                      </span>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 border border-rose-200/70 text-rose-700">Empleado no asociado</span>
+                                        <button type="button" disabled={inactive || Boolean(cancellingTransactionId)} onClick={() => { if(operationsAvailable===false || inactive)return; setReconcilingTx(t); setIsLinkModalOpen(true); }} className="text-xs font-medium text-brand-700 hover:underline">Vincular</button>
+                                      </div>
+                                    )
+                                  )}
+                                  {t.category === 'Proveedores' && (
+                                    t.supplier_payments && t.supplier_payments.length > 0 ? (
+                                      t.supplier_payments.map(p => (
+                                        <span key={p.id} className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-blue-50 border border-blue-200/70 text-blue-800">
+                                          Fac. {p.supplier_purchases?.invoice_number || 'S/D'} ({p.suppliers?.name || 'S/D'})
+                                        </span>
+                                      ))
+                                    ) : (
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 border border-rose-200/70 text-rose-700">Compra no asociada</span>
+                                        <button type="button" disabled={inactive || Boolean(cancellingTransactionId)} onClick={() => { if(operationsAvailable===false || inactive)return; setReconcilingTx(t); setIsLinkModalOpen(true); }} className="text-xs font-medium text-brand-700 hover:underline">Vincular</button>
+                                      </div>
+                                    )
+                                  )}
+                                  {['Recaudación','Cobranza'].includes(t.category) && t.type === 'ingreso' && (
+                                    movementOrderReferences(t).length > 0 ? (
+                                      movementOrderReferences(t).map(p => (
+                                        <span key={p.id} className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-purple-50 border border-purple-200/70 text-purple-800">
+                                          Pedido {p.code}
+                                        </span>
+                                      ))
+                                    ) : (
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 border border-rose-200/70 text-rose-700">Venta no asociada</span>
+                                        <button type="button" disabled={inactive || Boolean(cancellingTransactionId)} onClick={() => { if(operationsAvailable===false || inactive)return; setReconcilingTx(t); setIsLinkModalOpen(true); }} className="text-xs font-medium text-brand-700 hover:underline">Vincular</button>
+                                      </div>
+                                    )
+                                  )}
+                                  {(t.category === 'Peajes' || t.category === 'Servicio de Flete') && (
+                                    t.route_sheets ? (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-orange-50 border border-orange-200/70 text-orange-800">
+                                        HR {t.route_sheets.code || `#${t.route_sheets.run_number}`} ({t.route_sheets.carriers?.name || 'S/D'})
+                                      </span>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 border border-rose-200/70 text-rose-700">HR no asociada</span>
+                                        <button type="button" disabled={inactive || Boolean(cancellingTransactionId)} onClick={() => { if(operationsAvailable===false || inactive)return; setReconcilingTx(t); setIsLinkModalOpen(true); }} className="text-xs font-medium text-brand-700 hover:underline">Vincular</button>
+                                      </div>
+                                    )
+                                  )}
+                                </div>
                               </td></tr>}
                               </React.Fragment>
                             )}
@@ -1679,7 +1295,7 @@ function FinanceWorkspace() {
 
               {/* Paginador */}
               {filteredTransactions.length > 0 && (
-                <div className="flex flex-wrap gap-2 justify-between items-center pt-2 border-t border-slate-100 text-xs font-semibold text-slate-500">
+                <div className="flex flex-wrap gap-2 justify-between items-center px-3 py-2.5 border-t border-slate-100 text-xs font-medium text-slate-500">
                   <div>
                     <label className="mr-3 inline-flex items-center gap-1">Filas <AdaptiveSelect aria-label="Movimientos por página" value={itemsPerPage} onChange={e => { setItemsPerPage(Number(e.target.value)); setCurrentPage(1); }} className="rounded border border-slate-200 bg-white px-1 py-1"><option value={20}>20</option><option value={50}>50</option><option value={100}>100</option></AdaptiveSelect></label>
                     Mostrando {Math.min(filteredTransactions.length, (currentPage - 1) * itemsPerPage + 1)} a {Math.min(filteredTransactions.length, currentPage * itemsPerPage)} de {filteredTransactions.length} registros
@@ -2048,8 +1664,8 @@ function FinanceWorkspace() {
           MODAL: CREAR CAJA / CUENTA FINANCIERA
           ========================================================================= */}
       {isAccountModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white rounded-[2rem] border border-slate-100 p-6 shadow-2xl w-full max-w-md space-y-4 animate-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xl w-full max-w-md space-y-4">
             <div className="flex justify-between items-center pb-2.5 border-b border-slate-100">
               <div>
                 <h3 className="font-black text-slate-900 text-sm uppercase tracking-wider flex items-center gap-1.5">
@@ -2135,8 +1751,8 @@ function FinanceWorkspace() {
       {isLinkModalOpen && reconcilingTx && (reconcilingTx.type==='ingreso' && ['Recaudación','Cobranza'].includes(reconcilingTx.category) ? <CollectionOrderLinkModal transactionId={reconcilingTx.id} code={movementCode(reconcilingTx)} onClose={()=>{setIsLinkModalOpen(false);setReconcilingTx(null);}} onSaved={operationSaved}/> : <OperationEditor kind={inferOperationType(reconcilingTx)} transactionId={reconcilingTx.id} mode="link" onClose={()=>{setIsLinkModalOpen(false);setReconcilingTx(null);}} onSaved={operationSaved}/>)}
 
       {isValidationModalOpen && selectedValidationOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white rounded-[2rem] border border-slate-100 p-6 shadow-2xl w-full max-w-md space-y-4 animate-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xl w-full max-w-md space-y-4">
             <div className="flex justify-between items-center pb-2.5 border-b border-slate-100">
               <h3 className="font-black text-slate-900 text-sm uppercase tracking-wider flex items-center gap-1.5">
                 <PlusCircle className="w-4 h-4 text-emerald-600" /> Aprobar Comprobante de Pago
@@ -2216,8 +1832,8 @@ function FinanceWorkspace() {
 
       {/* Modal de Auditoría y Conciliación de Cajas y Bancos */}
       {isReconciliationModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 max-w-4xl w-full shadow-2xl space-y-5 border border-slate-100 max-h-[90vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-black/40 z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-5 max-w-4xl w-full shadow-xl space-y-4 border border-slate-200 max-h-[90vh] flex flex-col">
             <div className="flex justify-between items-start">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
@@ -2323,6 +1939,40 @@ function FinanceWorkspace() {
                 Cerrar Reporte
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Anular movimiento">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Anular movimiento</h2>
+                <p className="mt-1 text-xs text-slate-500">Se conservará el historial de <span className="font-semibold text-slate-700">{cancelTarget.concept}</span> y se registrará su compensación.</p>
+              </div>
+              <button type="button" disabled={Boolean(cancellingTransactionId)} onClick={() => setCancelTarget(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600" aria-label="Cerrar"><X className="h-4 w-4" /></button>
+            </div>
+            <form onSubmit={confirmCancelTx} className="space-y-3">
+              <label className="block text-xs font-semibold text-slate-700">
+                Motivo de anulación
+                <textarea
+                  autoFocus
+                  required
+                  minLength={3}
+                  maxLength={1000}
+                  aria-label="Motivo de anulación"
+                  placeholder="Ej.: duplicado, importe incorrecto…"
+                  value={cancelReason}
+                  onChange={e => { setCancelReason(e.target.value); setCancelError(""); }}
+                  className="mt-1 h-24 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                />
+              </label>
+              {cancelError && <p role="alert" className="text-xs font-medium text-rose-700">{cancelError}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" disabled={Boolean(cancellingTransactionId)} onClick={() => setCancelTarget(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Cancelar</button>
+                <button type="submit" disabled={Boolean(cancellingTransactionId)} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">{cancellingTransactionId ? 'Anulando…' : 'Confirmar anulación'}</button>
+              </div>
+            </form>
           </div>
         </div>
       )}

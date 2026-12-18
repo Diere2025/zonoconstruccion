@@ -66,3 +66,60 @@ export function createAuthenticatedRequester(client: any, fetcher: typeof fetch 
     return result;
   };
 }
+
+type CacheEntry = { value: any; expiresAt: number };
+type CachedRequester = {
+  request: (url: string, options?: RequestInit) => Promise<any>;
+  cache: Map<string, CacheEntry>;
+};
+
+const sharedRequesters = new WeakMap<object, CachedRequester>();
+
+function defaultCacheTtlMs(url: string): number {
+  if (url === '/api/admin/financial-operations') return 180_000;
+  if (url === '/api/admin/financial-classification-catalog') return 180_000;
+  if (url.startsWith('/api/admin/finanzas-data?action=init')) return 120_000;
+  if (url.startsWith('/api/admin/finanzas-data?action=supplier-pending-purchases')) return 60_000;
+  if (url.startsWith('/api/admin/finanzas-data?action=route-sheets')) return 180_000;
+  return 0;
+}
+
+/** Share in-flight reads and short-TTL catalog responses across components using the same client. */
+export function sharedAuthenticatedRequester(client: object, fetcher: typeof fetch = fetch) {
+  let entry = sharedRequesters.get(client);
+  if (!entry) {
+    const base = createAuthenticatedRequester(client, fetcher);
+    const cache = new Map<string, CacheEntry>();
+    const request = async (url: string, options?: RequestInit): Promise<any> => {
+      const method = (options?.method || 'GET').toUpperCase();
+      if (method !== 'GET') {
+        const result = await base(url, options);
+        invalidateAuthenticatedCache(client);
+        return result;
+      }
+      const ttl = options ? 0 : defaultCacheTtlMs(url);
+      if (ttl > 0) {
+        const hit = cache.get(url);
+        if (hit && hit.expiresAt > Date.now()) return hit.value;
+      }
+      const result = await base(url, options);
+      if (ttl > 0) cache.set(url, { value: result, expiresAt: Date.now() + ttl });
+      return result;
+    };
+    entry = { request, cache };
+    sharedRequesters.set(client, entry);
+  }
+  return entry.request;
+}
+
+export function invalidateAuthenticatedCache(client: object, prefix?: string) {
+  const entry = sharedRequesters.get(client);
+  if (!entry) return;
+  if (!prefix) {
+    entry.cache.clear();
+    return;
+  }
+  for (const key of entry.cache.keys()) {
+    if (key.startsWith(prefix)) entry.cache.delete(key);
+  }
+}

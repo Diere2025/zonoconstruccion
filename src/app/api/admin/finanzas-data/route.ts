@@ -6,7 +6,7 @@ import {treasuryMovementRecipient, type MovementWithRecipient} from '@/lib/finan
 import {isCustomerRefundConcept,isInactiveFinancialMovement} from '@/lib/financialOperations/types';
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
-import { compareTreasuryTransactions } from '@/lib/treasuryTransactionTime';
+import { treasuryToday } from '@/lib/treasuryTransactionTime';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { fetchSpreadsheetCsv } from '@/lib/googleSheets';
@@ -29,7 +29,8 @@ type CashTransactionRow = MovementWithRecipient & {
   refund_order_id?: string | null;
   reversal_of_transaction_id?: string | null;
   financial_concepts?: {concept:string;category:string;movement_type:string} | null;
-  client_payments?: Array<{order_id?:string|null;reversed_at?:string|null}>;
+  client_payments?: Array<{id:string;order_id?:string|null;reversed_at?:string|null;amount:number|string;orders?:{id:string;legacy_code?:string|null}|null}>;
+  supplier_payments?: Array<{id:string;purchase_id?:string|null;amount:number|string;reversed_at?:string|null}>;
   [key: string]: unknown;
 };
 
@@ -40,20 +41,25 @@ async function financialOperationsAvailable() {
   throw result.error;
 }
 
-async function completeList(query:{range:(start:number,end:number)=>PromiseLike<{data:any[]|null;error:unknown}>}){
+const PENDING_PURCHASE_SELECT = 'id,supplier_id,invoice_number,total_amount,paid_amount,credit_applied_amount,status,currency,supplier:suppliers(name),created_at,purchase_date,document_type,purchase_order_id,purchase_reception_id,purchase_orders(oc_code),purchase_receptions!supplier_purchases_purchase_reception_id_fkey(delivery_slip_number,reception_date,purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code),purchase_reception_orders(purchase_orders(oc_code)))';
+
+async function completeList(query:{range:(start:number,end:number)=>PromiseLike<{data:any[]|null;error:unknown}>}, pageSize = 1000){
   const rows:any[]=[];
-  for(let offset=0;;offset+=500){
-    const result=await query.range(offset,offset+499);
+  for(let offset=0;;offset+=pageSize){
+    const result=await query.range(offset,offset+pageSize-1);
     if(result.error)throw result.error;
     rows.push(...(result.data || []));
-    if(!result.data || result.data.length<500)return {data:rows,error:null};
+    if(!result.data || result.data.length<pageSize)return {data:rows,error:null};
   }
 }
-async function custodyAccounts(accounts:any[]){
+async function openCustodyMap(){
   const result=await supabaseAdmin.from('financial_custody_funds').select('account_id,custodian').eq('status','open').order('id');
-  if(result.error){if(['42P01','PGRST205'].includes(result.error.code)&&/financial_custody_funds/.test(result.error.message))return accounts;throw result.error;}
-  const custody=new Map((result.data||[]).map(f=>[f.account_id,f.custodian]));
-  return accounts.map(a=>({...a,is_custody:custody.has(a.id),custodian:custody.get(a.id)}));
+  if(result.error){if(['42P01','PGRST205'].includes(result.error.code)&&/financial_custody_funds/.test(result.error.message))return new Map<string,string>();throw result.error;}
+  return new Map<string,string>((result.data||[]).map(f=>[f.account_id,f.custodian]));
+}
+async function custodyAccounts(accounts:any[], custody?: Map<string,string>){
+  const map = custody ?? await openCustodyMap();
+  return accounts.map(a=>({...a,is_custody:map.has(a.id),custodian:map.get(a.id)}));
 }
 
 export async function GET(request: Request) {
@@ -63,49 +69,86 @@ export async function GET(request: Request) {
     const action = searchParams.get('action') || 'init';
 
     if (action === 'init') {
+      const light = searchParams.get('light') === '1';
       const recent=supplierFrequencyWindow();
-      // Load only the lists needed to open Finanzas. Validations load on their own tab.
-      // NOTE: Pending orders are NOT loaded in bulk here to avoid slow payload. They are searched dynamically (min 3 chars).
+      // Load only the lists needed to open Finanzas. When light=1, pending purchases and route sheets load on demand.
       const [
         employeesRes,
         suppliersRes,
         purchasesRes,
+        scopeRes,
         routeSheetsRes,
         accountsRes,
         costCentersRes,
         peopleRes,
-        supplierPaymentsRes
+        supplierPaymentsRes,
+        custodyMap
       ] = await Promise.all([
         completeList(supabaseAdmin.from('employees').select('id,full_name,cuit,role,base_salary,is_active').eq('is_active', true).order('full_name').order('id')),
         completeList(supabaseAdmin.from('suppliers').select('id,name').order('name').order('id')),
-        completeList(supabaseAdmin.from('supplier_purchases').select('id,supplier_id,invoice_number,total_amount,paid_amount,credit_applied_amount,status,currency,supplier:suppliers(name),created_at,purchase_date,document_type,purchase_order_id,purchase_reception_id,purchase_orders(oc_code),purchase_receptions!supplier_purchases_purchase_reception_id_fkey(delivery_slip_number,reception_date,purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code),purchase_reception_orders(purchase_orders(oc_code)))').neq('status', 'Pagado').neq('status', 'Anulado').order('purchase_date', { ascending: false }).order('id')),
-        supabaseAdmin.from('route_sheets').select('*, carriers(name)').order('delivery_date', { ascending: false }).limit(200),
+        light ? Promise.resolve({ data: [] as any[], error: null }) : completeList(supabaseAdmin.from('supplier_purchases').select(PENDING_PURCHASE_SELECT).neq('status', 'Pagado').neq('status', 'Anulado').order('purchase_date', { ascending: false }).order('id')),
+        light ? Promise.resolve({ data: [] as any[], error: null }) : completeList(supabaseAdmin.from('supplier_document_account_scope').select('id,account_included').order('id')),
+        light ? Promise.resolve({ data: [] as any[], error: null }) : supabaseAdmin.from('route_sheets').select('id,run_number,delivery_date,code,carriers(name)').order('delivery_date', { ascending: false }).limit(200),
         supabaseAdmin.rpc('get_financial_accounts_balances'),
         supabaseAdmin.from('cost_centers').select('id,name,code,is_active').eq('is_active', true).order('name'),
         completeList(supabaseAdmin.from('financial_people').select('id,full_name,kinds,employee_id,financial_people_concepts(concept_id)').eq('is_active',true).order('full_name').order('id')),
-        completeList(supabaseAdmin.from('supplier_payments').select('supplier_id,created_at').is('reversed_at',null).gte('created_at',recent.start).lte('created_at',recent.end).order('id')).catch(()=>({data:null,error:true}))
+        completeList(supabaseAdmin.from('supplier_payments').select('supplier_id,created_at').is('reversed_at',null).gte('created_at',recent.start).lte('created_at',recent.end).order('id')).catch(()=>({data:null,error:true})),
+        openCustodyMap()
       ]);
 
       if (employeesRes.error) throw employeesRes.error;
       if (suppliersRes.error) throw suppliersRes.error;
       if (purchasesRes.error) throw purchasesRes.error;
+      if (scopeRes.error) throw scopeRes.error;
       if (routeSheetsRes.error) throw routeSheetsRes.error;
       if (accountsRes.error) throw accountsRes.error;
       if (costCentersRes.error) throw costCentersRes.error;
       if (peopleRes.error) throw peopleRes.error;
-      const scopeRows=await completeList(supabaseAdmin.from('supplier_document_account_scope').select('id,account_included').order('id'));
-      const scope=new Map(scopeRows.data.map(row=>[row.id,row.account_included]));
+      const scope=new Map(scopeRes.data.map(row=>[row.id,row.account_included]));
+      const personByEmployee = new Map((peopleRes.data || []).filter(p => p.employee_id).map(p => [p.employee_id, p.id]));
 
       return NextResponse.json({
-        employees: (employeesRes.data || []).map(e=>({...e,person_id:peopleRes.data.find(p=>p.employee_id===e.id)?.id})),
+        employees: (employeesRes.data || []).map(e=>({...e,person_id:personByEmployee.get(e.id)})),
         people:peopleRes.data,
         suppliers: supplierPaymentsRes.data?withSupplierFrequency(suppliersRes.data||[],supplierPaymentsRes.data):suppliersRes.data||[],
         pendingPurchases: (purchasesRes.data || []).map(p=>({...p,account_included:scope.get(p.id)===true})),
         pendingOrders: [],
         routeSheets: routeSheetsRes.data || [],
-        financialAccounts: await custodyAccounts(accountsRes.data || []),
+        financialAccounts: await custodyAccounts(accountsRes.data || [], custodyMap),
         costCenters: costCentersRes.data || []
       });
+    }
+
+    if (action === 'supplier-pending-purchases') {
+      const supplierId = (searchParams.get('supplierId') || '').trim();
+      if (!ACCOUNT_UUID_RE.test(supplierId)) {
+        return NextResponse.json({ pendingPurchases: [] });
+      }
+      const purchasesRes = await completeList(
+        supabaseAdmin.from('supplier_purchases').select(PENDING_PURCHASE_SELECT)
+          .eq('supplier_id', supplierId).neq('status', 'Pagado').neq('status', 'Anulado')
+          .order('purchase_date', { ascending: false }).order('id')
+      );
+      const ids = (purchasesRes.data || []).map(p => p.id);
+      const scope = new Map<string, boolean>();
+      for (let i = 0; i < ids.length; i += 200) {
+        const res = await supabaseAdmin.from('supplier_document_account_scope').select('id,account_included').in('id', ids.slice(i, i + 200));
+        if (res.error) throw res.error;
+        for (const row of res.data || []) scope.set(row.id, row.account_included);
+      }
+      return NextResponse.json({
+        pendingPurchases: (purchasesRes.data || []).map(p => ({ ...p, account_included: scope.get(p.id) === true }))
+      });
+    }
+
+    if (action === 'route-sheets') {
+      const { data, error } = await supabaseAdmin
+        .from('route_sheets')
+        .select('id,run_number,delivery_date,code,carriers(name)')
+        .order('delivery_date', { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      return NextResponse.json({ routeSheets: data || [] });
     }
 
     if (action === 'search-refund-orders') {
@@ -165,25 +208,16 @@ export async function GET(request: Request) {
 
       const accountBalances: Record<string, number> = {};
 
-      // 1. If startDate is provided, get exact initial balance of each account prior to startDate via optimized RPC
-      if (startIso) {
-        const { data: priorBalances, error: rpcErr } = await supabaseAdmin
-          .rpc('get_account_balances_prior_to', { cutoff_date: startIso });
-        // A failed opening balance must not be presented as a zero balance.
-        if (rpcErr) throw rpcErr;
-        if (!Array.isArray(priorBalances)) throw new Error('No se pudo obtener el saldo inicial.');
-        priorBalances.forEach((r: any) => {
-          accountBalances[r.account_id] = Number(r.balance) || 0;
-        });
-      }
+      // 1. Fetch opening balances prior to startDate in parallel with the transactions query.
+      const priorBalancesPromise = startIso
+        ? supabaseAdmin.rpc('get_account_balances_prior_to', { cutoff_date: startIso })
+        : Promise.resolve({ data: [] as any[], error: null });
 
       // 2. Query transactions directly filtered by date range on the database.
-      // Supabase/PostgREST returns at most 1000 rows per request, even when a
-      // larger limit is requested. Fetch the selected period in pages so newer
-      // movements are not silently omitted after the first 1000 records.
+      // Supabase/PostgREST returns at most 1000 rows per request, so paginate the period.
       const pageSize = 1000;
       const allData: CashTransactionRow[] = [];
-      let operationsAvailable=await financialOperationsAvailable();
+      let operationsAvailable = true;
       let peopleRelation = 'financial_people(full_name),';
 
       for (let from = 0; ; from += pageSize) {
@@ -244,7 +278,7 @@ export async function GET(request: Request) {
           from -= pageSize;
           continue;
         }
-        if(error && from===0 && operationsAvailable && error.code==='PGRST200' && /financial_operations/.test(error.message)){
+        if(error && from===0 && operationsAvailable && ['PGRST200','PGRST204','42703'].includes(error.code) && /(financial_operations|operation_id|reversed_at)/.test(error.message)){
           operationsAvailable=false;from-=pageSize;continue;
         }
         if (error) throw error;
@@ -256,12 +290,29 @@ export async function GET(request: Request) {
       }
 
       const ids = allData.map(t=>t.id);
-      const [applications,classifications] = await Promise.all([
-        operationsAvailable ? movementApplications(supabaseAdmin,allData) : Promise.resolve(new Map()),
-        movementClassifications(supabaseAdmin,ids)
+      const [priorRes, applications, classifications] = await Promise.all([
+        priorBalancesPromise,
+        operationsAvailable ? movementApplications(supabaseAdmin, allData) : Promise.resolve(new Map()),
+        movementClassifications(supabaseAdmin, ids)
       ]);
-      // 3. Compute running balance
-      const txsWithRunningBalance = allData.sort(compareTreasuryTransactions).map(t => {
+      if (priorRes.error) throw priorRes.error;
+      if (startIso && !Array.isArray(priorRes.data)) throw new Error('No se pudo obtener el saldo inicial.');
+      (priorRes.data || []).forEach((r: any) => {
+        accountBalances[r.account_id] = Number(r.balance) || 0;
+      });
+      // 3. Precompute accounting day and sort keys before computing running balance
+      const dayKey = new Map<string, string>();
+      const regKey = new Map<string, number>();
+      for (const t of allData) {
+        dayKey.set(t.id, treasuryToday(new Date(t.created_at)));
+        regKey.set(t.id, Date.parse(t.registered_at || t.created_at));
+      }
+      const sortedData = allData.sort((a, b) =>
+        (dayKey.get(a.id)! < dayKey.get(b.id)! ? -1 : dayKey.get(a.id)! > dayKey.get(b.id)! ? 1 : 0)
+        || (regKey.get(a.id)! - regKey.get(b.id)!)
+        || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      );
+      const txsWithRunningBalance = sortedData.map(t => {
         const accId = t.financial_account_id || 'cash_register';
         const amt = Number(t.amount) || 0;
         if (!accountBalances[accId]) accountBalances[accId] = 0;

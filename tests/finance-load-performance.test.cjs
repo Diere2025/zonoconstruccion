@@ -27,6 +27,25 @@ test('classification reads retain every batch',async()=>{
  assert.equal(classifications.size,201);assert.equal(classifications.get('t200').label,'t200');
 
 });
+test('sharedAuthenticatedRequester shares catalog cache across callers, bypasses fresh reads, and clears on mutation',async()=>{
+ const authMod={};
+ const vmCtx={exports:authMod,Headers,Map,WeakMap,Date,Promise,FormData:undefined,require:()=>({})};
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/authenticatedRequest.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,vmCtx);
+ let calls=0;
+ const client={auth:{getSession:async()=>({data:{session:{access_token:'tok'}}})}};
+ const fetcher=async(url,opts)=>{calls++;return {ok:true,status:200,json:async()=>({url,calls,method:opts?.method||'GET'})};};
+ const r1=authMod.sharedAuthenticatedRequester(client,fetcher);
+ const r2=authMod.sharedAuthenticatedRequester(client,fetcher);
+ const a=await r1('/api/admin/finanzas-data?action=init&light=1');
+ const b=await r2('/api/admin/finanzas-data?action=init&light=1');
+ assert.equal(a.calls,1);assert.equal(b.calls,1);assert.equal(calls,1);
+ const fresh=await r1('/api/admin/finanzas-data?action=init&light=1',{});
+ assert.equal(fresh.calls,2);
+ await r1('/api/admin/financial-operations',{method:'POST',body:'{}'});
+ const after=await r2('/api/admin/finanzas-data?action=init&light=1');
+ assert.equal(after.calls,4);
+});
+
 test('optimized date ordering retains accounting day, registration time and ID tie breaks',()=>{
  const rows=[{id:'b',created_at:'2026-10-02T02:30:00Z',registered_at:'2026-10-03T15:00:00Z'},{id:'a',created_at:'2026-10-01T12:00:00Z',registered_at:'2026-10-03T15:00:00Z'},{id:'c',created_at:'2026-10-02T12:00:00Z',registered_at:'2026-10-02T12:00:00Z'}];
  assert.deepEqual(rows.sort(time.compareTreasuryTransactions).map(r=>r.id),['a','b','c']);

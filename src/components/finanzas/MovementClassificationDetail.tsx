@@ -1,12 +1,12 @@
 'use client';
 import {useEffect,useState} from 'react';
-import {createAuthenticatedRequester} from '@/lib/authenticatedRequest';
+import {sharedAuthenticatedRequester} from '@/lib/authenticatedRequest';
 import {supabase} from '@/lib/supabase';
 import type {FinancialConcept} from '@/lib/financialConcepts';
 import GuidedClassificationPicker from './GuidedClassificationPicker';
 import BankAssociationSettings from './statements/BankAssociationSettings';
 
-const api=createAuthenticatedRequester(supabase),endpoint='/api/admin/financial-classification';
+const api=sharedAuthenticatedRequester(supabase),endpoint='/api/admin/financial-classification';
 type Classification={label?:string;concept?:string;category?:string;person?:string;destination?:string;detail?:string;classification?:Classification};
 type Movement={id:string;code:string;occurred_at:string;amount:string;currency:string;type:string;account:string;concept_id:string|null;concept:string;category:string;notes:string|null;classification:Classification|null;token:string;editable:boolean;rules?:{id:string;description:string;display_name:string|null;association_group:string;financial_account_id:string|null}[];bank:{description:string;reference:string;related_reference:string|null;occurred_at:string;captures:{description:string;counterparty:string|null;reference:string;payment_id:string|null}[]}[];history:{id:number;before:Classification;after:Classification;at:string}[]};
 const date=(value:string)=>new Intl.DateTimeFormat('es-AR',{timeZone:'America/Argentina/Buenos_Aires',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));

@@ -73,6 +73,23 @@ test('dispatch and rendition references point to existing records without creati
 });
 
 
+test('movementApplications reuses embedded supplier and client payments without requerying those tables',async()=>{
+ const queried=[];
+ const baseDb=database({
+  supplier_payment_allocations:[{id:'a',payment_id:'p',purchase_id:'d',amount:'15.00',supplier_purchases:{id:'d',invoice_number:'F-9',document_type:'Factura'}}],
+ });
+ const db={from(name){queried.push(name);return baseDb.from(name);}};
+ const tx=[
+  {id:'t1',type:'egreso',movement_code:'PAG-1',supplier_payments:[{id:'p',purchase_id:'d',amount:'15.00',reversed_at:null}],client_payments:[]},
+  {id:'t2',type:'ingreso',movement_code:'COB-2',supplier_payments:[],client_payments:[{id:'c',amount:20,reversed_at:null,orders:{id:'o2',legacy_code:'PED-2'}}]}
+ ];
+ const result=await movementApplications(db,tx);
+ assert.equal(result.get('t1')[0].code,'F-9');
+ assert.equal(result.get('t2')[0].code,'PED-2');
+ assert.ok(!queried.includes('supplier_payments'),'should reuse embedded supplier_payments');
+ assert.ok(!queried.includes('client_payments'),'should reuse embedded client_payments');
+});
+
 test('parallel movement batches retain every reference beyond two batch boundaries',async()=>{
  const tx=Array.from({length:201},(_,i)=>({id:'t'+i,type:'ingreso'}));
  const db=database({client_payments:tx.map(t=>({id:'p'+t.id,cash_transaction_id:t.id,amount:1,orders:{id:'o'+t.id,legacy_code:'PED-'+t.id}}))});

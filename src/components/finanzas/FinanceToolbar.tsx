@@ -8,7 +8,7 @@ import { ArrowRightLeft, ChevronDown, Download, PlusCircle, RefreshCw, Search, S
 import { financialAccountLabel } from "@/lib/financialAccountLabels";
 
 export type QuickMovement = "general" | "eventuales" | "proveedor" | "gasto" | "adelanto" | "cobro" | "sueldo" | "impuesto" | "cambio_moneda";
-export type OptionalFinanceColumn = "subcategory" | "efe" | "notes";
+export type OptionalFinanceColumn = "code" | "subcategory" | "efe" | "notes";
 
 interface Props {
   search: string;
@@ -32,10 +32,12 @@ interface Props {
   onShowCancelled: (value: boolean) => void;
   onlyPendingRefundOrders: boolean;
   onPendingRefundOrders: (value: boolean) => void;
+  pendingRefundCount?: number;
   onClear: () => void;
   onRefresh: () => void;
   onNew: (kind: QuickMovement) => void;
   onTransfer: () => void;
+  onSpecial?: (kind: "cash_count" | "partner_equity") => void;
   onConcepts: () => void;
   onExport: () => void;
   onExportExcel: () => void;
@@ -101,7 +103,7 @@ export default function FinanceToolbar(p: Props) {
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
   }, [openMenu]);
-  const additionalFilters = Number(p.category !== "all") + Number(p.unit !== "all") + Number(p.showCancelled);
+  const additionalFilters = Number(p.category !== "all") + Number(p.unit !== "all") + Number(p.showCancelled) + Number(p.onlyPendingRefundOrders);
   const toggleMenu = (name: typeof openMenu) => setOpenMenu(current => current === name ? null : name);
   const run = (fn: () => void) => { setOpenMenu(null); fn(); };
 
@@ -116,7 +118,7 @@ export default function FinanceToolbar(p: Props) {
         <span className={action}>Más movimientos <ChevronDown className="h-3 w-3" /></span>
       </div>
       <div ref={actionRowRef} className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={p.disabled} onClick={() => p.onNew("general")} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-brand-600 bg-brand-600 px-2.5 text-xs font-semibold text-white hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500/30 disabled:cursor-not-allowed disabled:opacity-50"><PlusCircle className="h-3.5 w-3.5" /> Nuevo movimiento</button>
+        <button type="button" disabled={p.disabled} onClick={() => p.onNew("general")} className={action}><PlusCircle className="h-3.5 w-3.5" /> Nuevo movimiento</button>
         <a href="/admin/finanzas/extractos" className={action}><RefreshCw className="h-3.5 w-3.5" /> Importar extracto</a>
         <button type="button" disabled={p.disabled} onClick={() => p.onNew("sueldo")} className={action}><Users className="h-3.5 w-3.5" /> Pago al personal</button>
         {extraMovements.slice(0, visibleExtras).map(item => <button key={item.kind} type="button" disabled={p.disabled} onClick={() => p.onNew(item.kind)} className={action}>{item.label}</button>)}
@@ -132,13 +134,13 @@ export default function FinanceToolbar(p: Props) {
           <div className="relative">
             <button type="button" aria-expanded={openMenu === "columns"} onClick={() => toggleMenu("columns")} className={action}>Columnas <ChevronDown className="h-3 w-3" /></button>
             {openMenu === "columns" && <div className={menu}>
-              {([["subcategory", "Subcategoría"], ["efe", "EFE"], ["notes", "Observaciones"]] as const).map(([key, label]) => <label key={key} className={`${menuItem} cursor-pointer`}><input type="checkbox" checked={p.columns[key]} onChange={() => p.onColumn(key)} className="accent-brand-600" />{label}</label>)}
+              {([["code", "Código"], ["subcategory", "Subcategoría"], ["efe", "EFE"], ["notes", "Observaciones"]] as const).map(([key, label]) => <label key={key} className={`${menuItem} cursor-pointer`}><input type="checkbox" checked={p.columns[key]} onChange={() => p.onColumn(key)} className="accent-brand-600" />{label}</label>)}
             </div>}
           </div>
           <div className="relative">
             <button type="button" aria-expanded={openMenu === "actions"} onClick={() => toggleMenu("actions")} className={action}>Más acciones <ChevronDown className="h-3 w-3" /></button>
             {openMenu === "actions" && <div className={menu}>
-              <button type="button" className={menuItem} disabled={p.disabled} onClick={() => run(p.onTransfer)}><ArrowRightLeft className="h-3.5 w-3.5" />Transferencia manual</button><a href="/admin/finanzas?tab=counts" className={menuItem}>Conteo de efectivo</a><a href="/admin/finanzas?tab=partners" className={menuItem}>Retiros de socios</a><button type="button" className={menuItem} onClick={() => run(p.onConcepts)}><Search className="h-3.5 w-3.5" />Administrar conceptos</button>
+              <button type="button" className={menuItem} disabled={p.disabled} onClick={() => run(p.onTransfer)}><ArrowRightLeft className="h-3.5 w-3.5" />Transferencia manual</button><button type="button" className={menuItem} disabled={p.disabled} onClick={() => run(() => p.onSpecial?.("cash_count"))}>Conteo de efectivo</button><button type="button" className={menuItem} disabled={p.disabled} onClick={() => run(() => p.onSpecial?.("partner_equity"))}>Retiros de socios</button><button type="button" className={menuItem} onClick={() => run(p.onConcepts)}><Search className="h-3.5 w-3.5" />Administrar conceptos</button>
               <a href="/admin/personal" className={menuItem}><Users className="h-3.5 w-3.5" />Personal y prestadores</a>
               <button type="button" className={menuItem} disabled={p.exportDisabled} onClick={() => run(p.onExportExcel)}><Download className="h-3.5 w-3.5" />Exportar a Excel</button>
               <button type="button" className={menuItem} onClick={() => run(p.onExport)}><Download className="h-3.5 w-3.5" />Exportar CSV</button>
@@ -159,12 +161,12 @@ export default function FinanceToolbar(p: Props) {
         </div>
         <AdaptiveSelect aria-label="Tipo de movimiento" value={p.type} onChange={e => p.onType(e.target.value as "all" | "ingreso" | "egreso")} className={control}><option value="all">Todos los tipos</option><option value="ingreso">Ingresos</option><option value="egreso">Egresos</option></AdaptiveSelect>
         <button type="button" aria-expanded={moreFilters} onClick={() => setMoreFilters(value => !value)} className={action}><SlidersHorizontal className="h-3.5 w-3.5" />Más filtros{additionalFilters > 0 && <span className="rounded bg-brand-50 px-1 text-brand-700">{additionalFilters}</span>}</button>
-        <button type="button" aria-pressed={p.onlyPendingRefundOrders} onClick={() => p.onPendingRefundOrders(!p.onlyPendingRefundOrders)} className={`${action} ${p.onlyPendingRefundOrders ? 'border-brand-300 bg-brand-50 text-brand-700' : ''}`}>Devoluciones pendientes de asociar</button>
         {(p.search || p.accountIds.length > 0 || p.type !== "all" || additionalFilters > 0 || p.onlyPendingRefundOrders || !p.isDefaultPeriod) && <button type="button" onClick={p.onClear} className="h-8 text-xs font-semibold text-brand-600 hover:underline">Limpiar filtros</button>}
         <button type="button" onClick={p.onRefresh} aria-label="Actualizar movimientos" title="Actualizar movimientos" className={action}><RefreshCw className="h-3.5 w-3.5" /></button>
       </div>
       {moreFilters && <div className="mt-2.5 flex flex-wrap gap-3 border-t border-slate-100 pt-2.5">
         <label className="flex items-center gap-2 text-xs font-semibold text-slate-500"><input type="checkbox" checked={p.showCancelled} onChange={e => p.onShowCancelled(e.target.checked)} className="accent-brand-600" />Mostrar anulados y compensaciones</label>
+        <label className="flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={p.onlyPendingRefundOrders} onChange={e => p.onPendingRefundOrders(e.target.checked)} className="accent-brand-600" />Devoluciones pendientes de asociar{Boolean(p.pendingRefundCount) && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-800">{p.pendingRefundCount}</span>}</label>
         <label className="flex max-w-full min-w-0 items-center gap-2 text-xs font-semibold text-slate-500">Categoría<AdaptiveSelect value={p.category} onChange={e => p.onCategory(e.target.value)} className={`${control} max-w-64 min-w-0`}><option value="all">Todas las categorías</option>{p.categories.map(c => <option key={c} value={c}>{c}</option>)}</AdaptiveSelect></label>
         <label className="flex max-w-full min-w-0 items-center gap-2 text-xs font-semibold text-slate-500">Área / centro de costo<AdaptiveSelect value={p.unit} onChange={e => p.onUnit(e.target.value)} className={`${control} max-w-64 min-w-0`}><option value="all">Todas las áreas</option>{p.units.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</AdaptiveSelect></label>
       </div>}

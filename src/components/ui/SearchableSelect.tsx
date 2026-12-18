@@ -19,6 +19,7 @@ interface Props {
 }
 
 const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es").trim();
+const MAX_VISIBLE_OPTIONS = 80;
 
 /** Search selects an existing record; typed text cannot be submitted as a record id. */
 export default function SearchableSelect({ id, label, value, options, onChange, required = false, placeholder = "Seleccionar…", clearOnSearch = true,disabled=false,hideLabel=false,portal=false }: Props) {
@@ -33,12 +34,19 @@ export default function SearchableSelect({ id, label, value, options, onChange, 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const selected = options.find(option => option.value === value);
+  const selected = useMemo(() => options.find(option => option.value === value), [options, value]);
+  const indexed = useMemo(() => options.map(option => ({ option, norm: normalize(option.label) })), [options]);
   const filtered = useMemo(() => {
     const words = normalize(query).split(/\s+/).filter(Boolean);
-    return options.filter(option => words.every(word => normalize(option.label).includes(word)));
-  }, [options, query]);
-  const highlightedIndex = Math.min(activeIndex, filtered.length - 1);
+    if (!words.length) return options;
+    const matches: { value: string; label: string }[] = [];
+    for (const item of indexed) {
+      if (words.every(word => item.norm.includes(word))) matches.push(item.option);
+    }
+    return matches;
+  }, [indexed, options, query]);
+  const visible = useMemo(() => (filtered.length > MAX_VISIBLE_OPTIONS ? filtered.slice(0, MAX_VISIBLE_OPTIONS) : filtered), [filtered]);
+  const highlightedIndex = Math.min(activeIndex, visible.length - 1);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -103,11 +111,14 @@ export default function SearchableSelect({ id, label, value, options, onChange, 
   const showOptions = () => { setOpen(true); setQuery(""); setActiveIndex(0); };
 
   const menu = <div ref={menuRef} id={listId} role="listbox" aria-label={label} style={portal ? menuPosition ?? undefined : undefined} className={`${portal ? "fixed z-[1000]" : "absolute left-0 right-0 top-full z-30 mt-1 max-h-48"} overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1 shadow-xl`}>
-        {filtered.length ? filtered.map((option, index) => <button
-          key={option.value} id={`${listId}-${index}`} type="button" role="option" tabIndex={-1}
-          aria-selected={option.value === value} onMouseDown={event => event.preventDefault()} onClick={() => choose(option.value)}
-          className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm ${index === highlightedIndex ? "bg-brand-50 text-brand-800" : "text-slate-700 hover:bg-slate-50"}`}
-        ><span className="min-w-0 break-words">{option.label}</span>{option.value === value && <Check className="h-4 w-4 shrink-0 text-brand-600" />}</button>) : <p className="px-3 py-3 text-xs text-slate-500">No se encontraron opciones.</p>}
+        {visible.length ? <>
+          {visible.map((option, index) => <button
+            key={option.value} id={`${listId}-${index}`} type="button" role="option" tabIndex={-1}
+            aria-selected={option.value === value} onMouseDown={event => event.preventDefault()} onClick={() => choose(option.value)}
+            className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm ${index === highlightedIndex ? "bg-brand-50 text-brand-800" : "text-slate-700 hover:bg-slate-50"}`}
+          ><span className="min-w-0 break-words">{option.label}</span>{option.value === value && <Check className="h-4 w-4 shrink-0 text-brand-600" />}</button>)}
+          {filtered.length > visible.length && <p className="px-3 py-1.5 text-[11px] text-slate-400">Mostrando {visible.length} de {filtered.length} · escribí para filtrar</p>}
+        </> : <p className="px-3 py-3 text-xs text-slate-500">No se encontraron opciones.</p>}
       </div>;
 
   return (
@@ -137,10 +148,10 @@ export default function SearchableSelect({ id, label, value, options, onChange, 
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               if (!open) showOptions();
-              else setActiveIndex(index => Math.max(0, Math.min(filtered.length - 1, index + (event.key === "ArrowDown" ? 1 : -1))));
+              else setActiveIndex(index => Math.max(0, Math.min(visible.length - 1, index + (event.key === "ArrowDown" ? 1 : -1))));
             } else if (event.key === "Enter" && open) {
               event.preventDefault();
-              if (filtered[highlightedIndex]) choose(filtered[highlightedIndex].value);
+              if (visible[highlightedIndex]) choose(visible[highlightedIndex].value);
             } else if (event.key === "Escape") {
               event.preventDefault(); event.stopPropagation(); setOpen(false);
             }

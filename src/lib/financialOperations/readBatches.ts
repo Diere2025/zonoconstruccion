@@ -1,7 +1,6 @@
 /** Keep large ID filters small while limiting simultaneous database reads. */
-export async function readBatches<T>(rows: readonly T[], read: (chunk: T[]) => Promise<void>) {
+export async function readBatches<T>(rows: readonly T[], read: (chunk: T[]) => Promise<void>, concurrency = 2) {
   const size = 100;
-  const concurrency = 2;
   let next = 0;
   async function worker() {
     while (next < rows.length) {

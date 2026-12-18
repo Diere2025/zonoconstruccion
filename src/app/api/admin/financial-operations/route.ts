@@ -121,33 +121,42 @@ export async function GET(request: Request) {
       if(partnerLinks?.error)throw partnerLinks.error;
       return NextResponse.json({...snapshot,supplierApplicationEligible:supplierApplicationEligible&&!partnerLinks?.data?.length,purchases:(purchases.data||[]).map(p=>({...p,account_included:scope.get(p.id)===true,editable_allocation_amount:snapshot.payload.allocations?.find((a:{purchase_id:string;amount:string})=>a.purchase_id===p.id)?.amount||'0'})),order:order.data,refundOrder:refundOrder.data,client:client.data},{headers:{'Cache-Control':'no-store'}});
     }
-    const [methods,vouchers,conceptTypes] = await Promise.all([
+    const [methods,vouchers,conceptTypes,concepts,disabledConcepts] = await Promise.all([
       db.from('payment_methods').select('id,name').order('name'),
       db.from('treasury_vouchers').select('id,reference,counterparty,voucher_date,amount,currency').order('voucher_date',{ascending:false}).limit(100),
       (async()=>{
         const data=[];
-        for(let offset=0;;offset+=500){
-          const page=await db.from('financial_concept_operation_types').select('financial_concept_id,operation_type').order('financial_concept_id').order('operation_type').range(offset,offset+499);
+        for(let offset=0;;offset+=1000){
+          const page=await db.from('financial_concept_operation_types').select('financial_concept_id,operation_type').order('financial_concept_id').order('operation_type').range(offset,offset+999);
           if(page.error)return {data:null,error:page.error};
           data.push(...(page.data||[]));
-          if(!page.data||page.data.length<500)return {data,error:null};
+          if(!page.data||page.data.length<1000)return {data,error:null};
+        }
+      })(),
+      (async()=>{
+        const rows=[];
+        for(let offset=0;;offset+=1000){
+          const page=await db.from('financial_concepts').select('*').eq('is_active',true).order('concept').order('id').range(offset,offset+999);
+          if(page.error)throw page.error;
+          rows.push(...(page.data || []));
+          if(!page.data || page.data.length<1000)return rows;
+        }
+      })(),
+      (async()=>{
+        const set=new Set<string>();
+        for(let offset=0;;offset+=1000){
+          const page=await db.from('financial_people_concepts').select('concept_id,person:financial_people(is_active)').order('id').range(offset,offset+999);
+          if(page.error)throw page.error;
+          for(const link of page.data||[]){const person=Array.isArray(link.person)?link.person[0]:link.person;if(person&&!person.is_active)set.add(link.concept_id);}
+          if((page.data||[]).length<1000)return set;
         }
       })()
     ]);
     if(methods.error || vouchers.error)throw methods.error || vouchers.error;
     const legacyPreview=url.searchParams.get('preview')==='real' && conceptTypes.error && ['42P01','PGRST205'].includes(conceptTypes.error.code) && /financial_concept_operation_types/.test(conceptTypes.error.message);
     if(conceptTypes.error && !legacyPreview)throw conceptTypes.error;
-    const concepts = [];
-    for(let offset=0;;offset+=500) {
-      const page=await db.from('financial_concepts').select('*').eq('is_active',true).order('concept').order('id').range(offset,offset+499);
-      if(page.error)throw page.error;
-      concepts.push(...(page.data || []));
-      if(!page.data || page.data.length<500)break;
-    }
     const inferredTypes=concepts.map(c=>({financial_concept_id:c.id,operation_type:
       ['Proveedores','Proveedores (Deuda)','Insumo de Producto'].includes(c.category)?'supplier_payment':c.category==='Sueldos'?'payroll_payment':['Recaudación','Cobranza'].includes(c.category) && c.sub_category!=='Cambio Entregas'?'customer_collection':['Impuestos','IIGG'].includes(c.category)?'tax_payment':c.category==='Movimiento de cuentas'?'internal_transfer':c.movement_type==='Egreso'?'operating_expense':'general'}));
-    const disabledConcepts=new Set<string>();
-    for(let offset=0;;offset+=500){const page=await db.from('financial_people_concepts').select('concept_id,person:financial_people(is_active)').order('id').range(offset,offset+499);if(page.error)throw page.error;for(const link of page.data||[]){const person=Array.isArray(link.person)?link.person[0]:link.person;if(person&&!person.is_active)disabledConcepts.add(link.concept_id);}if((page.data||[]).length<500)break;}
     return NextResponse.json({paymentMethods:methods.data,vouchers:vouchers.data,concepts:await selectableConcepts(db,concepts.filter(c=>!disabledConcepts.has(c.id))),conceptTypes:legacyPreview?inferredTypes:conceptTypes.data},{headers:{'Cache-Control':'no-store'}});
   } catch(error) { return failure(error); }
 }
