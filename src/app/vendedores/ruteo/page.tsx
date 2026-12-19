@@ -2,7 +2,7 @@
 import ErpDateInput from '@/components/ui/ErpDateInput';
 
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { 
   Truck, 
@@ -56,6 +56,65 @@ function parseReturnItemsFromNotes(notes: string | null | undefined): string[] {
 
 function cleanTextForSearch(str: string | null | undefined): string {
   return (str || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+const RUTEO_SLIM_ORDER_FIELDS = `
+  id,
+  employee_withdrawal,
+  status,
+  client_id,
+  customer_name,
+  locality,
+  address,
+  google_maps_link,
+  freight_type,
+  total_amount,
+  payment_status,
+  payment_approved,
+  payment_method_id,
+  max_delivery_date,
+  order_date,
+  hold_reason,
+  hold_product_id,
+  legacy_code,
+  delivery_notes,
+  delivery_detail,
+  logistics_zone_id,
+  channel,
+  t_delivery_phone:totals->>delivery_phone,
+  t_deposit_amount:totals->>deposit_amount,
+  t_pending_balance:totals->>pending_balance,
+  t_subtotal:totals->>subtotal,
+  t_freight:totals->>freight,
+  t_payment_surcharges:totals->>payment_surcharges,
+  t_tax:totals->>tax,
+  t_total:totals->>total,
+  zones:zones(name, color, delivery_times(category)),
+  clients:clients(phone_primary, phone_secondary, is_wholesale),
+  order_items:order_items(
+    id,
+    product_id,
+    product_name,
+    quantity,
+    unit_price
+  )
+`;
+
+function normalizeRuteoDelivery(row: any): any {
+  if (!row || !row.orders || row.orders.totals) return row;
+  const o = row.orders;
+  const numOrUndef = (v: any) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  const totals: Record<string, any> = {};
+  if (o.t_delivery_phone) totals.delivery_phone = o.t_delivery_phone;
+  const dep = numOrUndef(o.t_deposit_amount); if (dep !== undefined) totals.deposit_amount = dep;
+  const bal = numOrUndef(o.t_pending_balance); if (bal !== undefined) totals.pending_balance = bal;
+  const sub = numOrUndef(o.t_subtotal); if (sub !== undefined) totals.subtotal = sub;
+  const fr = numOrUndef(o.t_freight); if (fr !== undefined) totals.freight = fr;
+  const sur = numOrUndef(o.t_payment_surcharges); if (sur !== undefined) totals.payment_surcharges = sur;
+  const tax = numOrUndef(o.t_tax); if (tax !== undefined) totals.tax = tax;
+  const tot = numOrUndef(o.t_total); if (tot !== undefined) totals.total = tot;
+  const { t_delivery_phone, t_deposit_amount, t_pending_balance, t_subtotal, t_freight, t_payment_surcharges, t_tax, t_total, ...restOrder } = o;
+  return { ...row, orders: { ...restOrder, totals, _slimTotals: true } };
 }
 
 // Routing is an operational view: only active ERP states are available to
@@ -510,18 +569,32 @@ export default function RuteoPage() {
     }
   };
 
+  const catalogsLoadedRef = useRef(false);
+  const initialDataLoadedRef = useRef(false);
+  const historyLoadedRef = useRef(false);
+  const historyLoadingRef = useRef(false);
+
   useEffect(() => {
     fetchUserAndRegister();
   }, []);
 
   useEffect(() => {
-    if (activeTab !== 'receipts') loadAllData();
+    if (activeTab === 'receipts') return;
+    if (!initialDataLoadedRef.current) {
+      void loadAllData();
+      return;
+    }
+    if (activeTab === 'history' && !historyLoadedRef.current) {
+      void loadHistoryDeliveries();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
 
+  useEffect(() => {
     return () => {
       loadAbortControllerRef.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, selectedDateFilter]);
+  }, []);
 
   useEffect(() => {
     if (activeTab === 'take_away') {
@@ -565,9 +638,10 @@ export default function RuteoPage() {
       if (error) throw error;
       
       const raw = (data || []) as Product[];
+      const rawById = new globalThis.Map<string, Product>(raw.map(p => [p.id, p]));
       const mapped = raw.map((p) => {
         if (p.parent_id) {
-          const parent = raw.find((parent) => parent.id === p.parent_id);
+          const parent = rawById.get(p.parent_id);
           if (parent) {
             return {
               ...p,
@@ -586,16 +660,13 @@ export default function RuteoPage() {
 
   async function fetchUserAndRegister() {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const [{ data: { user } }, { data: registers }] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase.from("cash_registers").select("*").eq("status", "Abierta").order("opened_at", { ascending: false })
+      ]);
       if (user) {
         setCurrentUserId(user.id);
       }
-      const { data: registers } = await supabase
-        .from("cash_registers")
-        .select("*")
-        .eq("status", "Abierta")
-        .order("opened_at", { ascending: false });
-
       if (registers && registers.length > 0) {
         setOpenRegister(registers[0]);
       } else {
@@ -603,6 +674,50 @@ export default function RuteoPage() {
       }
     } catch (err) {
       console.error("Error fetching user or register:", err);
+    }
+  }
+
+  async function loadHistoryDeliveries() {
+    if (historyLoadingRef.current) return;
+    historyLoadingRef.current = true;
+    try {
+      setLoading(true);
+      const { data, error } = await supabase
+        .from('deliveries')
+        .select(`
+          *,
+          orders:orders(${RUTEO_SLIM_ORDER_FIELDS}),
+          encomiendas:encomiendas(
+            *,
+            purchase:supplier_purchases(
+              id,
+              invoice_number,
+              supplier:suppliers(name)
+            ),
+            supplier:suppliers(
+              id,
+              name
+            )
+          ),
+          carriers:carriers(*),
+          route_sheets:route_sheets(*)
+        `)
+        .in('status', ['entregado', 'fallido'])
+        .order('delivery_date', { ascending: false, nullsFirst: false })
+        .limit(200);
+      if (error) throw new Error(`Error en history: ${error.message}`);
+      const normalized = ((data || []) as any[]).map(normalizeRuteoDelivery) as Delivery[];
+      historyLoadedRef.current = true;
+      setDeliveries(prev => {
+        const activeOnly = prev.filter(d => d.status !== 'entregado' && d.status !== 'fallido');
+        return [...activeOnly, ...normalized];
+      });
+    } catch (err) {
+      console.error("Error al cargar historial de logística:", err);
+      alert("Error al cargar historial de logística: " + (err as Error).message);
+    } finally {
+      historyLoadingRef.current = false;
+      setLoading(false);
     }
   }
 
@@ -629,52 +744,7 @@ export default function RuteoPage() {
         .from('deliveries')
         .select(`
           *,
-          orders:orders!inner(
-            id,
-            employee_withdrawal,
-            status,
-            client_id,
-            customer_name,
-            locality,
-            address,
-            google_maps_link,
-            freight_type,
-            total_amount,
-            payment_status,
-            payment_approved,
-            payment_method_id,
-            max_delivery_date,
-            order_date,
-            hold_reason,
-            hold_product_id,
-            legacy_code,
-            delivery_notes,
-            delivery_detail,
-            logistics_zone_id,
-            totals,
-            channel,
-            zones:zones(name, color, delivery_times(category)),
-            clients:clients(phone_primary, phone_secondary, is_wholesale),
-            order_items:order_items(
-              id,
-              product_id,
-              product_name,
-              quantity,
-              unit_price
-            )
-          ),
-          encomiendas:encomiendas(
-            *,
-            purchase:supplier_purchases(
-              id,
-              invoice_number,
-              supplier:suppliers(name)
-            ),
-            supplier:suppliers(
-              id,
-              name
-            )
-          ),
+          orders:orders!inner(${RUTEO_SLIM_ORDER_FIELDS}),
           carriers:carriers(*),
           route_sheets:route_sheets(*)
         `)
@@ -716,21 +786,23 @@ export default function RuteoPage() {
       recentCutoff.setDate(recentCutoff.getDate() - 90);
       const recentCutoffStr = recentCutoff.toISOString().split('T')[0];
 
+      const loadCatalogs = !catalogsLoadedRef.current;
+      const skipped = Promise.resolve({ data: null, error: null });
       const promises: PromiseLike<any>[] = [
-        withSignal(supabase.from('payment_methods').select('*').eq('is_active', true).order('name')),
-        withSignal(supabase.from('localities').select('id, name').eq('is_active', true).order('name')),
-        withSignal(supabase.from('carriers').select('*').order('name')),
+        loadCatalogs ? withSignal(supabase.from('payment_methods').select('*').eq('is_active', true).order('name')) : skipped,
+        loadCatalogs ? withSignal(supabase.from('localities').select('id, name').eq('is_active', true).order('name')) : skipped,
+        loadCatalogs ? withSignal(supabase.from('carriers').select('*').order('name')) : skipped,
         withSignal(supabase.from('route_sheets').select('*, carriers(*)').gte('delivery_date', recentCutoffStr).order('delivery_date', { ascending: false })),
         withSignal(activeOrdersQuery),
         withSignal(activeEncomiendasQuery),
-        withSignal(supabase.from('vehicles').select('*').order('plate_number')),
-        withSignal(supabase.from('carrier_rates').select('*, zones:zones(id, name)').order('name')),
-        withSignal(supabase.from('zones').select('id, name, is_active, color').order('name')),
+        loadCatalogs ? withSignal(supabase.from('vehicles').select('*').order('plate_number')) : skipped,
+        loadCatalogs ? withSignal(supabase.from('carrier_rates').select('*, zones:zones(id, name)').order('name')) : skipped,
+        loadCatalogs ? withSignal(supabase.from('zones').select('id, name, is_active, color').order('name')) : skipped,
         withSignal(supabase.from('deliveries')
           .select('id, order_id, encomienda_id, delivery_date, run_number, carriers(name), route_sheets(code)')
           .eq('status', 'fallido')
           .gte('delivery_date', recentCutoffStr)
-          .order('delivery_date', { ascending: false })
+          .order('delivery_date', { ascending: false, nullsFirst: false })
           .limit(500))
       ];
 
@@ -739,39 +811,7 @@ export default function RuteoPage() {
           .from('deliveries')
           .select(`
             *,
-            orders:orders(
-              id,
-              status,
-              client_id,
-              customer_name,
-              locality,
-              address,
-              google_maps_link,
-              freight_type,
-              total_amount,
-              payment_status,
-              payment_approved,
-              payment_method_id,
-              max_delivery_date,
-              order_date,
-              hold_reason,
-              hold_product_id,
-              legacy_code,
-              delivery_notes,
-              delivery_detail,
-              logistics_zone_id,
-              totals,
-              channel,
-              zones:zones(name, color, delivery_times(category)),
-              clients:clients(phone_primary, phone_secondary, is_wholesale),
-              order_items:order_items(
-                id,
-                product_id,
-                product_name,
-                quantity,
-                unit_price
-              )
-            ),
+            orders:orders(${RUTEO_SLIM_ORDER_FIELDS}),
             encomiendas:encomiendas(
               *,
               purchase:supplier_purchases(
@@ -788,7 +828,7 @@ export default function RuteoPage() {
             route_sheets:route_sheets(*)
           `)
           .in('status', ['entregado', 'fallido'])
-          .order('delivery_date', { ascending: false })
+          .order('delivery_date', { ascending: false, nullsFirst: false })
           .limit(200);
         promises.push(withSignal(historyQuery));
       }
@@ -820,32 +860,40 @@ export default function RuteoPage() {
       if (failedRes.error) throw new Error(`Error en failed deliveries: ${failedRes.error.message}`);
       if (historyRes && historyRes.error) throw new Error(`Error en history: ${historyRes.error.message}`);
 
-      const payData = (payRes.data || []) as PaymentMethod[];
-      setPaymentMethods(payData);
-      if (payData.length > 0) {
-        const defaultMethodId = payData.find(p => p.id === "a3a890a8-b677-4b7b-8ffb-d36c2e7b5ad3" || (p.name && /efectivo|^contado$/i.test(p.name || "")))?.id || payData.find((p) => p.is_default)?.id || payData[0].id;
-        setSelectedMethodId(defaultMethodId);
-        setTakeAwayMethodId(defaultMethodId);
+      if (loadCatalogs) {
+        const payData = (payRes.data || []) as PaymentMethod[];
+        setPaymentMethods(payData);
+        if (payData.length > 0) {
+          const defaultMethodId = payData.find(p => p.id === "a3a890a8-b677-4b7b-8ffb-d36c2e7b5ad3" || (p.name && /efectivo|^contado$/i.test(p.name || "")))?.id || payData.find((p) => p.is_default)?.id || payData[0].id;
+          setSelectedMethodId(defaultMethodId);
+          setTakeAwayMethodId(defaultMethodId);
+        }
+
+        setAllLocalities((locRes.data || []) as Locality[]);
+        setCarriers((carrierRes.data || []) as Carrier[]);
+        setVehicles((vehiclesRes.data || []) as Vehicle[]);
+        setCarrierRates((ratesRes.data || []) as CarrierRate[]);
+        setZones((zonesRes.data || []) as Zone[]);
+        catalogsLoadedRef.current = true;
       }
 
-      setAllLocalities((locRes.data || []) as Locality[]);
-      setCarriers((carrierRes.data || []) as Carrier[]);
       setRouteSheets((sheetsRes.data || []) as RouteSheet[]);
-      setVehicles((vehiclesRes.data || []) as Vehicle[]);
-      setCarrierRates((ratesRes.data || []) as CarrierRate[]);
-      setZones((zonesRes.data || []) as Zone[]);
       setFailedHistory((failedRes.data || []) as any[]);
 
       // Keep operational encomiendas, but only expose orders that are still
       // pending or currently being delivered in the ERP.
       let allDeliveries = [
-        ...((activeOrdersRes.data || []) as Delivery[]),
+        ...((activeOrdersRes.data || []) as any[]).map(normalizeRuteoDelivery),
         ...((activeEncomiendasRes.data || []) as Delivery[])
       ];
       if (historyRes && historyRes.data) {
-        allDeliveries = [...allDeliveries, ...(historyRes.data as Delivery[])];
+        allDeliveries = [...allDeliveries, ...((historyRes.data as any[]).map(normalizeRuteoDelivery) as Delivery[])];
+        historyLoadedRef.current = true;
+      } else {
+        historyLoadedRef.current = false;
       }
 
+      initialDataLoadedRef.current = true;
       setDeliveries(allDeliveries as Delivery[]);
     } catch (err) {
       if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
@@ -2120,7 +2168,15 @@ export default function RuteoPage() {
     setEditChangeReason("");
     setShowEditOrderModal(true);
     
-    await loadProducts();
+    // Hydrate full order.totals (if loaded via slim query) in parallel with products so edits preserve all metadata
+    const hydrateTotals = (order as any)._slimTotals && order.id
+      ? supabase.from('orders').select('totals').eq('id', order.id).maybeSingle().then(({ data }) => {
+          if (data?.totals) {
+            setEditingOrder(prev => prev && prev.id === order.id ? { ...prev, totals: data.totals } : prev);
+          }
+        })
+      : Promise.resolve();
+    await Promise.all([loadProducts(), hydrateTotals]);
   };
 
   const calculateEditTotal = () => {
@@ -3247,25 +3303,25 @@ export default function RuteoPage() {
   };
 
   // Dynamic list of zones and localities for filters dropdowns in "Pendientes"
-  const pendingZones = Array.from(
+  const pendingZones = useMemo(() => Array.from(
     new Set(
       deliveries
         .filter(d => d.status === 'pendiente_ruteo' && (Boolean(d.encomienda_id) || ROUTING_ORDER_STATUSES.has(d.orders?.status || "")))
         .map(d => d.orders ? (d.orders.zones?.name || "Sin Zona") : "Diligencia")
     )
-  ).sort() as string[];
+  ).sort() as string[], [deliveries]);
 
-  const pendingLocalities = Array.from(
+  const pendingLocalities = useMemo(() => Array.from(
     new Set(
       deliveries
         .filter(d => d.status === 'pendiente_ruteo' && (Boolean(d.encomienda_id) || ROUTING_ORDER_STATUSES.has(d.orders?.status || "")))
         .map(d => d.orders ? d.orders.locality : d.encomiendas?.locality)
         .filter((loc): loc is string => !!loc)
     )
-  ).sort() as string[];
+  ).sort() as string[], [deliveries]);
 
   // Filters logic
-  const filteredPending = deliveries
+  const filteredPending = useMemo(() => deliveries
     .filter(d => {
       if (d.status !== 'pendiente_ruteo') return false;
       const order = d.orders;
@@ -3380,9 +3436,9 @@ export default function RuteoPage() {
       }
       
       return sortDirection === 'asc' ? comparison : -comparison;
-    });
+    }), [deliveries, searchTerm, pendingFilterZones, pendingFilterLocality, pendingFilterVencimientoOpt, pendingFilterVencimientoDate, sortField, sortDirection]);
 
-  const reviewDeliveries = deliveries
+  const reviewDeliveries = useMemo(() => deliveries
     .filter(delivery =>
       delivery.status === 'pendiente_ruteo' &&
       !delivery.route_sheet_id &&
@@ -3393,20 +3449,18 @@ export default function RuteoPage() {
       const dateA = a.orders?.max_delivery_date ? new Date(a.orders.max_delivery_date).getTime() : Number.MAX_SAFE_INTEGER;
       const dateB = b.orders?.max_delivery_date ? new Date(b.orders.max_delivery_date).getTime() : Number.MAX_SAFE_INTEGER;
       return dateA - dateB;
-    });
+    }), [deliveries]);
 
-  const getPlannedGroups = () => {
-    const plannedList = deliveries.filter(d => 
-      d.route_sheet_id
-    );
+  const routeSheetById = useMemo(() => new globalThis.Map<string, RouteSheet>(routeSheets.map(s => [s.id, s])), [routeSheets]);
 
+  const plannedGroups = useMemo(() => {
     const groups: Record<string, { routeSheet: RouteSheet; carrier: Carrier; run_number: number; items: Delivery[]; status: string }> = {};
 
-    plannedList.forEach(d => {
-      if (!d.route_sheet_id) return;
+    for (const d of deliveries) {
+      if (!d.route_sheet_id) continue;
       const key = d.route_sheet_id;
       if (!groups[key]) {
-        const sheet = routeSheets.find(s => s.id === d.route_sheet_id) || {
+        const sheet = routeSheetById.get(d.route_sheet_id) || {
           id: d.route_sheet_id,
           carrier_id: d.carrier_id || "",
           delivery_date: d.delivery_date,
@@ -3425,7 +3479,7 @@ export default function RuteoPage() {
         };
       }
       groups[key].items.push(d);
-    });
+    }
 
     Object.keys(groups).forEach(key => {
       groups[key].items.sort((a, b) => a.delivery_order - b.delivery_order);
@@ -3437,7 +3491,9 @@ export default function RuteoPage() {
       if (dateB !== dateA) return dateB - dateA;
       return b.run_number - a.run_number;
     });
-  };
+  }, [deliveries, routeSheetById]);
+
+  const getPlannedGroups = () => plannedGroups;
 
   const inTransitList = deliveries.filter(d => d.status === 'en_recorrido');
 

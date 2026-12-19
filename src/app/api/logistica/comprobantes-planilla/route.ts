@@ -24,17 +24,36 @@ export async function GET() {
 
     let metadata: LogisticsOrderMetadata[] = [];
     if (codes.length > 0) {
-      const conditions = codes.map(code => `legacy_code.ilike.%${code}%`).join(',');
-      const { data, error } = await supabaseAdmin
+      const { data: exactData, error: exactError } = await supabaseAdmin
         .from('orders')
         .select('legacy_code, commercial_brand, channel')
-        .or(conditions)
+        .in('legacy_code', codes)
         .limit(250);
 
-      if (error) {
-        console.warn('[ComprobantesPlanilla] No se pudo enriquecer la marca desde ERP:', error.message);
+      if (exactError) {
+        console.warn('[ComprobantesPlanilla] No se pudo enriquecer la marca desde ERP:', exactError.message);
       } else {
-        metadata = (data || []).map(order => ({
+        const matchedRows = [...(exactData || [])];
+        const exactSet = new Set(matchedRows.map(order => String(order.legacy_code || '').trim().toUpperCase()));
+        const unmatched = codes.filter(code => !exactSet.has(code));
+        if (unmatched.length > 0) {
+          const conditions = unmatched.map(code => `legacy_code.ilike.%${code}%`).join(',');
+          const { data: fuzzyData, error: fuzzyError } = await supabaseAdmin
+            .from('orders')
+            .select('legacy_code, commercial_brand, channel')
+            .or(conditions)
+            .limit(250);
+          if (!fuzzyError && fuzzyData?.length) {
+            for (const row of fuzzyData) {
+              const key = String(row.legacy_code || '').trim().toUpperCase();
+              if (!exactSet.has(key)) {
+                exactSet.add(key);
+                matchedRows.push(row);
+              }
+            }
+          }
+        }
+        metadata = matchedRows.map(order => ({
           legacyCode: String(order.legacy_code || ''),
           commercialBrand: order.commercial_brand === 'aquafort' || order.commercial_brand === 'zono'
             ? order.commercial_brand

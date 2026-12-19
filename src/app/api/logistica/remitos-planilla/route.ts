@@ -21,17 +21,32 @@ export async function GET() {
     let linkedOrderCodes: string[] = [];
 
     if (sheetCodes.length > 0) {
-      const conditions = sheetCodes.map(code => `legacy_code.ilike.%${code}%`).join(',');
-      const { data, error } = await supabaseAdmin
+      const { data: exactData, error: exactError } = await supabaseAdmin
         .from('orders')
         .select('legacy_code')
-        .or(conditions)
+        .in('legacy_code', sheetCodes)
         .limit(250);
 
-      if (error) {
-        console.warn('[RemitosPlanilla] No se pudieron consultar pedidos vinculados:', error.message);
+      if (exactError) {
+        console.warn('[RemitosPlanilla] No se pudieron consultar pedidos vinculados:', exactError.message);
       } else {
-        linkedOrderCodes = (data || []).map(order => String(order.legacy_code || '')).filter(Boolean);
+        const matchedCodes = new Set((exactData || []).map(order => String(order.legacy_code || '').trim().toUpperCase()).filter(Boolean));
+        const unmatched = sheetCodes.filter(code => !matchedCodes.has(code));
+        if (unmatched.length > 0) {
+          const conditions = unmatched.map(code => `legacy_code.ilike.%${code}%`).join(',');
+          const { data: fuzzyData, error: fuzzyError } = await supabaseAdmin
+            .from('orders')
+            .select('legacy_code')
+            .or(conditions)
+            .limit(250);
+          if (!fuzzyError && fuzzyData?.length) {
+            for (const row of fuzzyData) {
+              const code = String(row.legacy_code || '').trim();
+              if (code) matchedCodes.add(code.toUpperCase());
+            }
+          }
+        }
+        linkedOrderCodes = Array.from(matchedCodes);
       }
     }
 
