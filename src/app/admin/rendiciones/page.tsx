@@ -320,6 +320,7 @@ function RendicionesContent() {
       setRows(payload.rows || []);
       setStats(payload.stats || emptyStats);
       setCanImportMonth(payload.canImportMonth === true);
+      if (Array.isArray(payload.carriers)) setCarriers(payload.carriers);
     } catch (requestError) {
       setCanImportMonth(false);
       setError(requestError instanceof Error ? requestError.message : "No se pudieron cargar las rendiciones.");
@@ -339,7 +340,9 @@ function RendicionesContent() {
     }
   }, [authenticatedFetch]);
 
-  useEffect(() => { void loadCarriers(); }, [loadCarriers]);
+  useEffect(() => {
+    if (settlementIdFromPath && carriers.length === 0) void loadCarriers();
+  }, [loadCarriers, settlementIdFromPath, carriers.length]);
 
   const loadFinancialAccounts = useCallback(async () => {
     try {

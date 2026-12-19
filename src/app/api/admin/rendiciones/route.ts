@@ -168,7 +168,82 @@ function argentinaMonth() {
 
 function carrierTokens(value:string){return carrierIdentityKey(value);}
 function findCarrier<T extends {id:string;name:string}>(name:string,carriers:T[]):T|null{return resolveCarrierIdentity(name,carriers).carrier;}
-async function canonicalSettlementView(rows:any[]){const catalog=await supabaseAdmin.from('carriers').select('id,name,is_active');if(catalog.error)throw catalog.error;return consolidateSettlementSnapshots(normalizeSettlementCarriers(rows,catalog.data||[]));}
+async function canonicalSettlementView(rows:any[], prefetchedCarriers?: any[]){
+  if (prefetchedCarriers) return consolidateSettlementSnapshots(normalizeSettlementCarriers(rows, prefetchedCarriers));
+  const catalog=await supabaseAdmin.from('carriers').select('id,name,is_active');
+  if(catalog.error)throw catalog.error;
+  return consolidateSettlementSnapshots(normalizeSettlementCarriers(rows,catalog.data||[]));
+}
+
+async function fetchDeliveredCollectionSlimRows(): Promise<string[][]> {
+  if (typeof fetchSpreadsheetValueRanges !== "function") {
+    return fetchSpreadsheetValues(LOGISTICS_SPREADSHEET_ID, "'🔴 Entregados'!A2:AC");
+  }
+  const [ab, colU, colW, colAC] = await fetchSpreadsheetValueRanges(LOGISTICS_SPREADSHEET_ID, [
+    "'🔴 Entregados'!A2:B",
+    "'🔴 Entregados'!U2:U",
+    "'🔴 Entregados'!W2:W",
+    "'🔴 Entregados'!AC2:AC",
+  ]);
+  const count = Math.max(ab.length, colU.length, colW.length, colAC.length);
+  const rows: string[][] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const row: string[] = [];
+    row[0] = ab[i]?.[0] || "";
+    row[1] = ab[i]?.[1] || "";
+    row[20] = colU[i]?.[0] || "";
+    row[22] = colW[i]?.[0] || "";
+    row[28] = colAC[i]?.[0] || "";
+    rows[i] = row;
+  }
+  return rows;
+}
+
+async function fetchLogisticsPreviewSlimRows(normalizedSource: "entregando" | "entregados"): Promise<string[][]> {
+  const sheet = normalizedSource === "entregados" ? "'🔴 Entregados'" : "'Entregando'";
+  const startRow = normalizedSource === "entregados" ? 2 : 3;
+  if (typeof fetchSpreadsheetValueRanges !== "function") {
+    return fetchSpreadsheetValues(LOGISTICS_SPREADSHEET_ID, `${sheet}!A${startRow}:CO`);
+  }
+  const [ab, colE, colNP, colR, colU, colWX, colAC, colCACE, colCO] = await fetchSpreadsheetValueRanges(
+    LOGISTICS_SPREADSHEET_ID,
+    [
+      `${sheet}!A${startRow}:B`,
+      `${sheet}!E${startRow}:E`,
+      `${sheet}!N${startRow}:P`,
+      `${sheet}!R${startRow}:R`,
+      `${sheet}!U${startRow}:U`,
+      `${sheet}!W${startRow}:X`,
+      `${sheet}!AC${startRow}:AC`,
+      `${sheet}!CA${startRow}:CE`,
+      `${sheet}!CO${startRow}:CO`,
+    ]
+  );
+  const count = Math.max(ab.length, colE.length, colNP.length, colR.length, colU.length, colWX.length, colAC.length, colCACE.length, colCO.length);
+  const rows: string[][] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const row: string[] = [];
+    row[0] = ab[i]?.[0] || "";
+    row[1] = ab[i]?.[1] || "";
+    row[4] = colE[i]?.[0] || "";
+    row[13] = colNP[i]?.[0] || "";
+    row[14] = colNP[i]?.[1] || "";
+    row[15] = colNP[i]?.[2] || "";
+    row[17] = colR[i]?.[0] || "";
+    row[20] = colU[i]?.[0] || "";
+    row[22] = colWX[i]?.[0] || "";
+    row[23] = colWX[i]?.[1] || "";
+    row[28] = colAC[i]?.[0] || "";
+    row[78] = colCACE[i]?.[0] || "";
+    row[79] = colCACE[i]?.[1] || "";
+    row[80] = colCACE[i]?.[2] || "";
+    row[81] = colCACE[i]?.[3] || "";
+    row[82] = colCACE[i]?.[4] || "";
+    row[92] = colCO[i]?.[0] || "";
+    rows[i] = row;
+  }
+  return rows;
+}
 
 function readableError(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -196,11 +271,27 @@ export async function GET(request: Request) {
       return NextResponse.json(result.data);
     }
     if (action === "list") {
-      const { data, error } = await supabaseAdmin.from("treasury_settlements").select("*")
-        .neq("status", "archived")
-        .order("settlement_date", { ascending: false }).order("code", { ascending: false }).limit(500);
-      if (error) throw error;
-      const rows = await canonicalSettlementView(await settlementDispatchReferences(supabaseAdmin, data || []));
+      const isArchivedScope = searchParams.get("scope") === "archived";
+      const [activeRes, carriersRes, archivedRes] = await Promise.all([
+        supabaseAdmin.from("treasury_settlements").select("*")
+          .neq("status", "archived")
+          .order("settlement_date", { ascending: false }).order("code", { ascending: false }).limit(500),
+        supabaseAdmin.from("carriers").select("id, name, is_active, vehicle_description").order("name"),
+        isArchivedScope
+          ? supabaseAdmin.from("treasury_settlements").select("*")
+              .eq("status", "archived").order("archived_at", { ascending: false }).limit(500)
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (activeRes.error) throw activeRes.error;
+      if (carriersRes.error) throw carriersRes.error;
+      if (archivedRes.error) throw archivedRes.error;
+
+      const [activeWithRefs, archivedWithRefs] = await Promise.all([
+        settlementDispatchReferences(supabaseAdmin, activeRes.data || []),
+        isArchivedScope ? settlementDispatchReferences(supabaseAdmin, archivedRes.data || []) : Promise.resolve(null),
+      ]);
+      const allCarriers = carriersRes.data || [];
+      const rows = await canonicalSettlementView(activeWithRefs, allCarriers);
       const stats = rows.reduce((acc, row) => {
         if (row.status === "confirmed") acc.confirmed += 1;
         else if (row.movements_generated_at || row.count_date || asNumber(row.counted_cash) > 0) acc.drafts += 1;
@@ -208,13 +299,11 @@ export async function GET(request: Request) {
         if (row.status !== "confirmed" && Math.abs(asNumber(row.difference)) > 300) acc.differences += 1;
         return acc;
       }, { pending: 0, drafts: 0, differences: 0, confirmed: 0 });
-      if (searchParams.get("scope") === "archived") {
-        const archived = await supabaseAdmin.from("treasury_settlements").select("*")
-          .eq("status", "archived").order("archived_at", { ascending: false }).limit(500);
-        if (archived.error) throw archived.error;
-        return NextResponse.json({ rows: await settlementDispatchReferences(supabaseAdmin, archived.data || []), stats, canImportMonth: authorization.actor.canImportMonth });
+      const activeCarrierOptions = canonicalCarrierOptions(allCarriers.filter((c: any) => c.is_active === true));
+      if (isArchivedScope) {
+        return NextResponse.json({ rows: archivedWithRefs || [], stats, carriers: activeCarrierOptions, canImportMonth: authorization.actor.canImportMonth });
       }
-      return NextResponse.json({ rows, stats, canImportMonth: authorization.actor.canImportMonth });
+      return NextResponse.json({ rows, stats, carriers: activeCarrierOptions, canImportMonth: authorization.actor.canImportMonth });
     }
     if (action === "carriers") {
       const { data, error } = await supabaseAdmin
@@ -237,19 +326,36 @@ export async function GET(request: Request) {
     if (action === "detail") {
       const settlementId = searchParams.get("settlementId");
       if (!settlementId) return NextResponse.json({ error: "Falta la rendición." }, { status: 400 });
-      const [settlementRes, expensesRes, countsRes, electronicTicketsRes, accountsRes] = await Promise.all([
+      const [settlementRes, expensesRes, countsRes, electronicTicketsRes, accountsRes, movementsRes] = await Promise.all([
         supabaseAdmin.from("treasury_settlements").select("*").eq("id", settlementId).single(),
         supabaseAdmin.from("treasury_settlement_expenses").select("*").eq("settlement_id", settlementId).order("expense_type").order("sort_order"),
         supabaseAdmin.from("treasury_settlement_cash_counts").select("*").eq("settlement_id", settlementId),
         supabaseAdmin.from("treasury_settlement_electronic_tickets").select("*").eq("settlement_id", settlementId).order("sort_order"),
         supabaseAdmin.from("financial_accounts").select("id, name, type, currency, is_active").eq("is_active", true).order("name"),
+        supabaseAdmin
+          .from("cash_transactions")
+          .select("id, type, amount, concept, category, created_at, financial_account_id")
+          .eq("treasury_settlement_id", settlementId)
+          .order("registered_at", { ascending: false }).order("id", { ascending: false }),
       ]);
       if (settlementRes.error) throw settlementRes.error;
       if (expensesRes.error) throw expensesRes.error;
       if (countsRes.error) throw countsRes.error;
       if (electronicTicketsRes.error) throw electronicTicketsRes.error;
+      if (movementsRes.error) throw movementsRes.error;
 
-      const related=await supabaseAdmin.from('treasury_settlements').select('*').eq('settlement_date',settlementRes.data.settlement_date).neq('status','archived');if(related.error)throw related.error;
+      const initialRouteSheetId = settlementRes.data.route_sheet_id;
+      const [related, prefetchedDeliveriesRes] = await Promise.all([
+        supabaseAdmin.from('treasury_settlements').select('*').eq('settlement_date', settlementRes.data.settlement_date).neq('status', 'archived'),
+        initialRouteSheetId
+          ? supabaseAdmin
+              .from("deliveries")
+              .select("id, delivery_order, order_id, predominant_zone, status, failure_reason, notes, settlement_sheet_collection")
+              .eq("route_sheet_id", initialRouteSheetId)
+              .order("delivery_order", { ascending: true })
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      if(related.error)throw related.error;
       const projected=consolidateSettlementSnapshots(await settlementDispatchReferences(supabaseAdmin,related.data||[]));
       const settlement = projected.find(row=>row.id===settlementId)||(await settlementDispatchReferences(supabaseAdmin,[settlementRes.data]))[0];
       let electronicTickets = electronicTicketsRes.data || [];
@@ -272,70 +378,79 @@ export async function GET(request: Request) {
         }
       }
 
+      let mpPayments: any[] = [];
       if (targetRouteSheetId) {
         try {
-          const { data: deliveries } = await supabaseAdmin
-            .from("deliveries")
-            .select("id, delivery_order, order_id, predominant_zone, status, failure_reason, notes, settlement_sheet_collection")
-            .eq("route_sheet_id", targetRouteSheetId)
-            .order("delivery_order", { ascending: true });
+          const deliveries = (targetRouteSheetId === initialRouteSheetId && prefetchedDeliveriesRes.data)
+            ? prefetchedDeliveriesRes.data
+            : (await supabaseAdmin
+                .from("deliveries")
+                .select("id, delivery_order, order_id, predominant_zone, status, failure_reason, notes, settlement_sheet_collection")
+                .eq("route_sheet_id", targetRouteSheetId)
+                .order("delivery_order", { ascending: true })).data;
 
           const orderIds = (deliveries || []).map(d => d.order_id).filter(Boolean);
           const ordersMap = new Map<string, any>();
-          if (orderIds.length > 0) {
-            const { data: matchedOrders, error: matchedOrdersError } = await supabaseAdmin
-              .from("orders")
-              .select("id, legacy_code, customer_name, address, locality, total_amount, payment_status, status, channel, totals, employee_withdrawal, payment_methods(name)")
-              .in("id", orderIds);
-            if (matchedOrdersError) throw matchedOrdersError;
-            (matchedOrders || []).forEach(o => ordersMap.set(o.id, o));
+          const receiptsByOrder = new Map<string, Array<{ id: string; amount: number; receiptUrl: string; reference: string }>>();
+
+          const needsLegacySheetFallback = settlement.status === "draft" && settlement.source === "route" &&
+            Boolean(deliveries?.some(delivery => delivery.order_id && !delivery.settlement_sheet_collection));
+
+          const [matchedOrdersRes, clientPaymentsRes, legacySheetRows] = await Promise.all([
+            orderIds.length > 0
+              ? supabaseAdmin
+                  .from("orders")
+                  .select("id, legacy_code, customer_name, address, locality, total_amount, payment_status, status, channel, totals, employee_withdrawal, payment_methods(name)")
+                  .in("id", orderIds)
+              : Promise.resolve({ data: [], error: null }),
+            orderIds.length > 0
+              ? supabaseAdmin
+                  .from("client_payments")
+                  .select("id, order_id, amount, receipt_url, notes, status")
+                  .in("order_id", orderIds)
+              : Promise.resolve({ data: [], error: null }),
+            needsLegacySheetFallback
+              ? fetchDeliveredCollectionSlimRows().catch(sheetError => {
+                  console.warn("[Rendiciones] No se verificó el importe de entregas anteriores en la planilla:", sheetError);
+                  return null;
+                })
+              : Promise.resolve(null),
+          ]);
+
+          if (matchedOrdersRes.error) throw matchedOrdersRes.error;
+          (matchedOrdersRes.data || []).forEach(o => ordersMap.set(o.id, o));
+
+          if (clientPaymentsRes.error) console.warn("[Rendiciones] No se pudieron leer comprobantes del pedido:", clientPaymentsRes.error);
+          for (const payment of clientPaymentsRes.data || []) {
+            const receiptUrl = String(payment.receipt_url || "").trim();
+            if (!receiptUrl || /cancelad|anulad|rechazad/i.test(String(payment.status || ""))) continue;
+            const receipts = receiptsByOrder.get(payment.order_id) || [];
+            if (!receipts.some(receipt => receipt.receiptUrl === receiptUrl)) receipts.push({
+              id: payment.id,
+              amount: Number(payment.amount) || 0,
+              receiptUrl,
+              reference: String(payment.notes || "Comprobante del pedido"),
+            });
+            receiptsByOrder.set(payment.order_id, receipts);
           }
 
           const orderCodes = Array.from(ordersMap.values()).map(o => o.legacy_code).filter(Boolean);
           const legacySheetCollections = new Map<string, { amount: number; noCollection: boolean }>();
-          if (settlement.status === "draft" && settlement.source === "route" &&
-              deliveries?.some(delivery => delivery.order_id && !delivery.settlement_sheet_collection)) {
-            try {
-              const rows = await fetchSpreadsheetValues(LOGISTICS_SPREADSHEET_ID, "'🔴 Entregados'!A2:AC");
-              const codes = new Set(orderCodes.map(code => String(code).trim().toUpperCase()));
-              const repeated = new Set<string>();
-              for (const row of rows) {
-                const code = String(row[0] || "").trim().toUpperCase();
-                if (!codes.has(code) || parseSheetDate(row[1]) !== settlement.settlement_date) continue;
-                if (legacySheetCollections.has(code)) repeated.add(code);
-                legacySheetCollections.set(code, {
-                  amount: Math.max(0, asNumber(row[28])),
-                  noCollection: isNoCollectionTerm(row[20]) || isNoCollectionTerm(row[22]),
-                });
-              }
-              repeated.forEach(code => legacySheetCollections.delete(code));
-            } catch (sheetError) {
-              console.warn("[Rendiciones] No se verificó el importe de entregas anteriores en la planilla:", sheetError);
-            }
-          }
-
-          const receiptsByOrder = new Map<string, Array<{ id: string; amount: number; receiptUrl: string; reference: string }>>();
-          if (orderIds.length > 0) {
-            const { data: clientPayments, error: paymentsError } = await supabaseAdmin
-              .from("client_payments")
-              .select("id, order_id, amount, receipt_url, notes, status")
-              .in("order_id", orderIds);
-            if (paymentsError) console.warn("[Rendiciones] No se pudieron leer comprobantes del pedido:", paymentsError);
-            for (const payment of clientPayments || []) {
-              const receiptUrl = String(payment.receipt_url || "").trim();
-              if (!receiptUrl || /cancelad|anulad|rechazad/i.test(String(payment.status || ""))) continue;
-              const receipts = receiptsByOrder.get(payment.order_id) || [];
-              if (!receipts.some(receipt => receipt.receiptUrl === receiptUrl)) receipts.push({
-                id: payment.id,
-                amount: Number(payment.amount) || 0,
-                receiptUrl,
-                reference: String(payment.notes || "Comprobante del pedido"),
+          if (legacySheetRows) {
+            const codes = new Set(orderCodes.map(code => String(code).trim().toUpperCase()));
+            const repeated = new Set<string>();
+            for (const row of legacySheetRows) {
+              const code = String(row[0] || "").trim().toUpperCase();
+              if (!codes.has(code) || parseSheetDate(row[1]) !== settlement.settlement_date) continue;
+              if (legacySheetCollections.has(code)) repeated.add(code);
+              legacySheetCollections.set(code, {
+                amount: Math.max(0, asNumber(row[28])),
+                noCollection: isNoCollectionTerm(row[20]) || isNoCollectionTerm(row[22]),
               });
-              receiptsByOrder.set(payment.order_id, receipts);
             }
+            repeated.forEach(code => legacySheetCollections.delete(code));
           }
 
-          let mpPayments: any[] = [];
           if (orderIds.length > 0 || orderCodes.length > 0) {
             let query = supabaseAdmin
               .from("mp_payments")
@@ -490,33 +605,41 @@ export async function GET(request: Request) {
       }
 
       // Snapshot the actual payment link, even if it was moved outside this route.
-      // This lets a refreshed editor recover from a concurrent Chequeo correction.
+      // Reuse already-fetched mpPayments first and only query missing IDs.
       const paymentIds = [...new Set(electronicTickets.map(ticket => ticket.mp_payment_id).filter(Boolean))];
-      let ticketPaymentLinks: Array<{ id: string; order_id: string | null; order_code: string | null; received_at?: string | null }> = [];
-      if (paymentIds.length) {
-        const links = await supabaseAdmin.from("mp_payments").select("id, order_id, order_code, received_at").in("id", paymentIds);
+      const ticketPaymentById = new Map<string, { id: string; order_id: string | null; order_code: string | null; received_at?: string | null }>();
+      for (const mp of mpPayments) {
+        if (mp?.id) {
+          ticketPaymentById.set(String(mp.id), {
+            id: String(mp.id),
+            order_id: mp.order_id ?? null,
+            order_code: mp.order_code ?? null,
+            received_at: mp.received_at ?? null,
+          });
+        }
+      }
+      const missingPaymentIds = paymentIds.filter(id => !ticketPaymentById.has(String(id)));
+      if (missingPaymentIds.length) {
+        const links = await supabaseAdmin.from("mp_payments").select("id, order_id, order_code, received_at").in("id", missingPaymentIds);
         if (links.error) throw links.error;
-        ticketPaymentLinks = links.data || [];
+        for (const p of links.data || []) {
+          ticketPaymentById.set(String(p.id), p);
+        }
       }
 
-      const { data: existingMovements, error: movementsError } = await supabaseAdmin
-        .from("cash_transactions")
-        .select("id, type, amount, concept, category, created_at, financial_account_id")
-        .eq("treasury_settlement_id", settlementId)
-        .order("registered_at", { ascending: false }).order("id", { ascending: false });
-      if (movementsError) throw movementsError;
+      const existingMovements = movementsRes.data || [];
 
       return NextResponse.json({
         settlement,
         expenses: expensesRes.data || [],
         cashCounts: countsRes.data || [],
         electronicTickets: electronicTickets.map(ticket => {
-          const payment = ticketPaymentLinks.find(payment => String(payment.id) === ticket.mp_payment_id);
+          const payment = ticket.mp_payment_id ? ticketPaymentById.get(String(ticket.mp_payment_id)) : undefined;
           return payment ? { ...ticket, payment_order_code: payment.order_code, payment_order_id: payment.order_id, received_at: payment.received_at ?? ticket.received_at ?? null } : ticket;
         }),
         routeOrders,
         financialAccounts: accountsRes.data || [],
-        existingMovements: existingMovements || [],
+        existingMovements,
       });
     }
     if (action === "preview-entregados" || action === "preview-entregando") {
@@ -541,8 +664,15 @@ export async function GET(request: Request) {
 
 async function getEntregandoPreview(source: "entregando" | "entregados" = "entregados", date = "") {
   const normalizedSource = normalizeSettlementSource(source, "entregados");
-  const range = normalizedSource === "entregados" ? "'🔴 Entregados'!A2:CO" : "'Entregando'!A3:CO";
-  const rawRows = await fetchSpreadsheetValues(LOGISTICS_SPREADSHEET_ID, range);
+  const [rawRows, carriersRes] = await Promise.all([
+    fetchLogisticsPreviewSlimRows(normalizedSource),
+    supabaseAdmin
+      .from("carriers")
+      .select("id, name, vehicle_description")
+      .eq("is_active", true),
+  ]);
+  if (carriersRes.error) throw carriersRes.error;
+  const carriers = carriersRes.data || [];
   const rows = normalizedSource === "entregados" ? await projectCorrectedDeliveredRows(supabaseAdmin, rawRows) : rawRows;
   const datedRows = rows.map(row => ({ row, date: parseSheetDate(row[1]) }));
   const candidateCodes = new Set<string>();
@@ -555,14 +685,22 @@ async function getEntregandoPreview(source: "entregando" | "entregados" = "entre
   }
   const withdrawalCodes = new Set<string>();
   const codes = [...candidateCodes];
-  for (let offset = 0; offset < codes.length; offset += 200) {
-    const { data, error } = await supabaseAdmin.from("orders")
-      .select("legacy_code")
-      .eq("employee_withdrawal", true)
-      .in("legacy_code", codes.slice(offset, offset + 200));
-    if (error) throw error;
-    for (const order of data || []) {
-      if (order.legacy_code) withdrawalCodes.add(order.legacy_code.trim().toUpperCase());
+  if (codes.length > 0) {
+    const codeChunks: string[][] = [];
+    for (let offset = 0; offset < codes.length; offset += 200) codeChunks.push(codes.slice(offset, offset + 200));
+    const withdrawalResults = await Promise.all(
+      codeChunks.map(chunk =>
+        supabaseAdmin.from("orders")
+          .select("legacy_code")
+          .eq("employee_withdrawal", true)
+          .in("legacy_code", chunk)
+      )
+    );
+    for (const { data, error } of withdrawalResults) {
+      if (error) throw error;
+      for (const order of data || []) {
+        if (order.legacy_code) withdrawalCodes.add(order.legacy_code.trim().toUpperCase());
+      }
     }
   }
   let currentHeaderCarrier = "";
@@ -689,12 +827,7 @@ async function getEntregandoPreview(source: "entregando" | "entregados" = "entre
   let groupList = Array.from(groups.values());
   if (groupList.length === 0) return [];
 
-  const { data: carriers, error: carriersError } = await supabaseAdmin
-    .from("carriers")
-    .select("id, name, vehicle_description")
-    .eq("is_active", true);
-  if (carriersError) throw carriersError;
-  groupList=mergeDeliveredGroups(groupList,name=>findCarrier(name,carriers||[])?.id||carrierIdentityKey(name),settlementOrdersTotal);
+  groupList=mergeDeliveredGroups(groupList,name=>findCarrier(name,carriers)?.id||carrierIdentityKey(name),settlementOrdersTotal);
   groupList = groupList.map(group => {
     const orders = group.orders.filter(order => !withdrawalCodes.has(order.orderCode.toUpperCase()));
     return { ...group, orders, totalAmount: settlementOrdersTotal(orders) };
@@ -702,13 +835,30 @@ async function getEntregandoPreview(source: "entregando" | "entregados" = "entre
   if (groupList.length === 0) return [];
 
   const dates = Array.from(new Set(groupList.map(g => g.deliveryDate)));
-  const { data: rawExistingSettlements, error: settlementsError } = await supabaseAdmin
-    .from("treasury_settlements")
-    .select("id, code, status, carrier_id, carrier_name, settlement_date, deliveries_total, route_detail, route_sheet_id, change_fund, source_row, source, electronic_total, tolls_total, extraordinary_total, expected_cash, counted_cash, difference, shortage_recovered")
-    .neq("status", "archived")
-    .in("settlement_date", dates);
-  if (settlementsError) throw settlementsError;
-  const referencedSettlements=await settlementDispatchReferences(supabaseAdmin, rawExistingSettlements || []);
+  const sourceCodes = [...new Set(groupList.map(g => g.dispatchCode).filter(Boolean))];
+  const sourceCodeChunks: string[][] = [];
+  for (let offset = 0; offset < sourceCodes.length; offset += 200) sourceCodeChunks.push(sourceCodes.slice(offset, offset + 200));
+
+  const [settlementsRes, knownDispatchesByDate, ...explicitDispatchResults] = await Promise.all([
+    supabaseAdmin
+      .from("treasury_settlements")
+      .select("id, code, status, carrier_id, carrier_name, settlement_date, deliveries_total, route_detail, route_sheet_id, change_fund, source_row, source, electronic_total, tolls_total, extraordinary_total, expected_cash, counted_cash, difference, shortage_recovered")
+      .neq("status", "archived")
+      .in("settlement_date", dates),
+    supabaseAdmin.from('logistics_dispatches').select('code,delivery_date,carrier_name').in('delivery_date', dates),
+    ...sourceCodeChunks.map(chunk => supabaseAdmin.from('logistics_dispatches').select('code,delivery_date,carrier_name').in('code', chunk)),
+  ]);
+  if (settlementsRes.error) throw settlementsRes.error;
+  if (knownDispatchesByDate.error) throw knownDispatchesByDate.error;
+  const knownDispatchMap = new Map<string, any>();
+  for (const d of knownDispatchesByDate.data || []) knownDispatchMap.set(d.code, d);
+  for (const explicit of explicitDispatchResults) {
+    if (explicit.error) throw explicit.error;
+    for (const d of explicit.data || []) knownDispatchMap.set(d.code, d);
+  }
+  const knownDispatchesData = [...knownDispatchMap.values()];
+
+  const referencedSettlements=await settlementDispatchReferences(supabaseAdmin, settlementsRes.data || []);
   const storedDispatchIds=new Set(referencedSettlements.filter(s=>s.dispatch_code).map(s=>s.id));
   const existingSettlements = consolidateSettlementSnapshots(referencedSettlements);
 
@@ -752,14 +902,11 @@ async function getEntregandoPreview(source: "entregando" | "entregados" = "entre
     }
   }
 
-  const knownDispatches=await supabaseAdmin.from('logistics_dispatches').select('code,delivery_date,carrier_name').in('delivery_date',dates);if(knownDispatches.error)throw knownDispatches.error;
-  const sourceCodes=[...new Set(groupList.map(g=>g.dispatchCode).filter(Boolean))];
-  for(let offset=0;offset<sourceCodes.length;offset+=200){const explicit=await supabaseAdmin.from('logistics_dispatches').select('code,delivery_date,carrier_name').in('code',sourceCodes.slice(offset,offset+200));if(explicit.error)throw explicit.error;knownDispatches.data=[...new Map([...(knownDispatches.data||[]),...(explicit.data||[])].map(d=>[d.code,d])).values()];}
   return groupList.map(grp => {
     const matchedCarrier = findCarrier(grp.carrierName, carriers || []);
     const match = matches.get(grp.key);
     const existing = match?.settlement;
-    const dispatchCandidates=(knownDispatches.data||[]).filter(d=>d.delivery_date===grp.deliveryDate&&((matchedCarrier&&findCarrier(d.carrier_name,carriers||[])?.id===matchedCarrier.id)||carrierTokens(d.carrier_name)===carrierTokens(grp.carrierName)));
+    const dispatchCandidates=knownDispatchesData.filter(d=>d.delivery_date===grp.deliveryDate&&((matchedCarrier&&findCarrier(d.carrier_name,carriers||[])?.id===matchedCarrier.id)||carrierTokens(d.carrier_name)===carrierTokens(grp.carrierName)));
     const dispatchCode=grp.dispatchCode||existing?.dispatch_code||"";
 
     return {
@@ -777,7 +924,7 @@ async function getEntregandoPreview(source: "entregando" | "entregados" = "entre
       existingSettlementCode: existing?.code || null,
       existingStatus: existing?.status || null,
       existingRouteSheetId: existing?.route_sheet_id || null,
-      matchingIssue: grp.sourceIssue || (!matchedCarrier?"Fletero sin identificación única en el catálogo. Revisar el nombre antes de generar.":null) || match?.issue || (grp.dispatchCode&&(knownDispatches.data||[]).some(d=>d.code===grp.dispatchCode&&d.delivery_date!==grp.deliveryDate)?'El código de delivery corresponde a otra fecha; revisar la postergación en la planilla.':null),
+      matchingIssue: grp.sourceIssue || (!matchedCarrier?"Fletero sin identificación única en el catálogo. Revisar el nombre antes de generar.":null) || match?.issue || (grp.dispatchCode&&knownDispatchesData.some(d=>d.code===grp.dispatchCode&&d.delivery_date!==grp.deliveryDate)?'El código de delivery corresponde a otra fecha; revisar la postergación en la planilla.':null),
       changeFund: existing?.change_fund || 0,
     };
   });
