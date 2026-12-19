@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { 
@@ -171,10 +171,10 @@ export default function ClientesPage() {
 
   // UI state feedback
   const [isSaving, setIsSaving] = useState(false);
+  const clientsRequestRef = useRef(0);
 
   // Load Data
   useEffect(() => {
-    console.log("[ClientesPage] useEffect mounted");
     loadLocalities();
     loadPaymentMethods();
     fetchUserAndRegister();
@@ -182,37 +182,42 @@ export default function ClientesPage() {
 
   // Reload clients when filter type or debounced search query changes
   useEffect(() => {
-    console.log("[ClientesPage] search/filter changed, reloading clients. debouncedSearchQuery:", debouncedSearchQuery, "filterType:", filterType);
     loadClients();
   }, [debouncedSearchQuery, filterType, isWholesaleView, currentUserId]);
 
   async function loadClients() {
     if (isWholesaleView && !currentUserId) return;
-    console.log("[ClientesPage] loadClients started");
+    const reqId = ++clientsRequestRef.current;
     try {
       setLoading(true);
-      
-      // Fetch total count once
-      if (totalClientsDb === 0) {
-        let countQuery = supabase
-          .from("clients")
-          .select("*", { count: 'exact', head: true })
-          .not("business_name", "is", null)
-          .neq("business_name", "");
-        if (isWholesaleView) countQuery = countQuery.eq('is_wholesale', true);
-        const { count } = await countQuery;
-        if (count) setTotalClientsDb(count);
-      }
 
-      const { data, error } = await supabase.rpc("get_clients_with_stats", {
-        p_search: debouncedSearchQuery.trim() || null,
-        p_filter_type: filterType,
-        p_is_wholesale: isWholesaleView,
-        p_limit: 100,
-      });
-      if (error) throw error;
+      const countPromise = totalClientsDb === 0
+        ? (() => {
+            let countQuery = supabase
+              .from("clients")
+              .select("*", { count: 'exact', head: true })
+              .not("business_name", "is", null)
+              .neq("business_name", "");
+            if (isWholesaleView) countQuery = countQuery.eq('is_wholesale', true);
+            return countQuery;
+          })()
+        : Promise.resolve(null);
 
-      const rows = (data || []) as any[];
+      const [countRes, rpcRes] = await Promise.all([
+        countPromise,
+        supabase.rpc("get_clients_with_stats", {
+          p_search: debouncedSearchQuery.trim() || null,
+          p_filter_type: filterType,
+          p_is_wholesale: isWholesaleView,
+          p_limit: 100,
+        }),
+      ]);
+
+      if (reqId !== clientsRequestRef.current) return;
+      if (countRes?.count) setTotalClientsDb(countRes.count);
+      if (rpcRes.error) throw rpcRes.error;
+
+      const rows = (rpcRes.data || []) as any[];
       setClients(rows.filter((c: any) => c.business_name && c.business_name.trim() !== ''));
 
       const computedBalances: Record<string, { totalCharged: number; totalPaid: number; balance: number }> = {};
@@ -226,10 +231,11 @@ export default function ClientesPage() {
 
       setBalances(computedBalances);
     } catch (err) {
+      if (reqId !== clientsRequestRef.current) return;
       console.error("Error loading clients:", err);
       alert("Error al cargar los clientes.");
     } finally {
-      setLoading(false);
+      if (reqId === clientsRequestRef.current) setLoading(false);
     }
   }
 
@@ -253,24 +259,23 @@ export default function ClientesPage() {
 
   async function fetchUserAndRegister() {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        setCurrentUserId(user.id);
-        const { data: seller } = await supabase.from('sellers').select('role, roles').eq('id', user.id).maybeSingle();
-        setCanEditSharedData(seller?.role === 'admin' || (Array.isArray(seller?.roles) && seller.roles.includes('admin')));
-      }
-
-      // Check for active open cash register
-      const { data: registers } = await supabase
-        .from("cash_registers")
-        .select("*")
-        .eq("status", "Abierta")
-        .order("opened_at", { ascending: false });
-
+      const [{ data: { user } }, { data: registers }] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase
+          .from("cash_registers")
+          .select("*")
+          .eq("status", "Abierta")
+          .order("opened_at", { ascending: false }),
+      ]);
       if (registers && registers.length > 0) {
         setOpenRegister(registers[0]);
       } else {
         setOpenRegister(null);
+      }
+      if (user) {
+        setCurrentUserId(user.id);
+        const { data: seller } = await supabase.from('sellers').select('role, roles').eq('id', user.id).maybeSingle();
+        setCanEditSharedData(seller?.role === 'admin' || (Array.isArray(seller?.roles) && seller.roles.includes('admin')));
       }
     } catch (err) {
       console.error("Error fetching user or register:", err);
@@ -301,26 +306,27 @@ export default function ClientesPage() {
   async function loadLedger(clientId: string) {
     try {
       setLedgerLoading(true);
-      // Fetch orders
-      const { data: ordersData, error: ordersError } = await supabase
-        .from("orders")
-        .select("id, order_date, total_amount, payment_status, status, created_at")
-        .eq("client_id", clientId)
-        .neq("status", "Anulado")
-        .order("created_at", { ascending: true });
+      const [
+        { data: ordersData, error: ordersError },
+        { data: paymentsData, error: paymentsError },
+      ] = await Promise.all([
+        supabase
+          .from("orders")
+          .select("id, order_date, total_amount, payment_status, status, created_at")
+          .eq("client_id", clientId)
+          .neq("status", "Anulado")
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("client_payments")
+          .select(`
+            id, amount, currency, exchange_rate, notes, created_at, cash_transaction_id,
+            payment_methods(name)
+          `)
+          .eq("client_id", clientId)
+          .order("created_at", { ascending: true }),
+      ]);
 
       if (ordersError) throw ordersError;
-
-      // Fetch payments
-      const { data: paymentsData, error: paymentsError } = await supabase
-        .from("client_payments")
-        .select(`
-          id, amount, currency, exchange_rate, notes, created_at, cash_transaction_id,
-          payment_methods(name)
-        `)
-        .eq("client_id", clientId)
-        .order("created_at", { ascending: true });
-
       if (paymentsError) throw paymentsError;
 
       // Map and combine

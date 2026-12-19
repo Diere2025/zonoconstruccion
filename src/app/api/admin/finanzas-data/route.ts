@@ -131,10 +131,16 @@ export async function GET(request: Request) {
       );
       const ids = (purchasesRes.data || []).map(p => p.id);
       const scope = new Map<string, boolean>();
-      for (let i = 0; i < ids.length; i += 200) {
-        const res = await supabaseAdmin.from('supplier_document_account_scope').select('id,account_included').in('id', ids.slice(i, i + 200));
-        if (res.error) throw res.error;
-        for (const row of res.data || []) scope.set(row.id, row.account_included);
+      if (ids.length > 0) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
+        const scopePages = await Promise.all(
+          chunks.map(chunk => supabaseAdmin.from('supplier_document_account_scope').select('id,account_included').in('id', chunk))
+        );
+        for (const res of scopePages) {
+          if (res.error) throw res.error;
+          for (const row of res.data || []) scope.set(row.id, row.account_included);
+        }
       }
       return NextResponse.json({
         pendingPurchases: (purchasesRes.data || []).map(p => ({ ...p, account_included: scope.get(p.id) === true }))
@@ -180,22 +186,28 @@ export async function GET(request: Request) {
         .order('order_date', { ascending: false })
         .limit(30);
       if(action==='search-pending-orders')query=query.neq('payment_status','Abonado');
-      const {data,error}=await query;
-
+      const [{ data, error }, clients] = await Promise.all([
+        query,
+        action === 'search-collection-orders'
+          ? supabaseAdmin.from('clients').select('id,business_name').ilike('business_name', `%${cleanQ}%`).order('business_name').limit(30)
+          : Promise.resolve({ data: [] as any[], error: null }),
+      ]);
       if (error) throw error;
-      const clients=action==='search-collection-orders'?await supabaseAdmin.from('clients').select('id,business_name').ilike('business_name',`%${cleanQ}%`).order('business_name').limit(30):{data:[],error:null};
-      if(clients.error)throw clients.error;
-      return NextResponse.json({ pendingOrders: data || [],clients:clients.data || [] });
+      if (clients.error) throw clients.error;
+      return NextResponse.json({ pendingOrders: data || [], clients: clients.data || [] });
     }
 
     if (action === 'accounts') {
       const includeInactive = searchParams.get('includeInactive') === 'true';
       const rpcName = includeInactive ? 'get_all_financial_accounts_balances' : 'get_financial_accounts_balances';
-      const { data, error } = await supabaseAdmin.rpc(rpcName);
+      const [{ data, error }, custodyMap] = await Promise.all([
+        supabaseAdmin.rpc(rpcName),
+        openCustodyMap(),
+      ]);
       if (error) throw error;
 
       return NextResponse.json(
-        { financialAccounts: await custodyAccounts(data || []) },
+        { financialAccounts: await custodyAccounts(data || [], custodyMap) },
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }
@@ -354,10 +366,12 @@ export async function GET(request: Request) {
         clientsRes,
         ordersRes,
         clientPaymentsRes,
+        supplierSummary,
       ] = await Promise.all([
         supabaseAdmin.from('clients').select('id, business_name'),
         supabaseAdmin.from('orders').select('client_id, total_amount, status'),
         operationsAvailable?clientPaymentQuery.is('reversed_at',null):clientPaymentQuery,
+        completeList(supabaseAdmin.rpc('get_supplier_account_balances')),
       ]);
 
       if (clientsRes.error) throw clientsRes.error;
@@ -410,7 +424,6 @@ export async function GET(request: Request) {
 
       // The same database projection used by the supplier account extract includes
       // opening balances and explicit historical inclusion/exclusion decisions.
-      const supplierSummary = await completeList(supabaseAdmin.rpc('get_supplier_account_balances'));
       const suppliersBalances = supplierSummary.data.map(s => ({ ...s,
         coverage: s.start_date ? 'configured' : 'missing_opening' }));
 

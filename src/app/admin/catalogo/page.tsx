@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/Button";
 import { Plus, Edit2, Trash2, Save, X, Image as ImageIcon, Search, Loader2, Upload, Settings, LogOut, CheckCircle2, Download, Menu, RefreshCw, Eye, EyeOff, AlertTriangle, FileText, Sparkles, Check, Coins, Database, Package, CalendarClock } from "lucide-react";
 import { cn, formatPrice } from "@/lib/utils";
@@ -1236,58 +1236,90 @@ export default function AdminPage() {
     fetchOrphanProducts();
   };
 
-  const searchTerms = searchTerm.toLowerCase().split(/\s+/).filter(Boolean);
-  const filteredProducts = products.filter(p => {
-    if (searchTerms.length === 0) return true;
-    const searchableText = `${p.name} ${p.category} ${p.sku || ''}`.toLowerCase();
-    return searchTerms.every(term => searchableText.includes(term));
-  });
+  const filteredProducts = useMemo(() => {
+    const searchTerms = searchTerm.toLowerCase().split(/\s+/).filter(Boolean);
+    if (searchTerms.length === 0) return products;
+    return products.filter(p => {
+      const searchableText = `${p.name} ${p.category} ${p.sku || ''}`.toLowerCase();
+      return searchTerms.every(term => searchableText.includes(term));
+    });
+  }, [products, searchTerm]);
 
+  const {
+    processedProfitabilityProducts,
+    totalAnalyzedCount,
+    missingCostCount,
+    negativeMarginCount,
+    avgProfitMargin,
+    allMissingCostCount,
+    allNegativeMarginCount,
+  } = useMemo(() => {
+    if (activeTab !== 'profitability') {
+      return {
+        processedProfitabilityProducts: [] as any[],
+        totalAnalyzedCount: 0,
+        missingCostCount: 0,
+        negativeMarginCount: 0,
+        avgProfitMargin: 0,
+        allMissingCostCount: 0,
+        allNegativeMarginCount: 0,
+      };
+    }
 
-
-  // Define processed profitability products and metrics
-  const processedProfitabilityProducts = products
-    .filter(p => {
-      if (profitabilityActiveOnly && p.is_active === false) return false;
-      if (profitabilitySearch.trim()) {
-        const s = profitabilitySearch.toLowerCase();
-        return (
-          p.name.toLowerCase().includes(s) ||
-          (p.sku && p.sku.toLowerCase().includes(s)) ||
-          (p.category && p.category.toLowerCase().includes(s)) ||
-          (p.brand && p.brand.toLowerCase().includes(s))
-        );
+    const primaryRelByProductId = new Map<string, any>();
+    for (const r of profitabilityRelations) {
+      if (!r.product_id) continue;
+      if (r.is_primary || !primaryRelByProductId.has(r.product_id)) {
+        primaryRelByProductId.set(r.product_id, r);
       }
-      return true;
-    })
-    .map(p => {
-      const rels = profitabilityRelations.filter(r => r.product_id === p.id);
-      const primaryRel = rels.find(r => r.is_primary) || rels[0];
-      const supplier = primaryRel ? profitabilitySuppliers.find(s => s.id === primaryRel.supplier_id) : null;
+    }
+    const supplierById = new Map<string, any>();
+    for (const s of profitabilitySuppliers) {
+      if (s.id) supplierById.set(s.id, s);
+    }
+    const itemBySku = new Map<string, any>();
+    for (const item of profitabilityItems) {
+      const key = item.sku ? String(item.sku).toLowerCase().trim() : '';
+      if (key && !itemBySku.has(key)) itemBySku.set(key, item);
+    }
 
-      let cost = 0;
-      let listCost = 0;
-      let taxes = 21;
-      let activeItem = null;
+    let allMissing = 0;
+    let allNegative = 0;
+    const searchLower = profitabilitySearch.trim().toLowerCase();
+    const processed: any[] = [];
 
-      if (primaryRel) {
-        activeItem = profitabilityItems.find(item => {
-          return p.sku && item.sku.toLowerCase().trim() === p.sku.toLowerCase().trim();
-        });
-
-        if (activeItem) {
-          cost = Number(activeItem.final_cost) || 0;
-          listCost = Number(activeItem.list_cost) || 0;
-          taxes = Number(activeItem.taxes) || 21;
-        }
-      }
-
+    for (const p of products) {
+      const primaryRel = primaryRelByProductId.get(p.id);
+      const skuKey = p.sku ? p.sku.toLowerCase().trim() : '';
+      const activeItem = primaryRel && skuKey ? itemBySku.get(skuKey) : null;
+      const listCost = activeItem ? (Number(activeItem.list_cost) || 0) : 0;
+      const hasCost = listCost > 0;
       const price = Number(p.price) || 0;
       const marginalContribution = price - listCost;
-      const profitMargin = price > 0 ? (marginalContribution / price) * 100 : 0;
-      const hasCost = listCost > 0;
 
-      return {
+      if (!hasCost) allMissing++;
+      else if (marginalContribution < 0) allNegative++;
+
+      if (profitabilityActiveOnly && p.is_active === false) continue;
+      if (searchLower) {
+        const matches =
+          p.name.toLowerCase().includes(searchLower) ||
+          (p.sku && p.sku.toLowerCase().includes(searchLower)) ||
+          (p.category && p.category.toLowerCase().includes(searchLower)) ||
+          (p.brand && p.brand.toLowerCase().includes(searchLower));
+        if (!matches) continue;
+      }
+
+      if (profitabilityFilter === 'missing_cost' && hasCost) continue;
+      if (profitabilityFilter === 'has_cost' && !hasCost) continue;
+      if (profitabilityFilter === 'negative_margin' && !(hasCost && marginalContribution < 0)) continue;
+
+      const supplier = primaryRel ? supplierById.get(primaryRel.supplier_id) : null;
+      const cost = activeItem ? (Number(activeItem.final_cost) || 0) : 0;
+      const taxes = activeItem ? (Number(activeItem.taxes) || 21) : 21;
+      const profitMargin = price > 0 ? (marginalContribution / price) * 100 : 0;
+
+      processed.push({
         ...p,
         supplierName: supplier ? supplier.name : "Sin Proveedor",
         listCost,
@@ -1295,31 +1327,42 @@ export default function AdminPage() {
         cost,
         marginalContribution,
         profitMargin,
-        hasCost
-      };
-    })
-    .filter(p => {
-      if (profitabilityFilter === 'missing_cost') {
-        return !p.hasCost;
-      }
-      if (profitabilityFilter === 'has_cost') {
-        return p.hasCost;
-      }
-      if (profitabilityFilter === 'negative_margin') {
-        return p.hasCost && p.marginalContribution < 0;
-      }
-      return true;
-    });
+        hasCost,
+      });
+    }
 
-  // Calculate profitability summary stats
-  const totalAnalyzedCount = processedProfitabilityProducts.length;
-  const missingCostCount = processedProfitabilityProducts.filter(p => !p.hasCost).length;
-  const negativeMarginCount = processedProfitabilityProducts.filter(p => p.hasCost && p.marginalContribution < 0).length;
+    let missing = 0;
+    let negative = 0;
+    let withCostCount = 0;
+    let marginSum = 0;
+    for (const p of processed) {
+      if (!p.hasCost) missing++;
+      else {
+        withCostCount++;
+        marginSum += p.profitMargin;
+        if (p.marginalContribution < 0) negative++;
+      }
+    }
 
-  const productsWithCost = processedProfitabilityProducts.filter(p => p.hasCost);
-  const avgProfitMargin = productsWithCost.length > 0
-    ? productsWithCost.reduce((sum, p) => sum + p.profitMargin, 0) / productsWithCost.length
-    : 0;
+    return {
+      processedProfitabilityProducts: processed,
+      totalAnalyzedCount: processed.length,
+      missingCostCount: missing,
+      negativeMarginCount: negative,
+      avgProfitMargin: withCostCount > 0 ? marginSum / withCostCount : 0,
+      allMissingCostCount: allMissing,
+      allNegativeMarginCount: allNegative,
+    };
+  }, [
+    activeTab,
+    products,
+    profitabilityRelations,
+    profitabilitySuppliers,
+    profitabilityItems,
+    profitabilityActiveOnly,
+    profitabilitySearch,
+    profitabilityFilter,
+  ]);
 
   const handleExportProfitabilityCSV = () => {
     const header = [
@@ -2136,13 +2179,7 @@ export default function AdminPage() {
                       : "bg-amber-50 text-amber-600 hover:bg-amber-100"
                   )}
                 >
-                  Sin Costo ({products.filter(p => {
-                    const rels = profitabilityRelations.filter(r => r.product_id === p.id);
-                    const primaryRel = rels.find(r => r.is_primary) || rels[0];
-                    if (!primaryRel) return true;
-                    const activeItem = profitabilityItems.find(item => p.sku && item.sku.toLowerCase().trim() === p.sku.toLowerCase().trim());
-                    return !activeItem || !activeItem.list_cost;
-                  }).length})
+                  Sin Costo ({allMissingCostCount})
                 </button>
                 <button
                   onClick={() => setProfitabilityFilter('has_cost')}
@@ -2164,14 +2201,7 @@ export default function AdminPage() {
                       : "bg-red-50 text-red-600 hover:bg-red-100"
                   )}
                 >
-                  A Pérdida ({products.filter(p => {
-                    const rels = profitabilityRelations.filter(r => r.product_id === p.id);
-                    const primaryRel = rels.find(r => r.is_primary) || rels[0];
-                    if (!primaryRel) return false;
-                    const activeItem = profitabilityItems.find(item => p.sku && item.sku.toLowerCase().trim() === p.sku.toLowerCase().trim());
-                    if (!activeItem || !activeItem.list_cost) return false;
-                    return p.price - activeItem.list_cost < 0;
-                  }).length})
+                  A Pérdida ({allNegativeMarginCount})
                 </button>
 
                 <div className="h-6 w-px bg-slate-200 mx-2" />
