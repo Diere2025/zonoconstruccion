@@ -156,7 +156,7 @@ export async function GET(request: Request) {
     const legacyPreview=url.searchParams.get('preview')==='real' && conceptTypes.error && ['42P01','PGRST205'].includes(conceptTypes.error.code) && /financial_concept_operation_types/.test(conceptTypes.error.message);
     if(conceptTypes.error && !legacyPreview)throw conceptTypes.error;
     const inferredTypes=concepts.map(c=>({financial_concept_id:c.id,operation_type:
-      ['Proveedores','Proveedores (Deuda)','Insumo de Producto'].includes(c.category)?'supplier_payment':c.category==='Sueldos'?'payroll_payment':['Recaudación','Cobranza'].includes(c.category) && c.sub_category!=='Cambio Entregas'?'customer_collection':['Impuestos','IIGG'].includes(c.category)?'tax_payment':c.category==='Movimiento de cuentas'?'internal_transfer':c.movement_type==='Egreso'?'operating_expense':'general'}));
+      ['Proveedores','Proveedores (Deuda)','Insumo de Producto'].includes(c.category)?'supplier_payment':['Sueldos','Eventuales'].includes(c.category)?'payroll_payment':['Recaudación','Cobranza'].includes(c.category) && c.sub_category!=='Cambio Entregas'?'customer_collection':['Impuestos','IIGG'].includes(c.category)?'tax_payment':c.category==='Movimiento de cuentas'?'internal_transfer':c.movement_type==='Egreso'?'operating_expense':'general'}));
     return NextResponse.json({paymentMethods:methods.data,vouchers:vouchers.data,concepts:await selectableConcepts(db,concepts.filter(c=>!disabledConcepts.has(c.id))),conceptTypes:legacyPreview?inferredTypes:conceptTypes.data},{headers:{'Cache-Control':'no-store'}});
   } catch(error) { return failure(error); }
 }

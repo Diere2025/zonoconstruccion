@@ -275,3 +275,19 @@ test('legacy route change and custody classifications never require a customer o
  const c={id:id(9),concept:'Cobro de cliente',category:'Recaudación',sub_category:'Ventas',movement_type:'Ingreso',efe_category:'Ventas',is_active:true};
  assert.equal(common.selectCommonMovement(base,c,[],[]).operation_type,'customer_collection');
 });
+
+test('eventual personnel concepts map to payroll_payment and retain their catalog classification',()=>{
+ const c={id:id(9),concept:'CONTRERAS, SAMUEL',category:'Eventuales',sub_category:'Sueldos Eventuales',movement_type:'Egreso',efe_category:'Sueldos',is_active:true};
+ const selected=common.selectCommonMovement({...base,effective_date:'2026-12-18'},c,[],[{id:id(3),full_name:'CONTRERAS, SAMUEL',person_id:id(4)}]);
+ assert.equal(selected.operation_type,'payroll_payment');
+ assert.equal(selected.employee_id,id(3));
+ assert.equal(selected.person_id,id(4));
+ assert.equal(selected.detail.payroll_kind,'temporary');
+ assert.equal(selected.detail.period,'2026-12');
+ const prepared=formDefaults.prepareOperationForm(selected,[]);
+ validation.validateOperation(prepared);
+ assert.equal(prepared.financial_concept_id,c.id);
+ assert.equal(prepared.category,'Eventuales');
+ assert.equal(types.inferOperationType({category:'Eventuales',type:'egreso'}),'payroll_payment');
+ assert.equal(types.inferOperationType({category:'Eventuales',type:'egreso',financial_operations:{operation_type:'general'}}),'general');
+});

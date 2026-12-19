@@ -38,7 +38,7 @@ export function inferOperationType(tx: { category: string; type: string; employe
   if (tx.notes?.includes('TRF-GROUP:')) return 'internal_transfer';
   if (tx.supplier_payments?.length || tx.category === 'Proveedores') return 'supplier_payment';
   if (tx.client_payments?.length || (['Recaudación','Cobranza'].includes(tx.category) && tx.type === 'ingreso')) return 'customer_collection';
-  if (tx.employee_id || tx.category === 'Sueldos') return 'payroll_payment';
+  if (tx.employee_id || ['Sueldos','Eventuales'].includes(tx.category)) return 'payroll_payment';
   if (tx.category === 'Impuestos' || tx.category === 'IIGG') return 'tax_payment';
   return tx.type === 'egreso' ? 'operating_expense' : 'general';
 }
