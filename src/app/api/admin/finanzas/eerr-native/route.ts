@@ -18,98 +18,135 @@ export async function GET(request:Request){
   if(url.searchParams.get('action')==='access')return reply({success:true});
   const p=period(url.searchParams.get('month')||'',latestDay,url.searchParams.get('until')??undefined);const db=costDatabase();
   const marginUrl=new URL(request.url);marginUrl.searchParams.set('from',p.start);marginUrl.searchParams.set('to',p.cutoff);marginUrl.searchParams.set('mode','historical');
-  const [marginResponse,config,advertising]=await Promise.all([
+  const next=new Date(Date.parse(p.cutoff+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+
+  const fetchPeriodTransactions=async()=>{
+    const list:any[]=[];
+    for(let offset=0;;offset+=500){
+      const r=await db.from('cash_transactions').select('id,movement_code,created_at,concept,category,type,amount,currency,business_unit,reversal_of_transaction_id').gte('created_at',p.start+'T00:00:00-03:00').lt('created_at',next+'T00:00:00-03:00').order('id').range(offset,offset+499);
+      if(r.error)throw new Error(r.error.message);
+      list.push(...r.data);
+      if(r.data.length<500)break;
+    }
+    return list;
+  };
+  const fetchFxOps=async()=>{
+    const results:CurrencyExchangeResult[]=[];
+    for(let offset=0;;offset+=500){
+      const fxOps=await db.from('financial_operations').select('id,detail').eq('operation_type','currency_exchange').eq('status','posted').order('id').range(offset,offset+499);
+      if(fxOps.error)break;
+      for(const op of fxOps.data||[]){
+        const input=(op.detail as {input?:Record<string,unknown>}|null)?.input;
+        const day=typeof input?.effective_date==='string'?input.effective_date:'';
+        const diff=Number(input?.exchange_difference_ars||0);
+        if(!day||day<p.start||day>p.cutoff||!Number.isFinite(diff)||diff===0)continue;
+        results.push({
+          id:op.id,
+          day,
+          code:`FX-${op.id.slice(0,8).toUpperCase()}`,
+          concept:typeof input?.concept==='string'&&input.concept?input.concept:'Compra / Venta de Moneda Extranjera',
+          amountArs:diff,
+          category:typeof input?.exchange_difference_category==='string'&&input.exchange_difference_category?input.exchange_difference_category:undefined,
+        });
+      }
+      if((fxOps.data||[]).length<500)break;
+    }
+    return results;
+  };
+  const fetchCompOps=async()=>{
+    const list:Movement[]=[];
+    for(let offset=0;;offset+=500){
+      const compOps=await db.from('financial_operations').select('id,effective_date,detail').eq('operation_type','partner_equity').eq('status','posted').gte('effective_date',p.start).lte('effective_date',p.cutoff).order('id').range(offset,offset+499);
+      if(compOps.error)break;
+      for(const op of compOps.data||[]){
+        const detail=(op.detail as Record<string,unknown>|null)||{};
+        const input=(detail.input as Record<string,unknown>|undefined)||{};
+        if(input.action!=='reimbursement'||input.reimbursement_mode!=='compensation')continue;
+        const day=typeof input.effective_date==='string'&&input.effective_date?input.effective_date:String(op.effective_date||'');
+        const amount=Number(input.amount||0);
+        const category=String(detail.expense_category||input.category||'').trim();
+        if(!day||day<p.start||day>p.cutoff||!Number.isFinite(amount)||amount<=0||!category)continue;
+        const conceptLabel=[detail.expense_concept||input.concept,input.reference].map(v=>String(v||'').trim()).filter(Boolean).join(' · ')||'Compensación por gasto de socio';
+        list.push({
+          id:op.id,
+          code:`COMP-${op.id.slice(0,8).toUpperCase()}`,
+          day,
+          concept:conceptLabel,
+          category,
+          type:'egreso',
+          amount,
+          personal:0,
+          currency:String(detail.withdrawal_currency||'ARS'),
+          businessUnit:String(detail.business_unit||input.business_unit||'ZONO'),
+          reversed:false,
+        });
+      }
+      if((compOps.data||[]).length<500)break;
+    }
+    return list;
+  };
+
+  // Wave 1: run all independent data sources in parallel
+  const [marginResponse,config,advertising,raw,payroll,exchangeResults,compMovements]=await Promise.all([
     marginReport(new Request(marginUrl,{headers:request.headers})),
     db.from('eerr_monthly_provisions').select('provisions,version,updated_at').eq('month',p.start).maybeSingle(),
     p.start>=metaCostStart?readAdvertising(db,request,p.days):undefined,
+    fetchPeriodTransactions(),
+    db.from('payroll_months').select('costs,closed').eq('month',p.month).maybeSingle(),
+    fetchFxOps(),
+    fetchCompOps(),
   ]);
   const margin=await marginResponse.json();if(!marginResponse.ok)throw new Error(margin.error||'No se pudo leer rentabilidad.');
   const missingMigration=!!config.error&&['42P01','PGRST205'].includes(config.error.code);if(config.error&&!missingMigration)throw new Error(config.error.message);
-  const raw:any[]=[];
-  const next=new Date(Date.parse(p.cutoff+'T12:00:00Z')+86400000).toISOString().slice(0,10);
-  for(let offset=0;;offset+=500){const r=await db.from('cash_transactions').select('id,movement_code,created_at,concept,category,type,amount,currency,business_unit,reversal_of_transaction_id').gte('created_at',p.start+'T00:00:00-03:00').lt('created_at',next+'T00:00:00-03:00').order('id').range(offset,offset+499);if(r.error)throw new Error(r.error.message);raw.push(...r.data);if(r.data.length<500)break;}
-  const reversed=new Set<string>();await readBatches(raw.map(r=>r.id),async ids=>{for(let offset=0;;offset+=500){const r=await db.from('cash_transactions').select('id,reversal_of_transaction_id').in('reversal_of_transaction_id',ids).order('id').range(offset,offset+499);if(r.error)throw new Error(r.error.message);r.data.forEach(x=>reversed.add(x.reversal_of_transaction_id));if(r.data.length<500)break;}});
-  const assignments=await partnerAssignments(db,raw.map(r=>r.id));
-  const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Buenos_Aires',year:'numeric',month:'2-digit',day:'2-digit'});
-  const movements:Movement[]=raw.map(r=>({id:r.id,code:r.movement_code||r.id,day:fmt.format(new Date(r.created_at)),concept:r.concept||'',category:r.category||'',type:r.type,amount:Number(r.amount),personal:(assignments.get(r.id)||[]).reduce((n,a)=>n+a.amount,0),currency:r.currency||'',businessUnit:r.business_unit||'',reversed:!!r.reversal_of_transaction_id||reversed.has(r.id)}));
-  const payroll=await db.from('payroll_months').select('costs,closed').eq('month',p.month).maybeSingle();
   const missingPayroll=!!payroll.error&&['42P01','PGRST205'].includes(payroll.error.code);
   if(payroll.error&&!missingPayroll)throw new Error('No se pudo verificar la liquidación de sueldos.');
-  if(!missingPayroll){
-    const candidates=movements.filter(m=>!m.reversed&&m.type==='egreso'&&['Sueldos','Eventuales','Impuestos','IIGG','Gastos Operativos'].includes(m.category));
-    const byId=new Map(candidates.map(m=>[m.id,m]));
-    await readBatches(candidates.map(m=>m.id),async ids=>{
-      const links=await db.from('payroll_payments').select('id,month,target,payroll').eq('closed',true).in('id',ids);
-      if(links.error)throw new Error('No se pudieron conciliar los pagos de sueldos.');
-      for(const link of links.data){
-        const payment=byId.get(link.id);
-        if(payment&&(link.target||link.payroll)){
-          payment.payrollMonth=link.month;
-          payment.unmatchedPayroll=!link.target;
-        }
-      }
-    });
-  }
+
   const sales=margin.orders as Sale[];
+  const rawIds=raw.map(r=>r.id);
+  const candidatePayrollIds=!missingPayroll
+    ? raw.filter(r=>!r.reversal_of_transaction_id&&r.type==='egreso'&&['Sueldos','Eventuales','Impuestos','IIGG','Gastos Operativos'].includes(r.category||'')).map(r=>r.id)
+    : [];
+  const exchangeSaleIds=sales.filter(sale=>sale.exchange).map(sale=>sale.id);
+
+  // Wave 2: run all dependent lookups in parallel
+  const reversed=new Set<string>();
+  const payrollLinkById=new Map<string,{month:string;target:string|null;payroll:boolean|null}>();
   const reviews=new Map<string,ExchangeReview>();
   let canReviewExchanges=true;
-  await readBatches(sales.filter(sale=>sale.exchange).map(sale=>sale.id),async ids=>{
-    const {data,error}=await db.from('eerr_exchange_reviews').select('order_id,status,supplier,recognized_amount,note,version').in('order_id',ids);
-    if(error){
-      if(['42P01','PGRST205'].includes(error.code)){canReviewExchanges=false;return;}
-      throw error;
+
+  const [,assignments]=await Promise.all([
+    readBatches(rawIds,async ids=>{for(let offset=0;;offset+=500){const r=await db.from('cash_transactions').select('id,reversal_of_transaction_id').in('reversal_of_transaction_id',ids).order('id').range(offset,offset+499);if(r.error)throw new Error(r.error.message);r.data.forEach(x=>reversed.add(x.reversal_of_transaction_id));if(r.data.length<500)break;}}),
+    partnerAssignments(db,rawIds),
+    candidatePayrollIds.length?readBatches(candidatePayrollIds,async ids=>{
+      const links=await db.from('payroll_payments').select('id,month,target,payroll').eq('closed',true).in('id',ids);
+      if(links.error)throw new Error('No se pudieron conciliar los pagos de sueldos.');
+      for(const link of links.data)payrollLinkById.set(link.id,link);
+    }):Promise.resolve(),
+    exchangeSaleIds.length?readBatches(exchangeSaleIds,async ids=>{
+      const {data,error}=await db.from('eerr_exchange_reviews').select('order_id,status,supplier,recognized_amount,note,version').in('order_id',ids);
+      if(error){
+        if(['42P01','PGRST205'].includes(error.code)){canReviewExchanges=false;return;}
+        throw error;
+      }
+      for(const {order_id,...review} of data) reviews.set(order_id,review as ExchangeReview);
+    }):Promise.resolve(),
+  ]);
+
+  const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Buenos_Aires',year:'numeric',month:'2-digit',day:'2-digit'});
+  const movements:Movement[]=raw.map(r=>{
+    const isRev=!!r.reversal_of_transaction_id||reversed.has(r.id);
+    const movement:Movement={id:r.id,code:r.movement_code||r.id,day:fmt.format(new Date(r.created_at)),concept:r.concept||'',category:r.category||'',type:r.type,amount:Number(r.amount),personal:(assignments.get(r.id)||[]).reduce((n,a)=>n+a.amount,0),currency:r.currency||'',businessUnit:r.business_unit||'',reversed:isRev};
+    if(!isRev){
+      const link=payrollLinkById.get(r.id);
+      if(link&&(link.target||link.payroll)){
+        movement.payrollMonth=link.month;
+        movement.unmatchedPayroll=!link.target;
+      }
     }
-    for(const {order_id,...review} of data) reviews.set(order_id,review as ExchangeReview);
+    return movement;
   });
+  movements.push(...compMovements);
   const provisions=validateProvisions(config.data?.provisions||{});
-  const exchangeResults:CurrencyExchangeResult[]=[];
-  for(let offset=0;;offset+=500){
-    const fxOps=await db.from('financial_operations').select('id,detail').eq('operation_type','currency_exchange').eq('status','posted').order('id').range(offset,offset+499);
-    if(fxOps.error)break;
-    for(const op of fxOps.data||[]){
-      const input=(op.detail as {input?:Record<string,unknown>}|null)?.input;
-      const day=typeof input?.effective_date==='string'?input.effective_date:'';
-      const diff=Number(input?.exchange_difference_ars||0);
-      if(!day||day<p.start||day>p.cutoff||!Number.isFinite(diff)||diff===0)continue;
-      exchangeResults.push({
-        id:op.id,
-        day,
-        code:`FX-${op.id.slice(0,8).toUpperCase()}`,
-        concept:typeof input?.concept==='string'&&input.concept?input.concept:'Compra / Venta de Moneda Extranjera',
-        amountArs:diff,
-        category:typeof input?.exchange_difference_category==='string'&&input.exchange_difference_category?input.exchange_difference_category:undefined,
-      });
-    }
-    if((fxOps.data||[]).length<500)break;
-  }
-  for(let offset=0;;offset+=500){
-    const compOps=await db.from('financial_operations').select('id,effective_date,detail').eq('operation_type','partner_equity').eq('status','posted').gte('effective_date',p.start).lte('effective_date',p.cutoff).order('id').range(offset,offset+499);
-    if(compOps.error)break;
-    for(const op of compOps.data||[]){
-      const detail=(op.detail as Record<string,unknown>|null)||{};
-      const input=(detail.input as Record<string,unknown>|undefined)||{};
-      if(input.action!=='reimbursement'||input.reimbursement_mode!=='compensation')continue;
-      const day=typeof input.effective_date==='string'&&input.effective_date?input.effective_date:String(op.effective_date||'');
-      const amount=Number(input.amount||0);
-      const category=String(detail.expense_category||input.category||'').trim();
-      if(!day||day<p.start||day>p.cutoff||!Number.isFinite(amount)||amount<=0||!category)continue;
-      const conceptLabel=[detail.expense_concept||input.concept,input.reference].map(v=>String(v||'').trim()).filter(Boolean).join(' · ')||'Compensación por gasto de socio';
-      movements.push({
-        id:op.id,
-        code:`COMP-${op.id.slice(0,8).toUpperCase()}`,
-        day,
-        concept:conceptLabel,
-        category,
-        type:'egreso',
-        amount,
-        personal:0,
-        currency:String(detail.withdrawal_currency||'ARS'),
-        businessUnit:String(detail.business_unit||input.business_unit||'ZONO'),
-        reversed:false,
-      });
-    }
-    if((compOps.data||[]).length<500)break;
-  }
   const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults,payroll.data?.closed?payroll.data.costs:{});
   if(missingPayroll)report.notices.push('El módulo de sueldos aún no está instalado. Se mantienen las precargas y los movimientos.');
   else if(payroll.data?.closed===false)report.notices.push('Hay una liquidación en borrador. El EERR usa las precargas y los movimientos hasta que confirmes el período.');

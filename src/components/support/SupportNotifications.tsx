@@ -38,19 +38,22 @@ function NotificationBell() {
     const alive = useRef(false);
     const running = useRef(false);
     const pending = useRef(false);
+    const lastFetchedAt = useRef(0);
     const reading = useRef(new Set<string>());
     const [markingAll, setMarkingAll] = useState(false);
     const pathname = usePathname();
     const open = openedPath === pathname;
     const setOpen = (value: boolean) => setOpenedPath(value ? pathname : null);
-    const refresh = useCallback(async () => {
+    const refresh = useCallback(async (minIntervalMs = 0) => {
         if (!alive.current) return;
+        if (minIntervalMs > 0 && Date.now() - lastFetchedAt.current < minIntervalMs) return;
         if (running.current) { pending.current = true; return; }
         running.current = true;
         do {
             pending.current = false;
             try {
                 const result = await supportRequest<Notifications>('notifications');
+                lastFetchedAt.current = Date.now();
                 if (alive.current) { setData(result); setError(''); }
             } catch (e) {
                 if (alive.current) setError(errorMessage(e));
@@ -77,21 +80,22 @@ function NotificationBell() {
     }, [refresh]);
     useEffect(() => {
         alive.current = true;
-        const visibleRefresh = () => { if (document.visibilityState === 'visible') void refresh(); };
-        const timer = setInterval(visibleRefresh, 30000);
-        window.addEventListener('focus', visibleRefresh);
-        document.addEventListener('visibilitychange', visibleRefresh);
-        window.addEventListener('support-notifications-refresh', visibleRefresh);
+        const passiveVisibleRefresh = () => { if (document.visibilityState === 'visible') void refresh(10000); };
+        const forcedVisibleRefresh = () => { if (document.visibilityState === 'visible') void refresh(0); };
+        const timer = setInterval(passiveVisibleRefresh, 60000);
+        window.addEventListener('focus', passiveVisibleRefresh);
+        document.addEventListener('visibilitychange', passiveVisibleRefresh);
+        window.addEventListener('support-notifications-refresh', forcedVisibleRefresh);
         return () => {
             alive.current = false;
             clearInterval(timer);
-            window.removeEventListener('focus', visibleRefresh);
-            document.removeEventListener('visibilitychange', visibleRefresh);
-            window.removeEventListener('support-notifications-refresh', visibleRefresh);
+            window.removeEventListener('focus', passiveVisibleRefresh);
+            document.removeEventListener('visibilitychange', passiveVisibleRefresh);
+            window.removeEventListener('support-notifications-refresh', forcedVisibleRefresh);
         };
     }, [refresh]);
     useEffect(() => {
-        const timer = setTimeout(() => void refresh(), 0);
+        const timer = setTimeout(() => void refresh(10000), 0);
         return () => clearTimeout(timer);
     }, [pathname, refresh]);
     useEffect(() => {
