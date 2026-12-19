@@ -38,8 +38,12 @@ export function mergeAllocatedPayments(links: Row[], allocations: Row[]): Row[] 
  return [...links.filter(l => !allocated.has(l.transaction_id)), ...allocations.map(a => ({...a,purpose:'freight_fee',method:'reviewed_allocation',allocated_amount:Number(a.amount)}))];
 }
 export function applySettlementTerms(plans: Row[], terms: Row[], fees: Row[] = []): Row[] {
+ const termByDispatch = new Map<string, Row>();
+ for (const t of terms) if (!termByDispatch.has(t.dispatch_id)) termByDispatch.set(t.dispatch_id, t);
+ const feeByDispatch = new Map<string, Row>();
+ for (const f of fees) {const id = f.dispatchId || f.dispatch_id; if (id && !feeByDispatch.has(id)) feeByDispatch.set(id, f);}
  const adjusted=plans.map(p => {
-  const term = terms.find(t => t.dispatch_id === p.dispatch_id);
+  const term = termByDispatch.get(p.dispatch_id);
   if (!term) return p;
   const state = p.paymentState || {}, expected = Number(term.net_amount), paid = state.paidAmount ?? 0;
   const acceptance=term.difference_acceptance;
@@ -55,7 +59,7 @@ export function applySettlementTerms(plans: Row[], terms: Row[], fees: Row[] = [
   return {...p,settlementTerms:term,paymentState:{...state,expectedAmount:expected,remainingAmount:remaining,minorDifference,differenceAccepted,acceptedDifferenceAmount:acceptedCredit,overpaidAmount:minorDifference!==null||acceptedExcess?0:Math.max(0,effectiveDifference),state:needsReview?'needs_review':settled?'paid':paid>0?'partial':'unpaid',liquidated:p.status==='completed'&&settled&&!needsReview}};
  });
  return adjusted.map(p=>{
-  const extras=p.actual?.extras||[],term=terms.find(t=>t.dispatch_id===p.dispatch_id),fee=fees.find(f=>(f.dispatchId||f.dispatch_id)===p.dispatch_id);
+  const extras=p.actual?.extras||[],term=termByDispatch.get(p.dispatch_id),fee=feeByDispatch.get(p.dispatch_id);
   const approved=term?.extra_snapshot??(fee?.additions||fee?.fee?.additions||[]).filter((a:Row)=>a.extraId).map((a:Row)=>({...a,id:a.extraId}));
   const same=(a:Row,b:Row)=>a.id===b.id&&Number(a.amount)===Number(b.amount)&&a.label===b.label&&a.reference===b.reference;
   const pending=extras.filter((e:Row)=>!approved.some((a:Row)=>same(a,e)));

@@ -3,9 +3,11 @@ type Row=Record<string,any>;
 /** One actionable entry per active service, including provisional and final review. */
 export function pendingDispatchSettlements(plans:Row[],fees:Row[]=[]){
  const entries=new Map<string,Row>();
+ const feeByDispatch=new Map<string,Row>();
+ for(const f of fees)if(f?.dispatchId&&!feeByDispatch.has(f.dispatchId))feeByDispatch.set(f.dispatchId,f);
  for(const row of plans){
   if(!['in_progress','completed'].includes(row.status)||entries.has(row.dispatch_id))continue;
-  const fee=fees.find(f=>f.dispatchId===row.dispatch_id),state=row.paymentState;
+  const fee=feeByDispatch.get(row.dispatch_id),state=row.paymentState;
   if(row.serviceCostConfirmed===false){entries.set(row.dispatch_id,{row,fee,kind:'review',amount:null});continue;}
   if(row.extrasNeedReview){entries.set(row.dispatch_id,{row,fee,kind:'review',amount:row.extraChargesDelta??null});continue;}
   if(row.settlementNeedsReview||Number(state?.overpaidAmount)>0){entries.set(row.dispatch_id,{row,fee,kind:'review',amount:state?.overpaidAmount||null});continue;}

@@ -12,10 +12,15 @@ export async function availableFreightPayments(db:any,dispatchId:string){
   planningRows(db.from('cash_transactions').select(columns).eq('type','egreso').eq('currency','ARS').ilike('notes','%'+header.code+'%').order('id'))
  ]);
  const transactions=[...new Map([...recent,...referenced].map(t=>[t.id,t])).values()],occupied=new Set<string>(),reversed=new Set<string>();
- for(let i=0;i<transactions.length;i+=150){const ids=transactions.slice(i,i+150).map(t=>t.id);const [links,allocations,reversals]=await Promise.all([
+ const idChunks:string[][]=[];for(let i=0;i<transactions.length;i+=150)idChunks.push(transactions.slice(i,i+150).map(t=>t.id));
+ const checked=await Promise.all(idChunks.map(ids=>Promise.all([
   planningRows(db.from('logistics_dispatch_movements').select('transaction_id').in('transaction_id',ids).order('transaction_id')),
   planningRows(db.from('logistics_freight_payment_allocations').select('transaction_id').in('transaction_id',ids).order('transaction_id')),
   planningRows(db.from('cash_transactions').select('reversal_of_transaction_id').in('reversal_of_transaction_id',ids).order('id'))
- ]);[...links,...allocations].forEach(t=>occupied.add(t.transaction_id));reversals.forEach(t=>reversed.add(t.reversal_of_transaction_id));}
+ ])));
+ for(const [links,allocations,reversals] of checked){
+  [...links,...allocations].forEach(t=>occupied.add(t.transaction_id));
+  reversals.forEach(t=>reversed.add(t.reversal_of_transaction_id));
+ }
  return {rows:freightPaymentCandidates(transactions,plan,occupied,reversed),from:boundary(-30),to:boundary(30)};
 }

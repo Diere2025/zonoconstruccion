@@ -1,6 +1,6 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {validDate} from '@/lib/paymentPlanning/model';
-import {fetchSpreadsheetValues} from '@/lib/googleSheets';
+import {fetchSpreadsheetValueRanges,fetchSpreadsheetValues} from '@/lib/googleSheets';
 import {SOURCE_IDS,sheetDate} from './model';
 import {correctedDeliveredRows,type SourceCorrection,type CorrectionPreview} from './identityCorrection';
 type CorrectionBody={dispatchId:string;version:number;deliveryDate:string;carrierId:string;driverName:string;reason:string;acknowledgePayments?:boolean;key?:string;token?:string;sourceToken?:string};
@@ -10,11 +10,11 @@ export async function projectCorrectedDeliveredRows(db:SupabaseClient,values:str
  const codeSet=new Set(values.map(row=>String(row[92]||'').trim().toUpperCase()).filter(code=>/^LOG_REC_\d+[A-Z]?$/.test(code)));
  if(!codeSet.size)return values;
  const corrections:SourceCorrection[]=[];
- for(let page=0;;page+=500){
-  const r=await db.from('logistics_dispatch_corrections').select('id,code,delivery_date,carrier_name,source_rows,created_at').order('created_at').order('id').range(page,page+499);
+ for(let page=0;;page+=1000){
+  const r=await db.from('logistics_dispatch_corrections').select('id,code,delivery_date,carrier_name,source_rows,created_at').order('created_at').order('id').range(page,page+999);
   if(r.error)throw r.error;
   for(const row of r.data)if(codeSet.has(String(row.code||'').trim().toUpperCase()))corrections.push(row);
-  if(r.data.length<500)break;
+  if(r.data.length<1000)break;
  }
  return correctedDeliveredRows(values,corrections);
 }
@@ -30,9 +30,34 @@ export async function dispatchCorrection(db:SupabaseClient,actor:string,body:Cor
    return {...existing.result,replayed:true};
   }
  }
- const r=await db.rpc('preview_dispatch_correction',{p_actor:actor,p_dispatch:body.dispatchId,p_version:body.version,p_data:data});if(r.error)throw fail(r.error.message,r.error.code==='42501'?403:r.error.code==='40001'?409:400);
+ const useSlimBatch=typeof fetchSpreadsheetValueRanges==='function';
+ const [r,rawSheet]=await Promise.all([
+  db.rpc('preview_dispatch_correction',{p_actor:actor,p_dispatch:body.dispatchId,p_version:body.version,p_data:data}),
+  useSlimBatch
+   ?fetchSpreadsheetValueRanges(SOURCE_IDS.logistics,["'🔴 Entregados'!A2:B","'🔴 Entregados'!CB2:CB","'🔴 Entregados'!CO2:CO"])
+   :fetchSpreadsheetValues(SOURCE_IDS.logistics,"'🔴 Entregados'!A2:CO")
+ ]);
+ if(r.error)throw fail(r.error.message,r.error.code==='42501'?403:r.error.code==='40001'?409:400);
  const {state,...preview}=r.data as Omit<CorrectionPreview,'sourceToken'|'sourceRows'|'related'>&{state:State};
- const values=await projectCorrectedDeliveredRows(db,await fetchSpreadsheetValues(SOURCE_IDS.logistics,"'🔴 Entregados'!A2:CO"));
+ let candidateRows:string[][];
+ if(useSlimBatch){
+  const [ab,carriersCol,codesCol]=rawSheet as string[][][];
+  candidateRows=[];
+  const rowCount=Math.max(ab.length,carriersCol.length,codesCol.length);
+  for(let i=0;i<rowCount;i++){
+   const code=String(codesCol[i]?.[0]||'').trim().toUpperCase();
+   if(code!==preview.code)continue;
+   const row:string[]=[];
+   row[0]=ab[i]?.[0]||'';
+   row[1]=ab[i]?.[1]||'';
+   row[79]=carriersCol[i]?.[0]||'';
+   row[92]=codesCol[i]?.[0]||'';
+   candidateRows.push(row);
+  }
+ }else{
+  candidateRows=rawSheet as string[][];
+ }
+ const values=await projectCorrectedDeliveredRows(db,candidateRows);
  const sources=values.filter(row=>String(row[92]||'').trim().toUpperCase()===preview.code&&sheetDate(row[1])).map(row=>({orderCode:String(row[0]||'').trim(),date:sheetDate(row[1]),carrier:String(row[79]||'').trim()}));
  const dates=[...new Set(sources.map(s=>s.date))];
  if(dates.length>1)preview.blockers.push('Entregados contiene este LOG en varias fechas. Separá o corregí esas filas antes de cambiar el recorrido.');

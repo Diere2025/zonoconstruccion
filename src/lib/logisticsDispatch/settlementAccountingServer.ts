@@ -2,33 +2,40 @@ import {planningRows} from './planningServer';
 import {mergeAllocatedPayments,validatePaymentAllocation,validateSettlementTerms} from './settlementAccounting';
 type Row=Record<string,any>;
 const missingTable=(e:any)=>['42P01','PGRST205'].includes(e?.code);
+const chunkArray=<T,>(items:T[],size:number):T[][]=>{const out:T[][]=[];for(let i=0;i<items.length;i+=size)out.push(items.slice(i,i+size));return out;};
 export async function allocationLinks(db:any,links:Row[],dispatchIds:string[],columns:string){
- const allocations:Row[]=[];
  try {
-  for(let i=0;i<dispatchIds.length;i+=150)allocations.push(...await planningRows(db.from('logistics_freight_payment_allocations').select(`*,cash_transactions(${columns})`).in('dispatch_id',dispatchIds.slice(i,i+150)).order('transaction_id')));
   // An original full-payment link can belong to a different date/LOG than the allocations.
   const ids=[...new Set(links.map(l=>l.transaction_id))].filter(id=>/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id));
+  const [allocationGroups,occupiedGroups,refundRows]=await Promise.all([
+   Promise.all(chunkArray(dispatchIds,150).map(chunk=>planningRows(db.from('logistics_freight_payment_allocations').select(`*,cash_transactions(${columns})`).in('dispatch_id',chunk).order('transaction_id')))),
+   Promise.all(chunkArray(ids,150).map(chunk=>planningRows(db.from('logistics_freight_payment_allocations').select('transaction_id').in('transaction_id',chunk).order('transaction_id')))),
+   Promise.all(chunkArray(dispatchIds,150).map(chunk=>planningRows(db.from('logistics_freight_refunds').select(`*,cash_transactions!transaction_id(${columns})`).in('dispatch_id',chunk).order('transaction_id')))).then(groups=>groups.flat()).catch(e=>{if(missingTable(e))return [] as Row[];throw e;})
+  ]);
+  const allocations:Row[]=allocationGroups.flat();
   const occupied=new Set(allocations.map(a=>a.transaction_id));
-  for(let i=0;i<ids.length;i+=150){const rows=await planningRows(db.from('logistics_freight_payment_allocations').select('transaction_id').in('transaction_id',ids.slice(i,i+150)).order('transaction_id'));rows.forEach(r=>occupied.add(r.transaction_id));}
+  occupiedGroups.flat().forEach(r=>occupied.add(r.transaction_id));
   const merged=mergeAllocatedPayments(links.filter(l=>!occupied.has(l.transaction_id)),allocations);
-  try{for(let i=0;i<dispatchIds.length;i+=150){const refunds=await planningRows(db.from('logistics_freight_refunds').select(`*,cash_transactions!transaction_id(${columns})`).in('dispatch_id',dispatchIds.slice(i,i+150)).order('transaction_id'));merged.push(...refunds.map((r:Row)=>({...r,purpose:'freight_refund',refund_payment_id:r.payment_transaction_id})));}}catch(e){if(!missingTable(e))throw e;}
+  merged.push(...refundRows.map((r:Row)=>({...r,purpose:'freight_refund',refund_payment_id:r.payment_transaction_id})));
   return merged;
  }catch(e){if(missingTable(e))return links;throw e;}
 }
 export async function settlementTerms(db:any,ids:string[]){
- const rows:Row[]=[];try{for(let i=0;i<ids.length;i+=150)rows.push(...await planningRows(db.from('logistics_freight_settlement_terms').select('*').in('dispatch_id',ids.slice(i,i+150)).order('dispatch_id')));return rows;}catch(e){if(missingTable(e))return [];throw e;}
+ if(!ids.length)return [];
+ try{const groups=await Promise.all(chunkArray(ids,150).map(chunk=>planningRows(db.from('logistics_freight_settlement_terms').select('*').in('dispatch_id',chunk).order('dispatch_id'))));return groups.flat();}catch(e){if(missingTable(e))return [];throw e;}
 }
 export async function dispatchCostTerms(db:any,ids:string[]):Promise<Row[]>{
  if(!ids.length)return [];
- const terms=await settlementTerms(db,ids),fees:Row[]=[],plans:Row[]=[];
- try{for(let i=0;i<ids.length;i+=150){
-  const chunk=ids.slice(i,i+150);
-  fees.push(...await planningRows(db.from('logistics_dispatch_liquidations').select('dispatch_id,total,fee').in('dispatch_id',chunk).order('dispatch_id')));
-  plans.push(...await planningRows(db.from('logistics_dispatch_plans').select('dispatch_id,actual').in('dispatch_id',chunk).order('dispatch_id')));
- }}catch(e){if(!missingTable(e))throw e;}
+ const idChunks=chunkArray(ids,150);
+ const [terms,fees,plans]=await Promise.all([
+  settlementTerms(db,ids),
+  Promise.all(idChunks.map(chunk=>planningRows(db.from('logistics_dispatch_liquidations').select('dispatch_id,total,fee').in('dispatch_id',chunk).order('dispatch_id')))).then(g=>g.flat()).catch(e=>{if(missingTable(e))return [] as Row[];throw e;}),
+  Promise.all(idChunks.map(chunk=>planningRows(db.from('logistics_dispatch_plans').select('dispatch_id,actual').in('dispatch_id',chunk).order('dispatch_id')))).then(g=>g.flat()).catch(e=>{if(missingTable(e))return [] as Row[];throw e;})
+ ]);
+ const termById=new Map(terms.map(t=>[t.dispatch_id,t])),feeById=new Map(fees.map(f=>[f.dispatch_id,f])),planById=new Map(plans.map(p=>[p.dispatch_id,p]));
  return ids.flatMap(id=>{
-  const term=terms.find(t=>t.dispatch_id===id),fee=fees.find(f=>f.dispatch_id===id);if(!term&&!fee)return [];
-  const extras=plans.find(p=>p.dispatch_id===id)?.actual?.extras||[];
+  const term=termById.get(id),fee=feeById.get(id);if(!term&&!fee)return [];
+  const extras=planById.get(id)?.actual?.extras||[];
   const snapshot=term?.extra_snapshot??(fee?.fee?.additions||[]).filter((a:Row)=>a.extraId).map((a:Row)=>({...a,id:a.extraId}));
   const same=(a:Row,b:Row)=>a.id===b.id&&Number(a.amount)===Number(b.amount)&&a.label===b.label&&a.reference===b.reference;
   const pending=term?.provisional===true||(!term&&fee?.fee?.provisional===true)||extras.length!==snapshot.length||extras.some((e:Row)=>!snapshot.some((s:Row)=>same(e,s)));
@@ -40,8 +47,11 @@ export async function paymentForAllocation(db:any,code:string){
  const rows=await planningRows(db.from('cash_transactions').select('id,movement_code,type,amount,currency,category,sub_category,concept,notes,created_at,reversal_of_transaction_id,financial_accounts(name),payment_methods(name)').eq('movement_code',code).order('id'));
  const tx=rows[0];
  if(rows.length!==1||tx.type!=='egreso'||tx.currency!=='ARS'||Number(tx.amount)<=0||tx.reversal_of_transaction_id||![tx.category,tx.sub_category].some(v=>String(v||'').trim().toLowerCase()==='servicio de flete'))throw new Error('El código debe identificar un pago activo de Servicio de Flete en pesos.');
- const reversed=await db.from('cash_transactions').select('id').eq('reversal_of_transaction_id',tx.id).limit(1);if(reversed.error)throw reversed.error;if(reversed.data?.length)throw new Error('El movimiento fue revertido.');
- let allocations:Row[]=[];try{allocations=await planningRows(db.from('logistics_freight_payment_allocations').select('*,logistics_dispatches(code)').eq('transaction_id',tx.id).order('dispatch_id'));}catch(e){if(!missingTable(e))throw e;}
+ const [reversed,allocations]=await Promise.all([
+  db.from('cash_transactions').select('id').eq('reversal_of_transaction_id',tx.id).limit(1),
+  planningRows(db.from('logistics_freight_payment_allocations').select('*,logistics_dispatches(code)').eq('transaction_id',tx.id).order('dispatch_id')).catch(e=>{if(missingTable(e))return [] as Row[];throw e;})
+ ]);
+ if(reversed.error)throw reversed.error;if(reversed.data?.length)throw new Error('El movimiento fue revertido.');
  return {transaction:tx,allocations};
 }
 export async function saveSettlementAccounting(db:any,actor:string,body:Row){
