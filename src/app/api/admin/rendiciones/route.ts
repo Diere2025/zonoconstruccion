@@ -16,6 +16,7 @@ import { fetchSpreadsheetValueRanges, fetchSpreadsheetValues } from "@/lib/googl
 import { isExcludedDeliveryStatus, isExcludedSettlementTicket, isNoCollectionTerm, settlementNoCollectionTotal, settlementOrdersTotal, settlementDeliveryStatus, isSettlementDeliveryCorrection, settlementPreviewDeliveryStatus, confirmedDeliveryOverwriteError, duplicateConfirmedPaymentError, cancelledOrderSettlementError } from "@/lib/settlementOrders";
 import { findPriorDepositPaymentIds, reconcileImportedTickets } from "@/lib/treasuryTicketReconciliation";
 import { resolveTreasuryMovementClassification } from "@/lib/treasurySettlements";
+import { aggregateDeliveriesByOrder, indexOrdersByCodeAndTokens, resolveOrderFromIndex, splitOrderCodeTokens } from "@/lib/rendiciones/groupedOrderMatch";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -451,16 +452,20 @@ export async function GET(request: Request) {
             repeated.forEach(code => legacySheetCollections.delete(code));
           }
 
-          if (orderIds.length > 0 || orderCodes.length > 0) {
+          const mpLookupCodes = Array.from(new Set([
+            ...orderCodes,
+            ...orderCodes.flatMap(code => splitOrderCodeTokens(code)),
+          ].filter(Boolean)));
+          if (orderIds.length > 0 || mpLookupCodes.length > 0) {
             let query = supabaseAdmin
               .from("mp_payments")
               .select("id, amount, payment_type, payer_name, order_code, order_id, received_at, linked_by, account_name, is_verified, notes");
-            if (orderIds.length > 0 && orderCodes.length > 0) {
-              query = query.or(`order_id.in.(${orderIds.join(",")}),order_code.in.(${orderCodes.join(",")})`);
+            if (orderIds.length > 0 && mpLookupCodes.length > 0) {
+              query = query.or(`order_id.in.(${orderIds.join(",")}),order_code.in.(${mpLookupCodes.map(c => `"${c.replace(/"/g, '')}"`).join(",")})`);
             } else if (orderIds.length > 0) {
               query = query.in("order_id", orderIds);
             } else {
-              query = query.in("order_code", orderCodes);
+              query = query.in("order_code", mpLookupCodes);
             }
             const { data } = await query;
             mpPayments = data || [];
@@ -486,10 +491,14 @@ export async function GET(request: Request) {
                 addOrderReceipt(payment.receipt_url, payment.total_amount ?? payment.amount, `Comprobante de pago ${index + 1}`));
             }
             const cleanCode = (order?.legacy_code || "").trim().toUpperCase();
-            const matchingPayments = mpPayments.filter(p =>
-              (d.order_id && p.order_id === d.order_id) ||
-              (cleanCode && p.order_code && String(p.order_code).trim().toUpperCase().includes(cleanCode))
-            );
+            const orderTokens = new Set(splitOrderCodeTokens(cleanCode));
+            const matchingPayments = mpPayments.filter(p => {
+              if (d.order_id && p.order_id === d.order_id) return true;
+              if (!cleanCode || !p.order_code) return false;
+              const payCode = String(p.order_code).trim().toUpperCase();
+              if (payCode.includes(cleanCode)) return true;
+              return splitOrderCodeTokens(payCode).some(tok => orderTokens.has(tok));
+            });
 
             const paymentStatus = String(order?.payment_status || "").toLowerCase();
             const isPreviouslyPaid = (paymentStatus.includes("abonad") && !paymentStatus.includes("no abonad")) ||
@@ -1036,25 +1045,46 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
     }
     if (existingSettlement?.status === "confirmed" && existingSettlement.route_sheet_id) { if(item.dispatchCode) { await linkGeneratedDispatch(item.dispatchCode,item.deliveryDate,item.carrierName,existingSettlement.id,routeSheet.id); linkedCount++; } continue; }
     const orderCodes = selectedOrders.map(order => order.orderCode);
-    const orderMap = new Map<string, { id: string; noCollection: boolean }>();
+    const matchedOrderRows: Array<{ id: string; legacy_code: string | null; noCollection: boolean }> = [];
     if (orderCodes.length > 0) {
       const { data: matchedOrders, error: matchedOrdersError } = await supabaseAdmin
         .from("orders")
         .select("id, legacy_code, payment_methods(name)")
         .in("legacy_code", orderCodes);
       if (matchedOrdersError) throw matchedOrdersError;
-      (matchedOrders || []).forEach(o => {
+      for (const o of matchedOrders || []) {
         const method = Array.isArray(o.payment_methods) ? o.payment_methods[0] : o.payment_methods;
-        if (o.legacy_code) orderMap.set(o.legacy_code.toUpperCase(), { id: o.id, noCollection: isNoCollectionTerm(method?.name) });
-      });
+        matchedOrderRows.push({ id: o.id, legacy_code: o.legacy_code, noCollection: isNoCollectionTerm(method?.name) });
+      }
+      // Fallback for grouped orders (e.g. sheet has "JS27634", "JS27635", "JS27636" while ERP stores "JS27634 / JS27635 / JS27636").
+      const exactSet = new Set(matchedOrderRows.map(o => String(o.legacy_code || "").trim().toUpperCase()));
+      const unmatchedTokens = Array.from(new Set(
+        orderCodes
+          .filter(c => !exactSet.has(String(c || "").trim().toUpperCase()))
+          .flatMap(c => splitOrderCodeTokens(c))
+          .filter(tok => tok.length >= 4 && !/[,()"]/.test(tok))
+      ));
+      if (unmatchedTokens.length > 0) {
+        const orFilter = unmatchedTokens.slice(0, 40).map(tok => `legacy_code.ilike.%${tok}%`).join(",");
+        const { data: groupedCandidates, error: groupedErr } = await supabaseAdmin
+          .from("orders")
+          .select("id, legacy_code, payment_methods(name)")
+          .or(orFilter)
+          .limit(200);
+        if (groupedErr) throw groupedErr;
+        const seenIds = new Set(matchedOrderRows.map(r => r.id));
+        for (const o of groupedCandidates || []) {
+          if (seenIds.has(o.id)) continue;
+          seenIds.add(o.id);
+          const method = Array.isArray(o.payment_methods) ? o.payment_methods[0] : o.payment_methods;
+          matchedOrderRows.push({ id: o.id, legacy_code: o.legacy_code, noCollection: isNoCollectionTerm(method?.name) });
+        }
+      }
     }
+    const orderIndex = indexOrdersByCodeAndTokens(matchedOrderRows);
 
-    const collectionOrders: Record<string, boolean> = {};
-    const collectionAmounts: Parameters<typeof settlementNoCollectionTotal>[0] = [];
-    for (const order of selectedOrders) {
-      const matchedOrder = orderMap.get(order.orderCode.toUpperCase());
-      const orderId = matchedOrder?.id || null;
-      const normalizedStatus = String(order.deliveryStatus || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const normalizeSheetStatus = (raw: string | undefined) => {
+      const normalizedStatus = String(raw || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
       const deliveryStatus = normalizedStatus.includes("postergad") ? "postergado"
         : normalizedStatus.includes("anulad") ? "anulado"
         : normalizedStatus.includes("cancelad") ? "cancelado"
@@ -1062,10 +1092,26 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
         : /pendiente[_ ]ruteo/.test(normalizedStatus) ? "pendiente_ruteo"
         : normalizedStatus.includes("entregando") || normalizedStatus.includes("en recorrido") ? "en_recorrido"
         : "entregado";
-      const excluded = isExcludedDeliveryStatus(deliveryStatus);
+      return { deliveryStatus, excluded: isExcludedDeliveryStatus(deliveryStatus) };
+    };
+
+    const aggregatedDeliveries = aggregateDeliveriesByOrder(
+      selectedOrders,
+      order => resolveOrderFromIndex(order.orderCode, orderIndex)?.id || null,
+      normalizeSheetStatus
+    );
+
+    const collectionOrders: Record<string, boolean> = {};
+    const collectionAmounts: Parameters<typeof settlementNoCollectionTotal>[0] = [];
+    for (const agg of aggregatedDeliveries) {
+      const order = agg.firstOrder;
+      const matchedOrder = resolveOrderFromIndex(order.orderCode, orderIndex);
+      const orderId = agg.orderId;
+      const deliveryStatus = agg.deliveryStatus;
+      const excluded = agg.excluded;
       const storedStatus = excluded ? "fallido" : deliveryStatus;
       const realDeliveryDate = storedStatus === "entregado" ? item.deliveryDate : null;
-      const sheetCollection = { amount: Math.max(0, order.toCollectAmount ?? 0), noCollection: Boolean(order.noCollection) };
+      const sheetCollection = { amount: Math.max(0, agg.toCollectAmount), noCollection: Boolean(agg.noCollection) };
       let deliveryId: string | null = null;
 
       if (orderId) {
@@ -1101,12 +1147,12 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
         }
       }
 
-      if (!deliveryId && !orderId && order.stopOrder) {
+      if (!deliveryId && !orderId && agg.stopOrder) {
         const { data: existingByRouteOrder } = await supabaseAdmin
           .from("deliveries")
           .select("id")
           .eq("route_sheet_id", routeSheet.id)
-          .eq("delivery_order", order.stopOrder)
+          .eq("delivery_order", agg.stopOrder)
           .is("order_id", null)
           .maybeSingle();
         if (existingByRouteOrder) deliveryId = existingByRouteOrder.id;
@@ -1120,7 +1166,7 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
           delivery_date: item.deliveryDate,
           real_delivery_date: realDeliveryDate,
           run_number: runNumber,
-          delivery_order: order.stopOrder,
+          delivery_order: agg.stopOrder,
           status: storedStatus,
           failure_reason: excluded ? deliveryStatus : null,
           settlement_sheet_collection: sheetCollection,
@@ -1138,7 +1184,7 @@ async function confirmEntregandoItems(actor: AuthorizedUser, items: any[]) {
           delivery_date: item.deliveryDate,
           real_delivery_date: realDeliveryDate,
           run_number: runNumber,
-          delivery_order: order.stopOrder,
+          delivery_order: agg.stopOrder,
           status: storedStatus,
           failure_reason: excluded ? deliveryStatus : null,
           settlement_sheet_collection: sheetCollection,

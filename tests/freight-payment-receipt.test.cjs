@@ -198,4 +198,73 @@ assert.equal(
   'Recibo_Flete_PAG-0000999_Logistica_Tercerizada_17-12-2026.pdf'
 );
 
+// 8. INC-5536: Provisional dispatch (actual.km = null) falls back to plannedKm for km_extra breakdown
+const provisionalPlan = {
+  dispatch_id: 'd-prov',
+  logistics_dispatches: {code: 'LOG_REC_05690', carrier_name: 'Jorge Salcedo', delivery_date: '2026-12-19'},
+  planned: {
+    deliveryDate: '2026-12-19',
+    driverName: 'Jorge Salcedo',
+    vehicle: '608',
+    agreedAmount: null,
+    loads: [{runNumber: 1, zone: 'Sur', plannedKm: 234.7}],
+  },
+  tariff_snapshot: {baseDay: 260000, includedKm: 180, extraKm: 1800},
+  actual: {km: null, extras: []},
+  settlementTerms: {gross_amount: 358460, net_amount: 358460, deductions: []},
+};
+const provDraft = receipt.buildFreightReceiptDraft({
+  movementCode: 'PAG-0009001',
+  paymentDate: '2026-12-19',
+  accountName: 'Caja Efectivo',
+  paymentMethod: 'Efectivo',
+  totalPaid: 358460,
+  services: [{plan: provisionalPlan, allocatedAmount: 358460}],
+});
+const provKm = provDraft.items.find(i => i.category === 'km_extra');
+assert(provKm, 'Expected km_extra item from plannedKm fallback');
+assert.equal(provKm.km, 54.7);
+assert.equal(provKm.unitPrice, 1800);
+assert.equal(provKm.amount, 98460);
+assert(provKm.observation.includes('234,7 km') && provKm.observation.includes('180 km'));
+assert.equal(receipt.receiptNetTotal(provDraft.items), 358460);
+
+// 9. INC-5536: Agreed-amount dispatch (like LOG_REC_05680) shows totalKm & supports applyKmExtraSplit keeping total reconciled
+const agreedPlan = {
+  dispatch_id: 'd-agreed',
+  logistics_dispatches: {code: 'LOG_REC_05680', carrier_name: 'Logística Tercerizada', delivery_date: '2026-12-19'},
+  planned: {
+    deliveryDate: '2026-12-19',
+    driverName: 'Jose Patricio Herrera',
+    vehicle: 'Volkswagen',
+    agreedAmount: 615596,
+    loads: [{runNumber: 1, zone: '', plannedKm: 287.1}],
+  },
+  tariff_snapshot: null,
+  actual: {km: 287.1, extras: []},
+  settlementTerms: {gross_amount: 615596, net_amount: 615596, deductions: []},
+};
+const agreedDraft = receipt.buildFreightReceiptDraft({
+  movementCode: 'PAG-0000088571',
+  paymentDate: '2026-12-19',
+  accountName: 'Caja Efectivo Pesos',
+  paymentMethod: 'Efectivo',
+  totalPaid: 615596,
+  services: [{plan: agreedPlan, allocatedAmount: 615596}],
+});
+assert.equal(agreedDraft.services[0].totalKm, 287.1);
+assert(agreedDraft.items[0].observation.includes('287,1 km'));
+const splitItems = receipt.applyKmExtraSplit(agreedDraft.items, agreedDraft.services[0], {
+  totalKm: 287.1,
+  includedKm: 160,
+  unitPrice: 2050,
+});
+assert.equal(receipt.receiptNetTotal(splitItems), 615596);
+const splitKm = splitItems.find(i => i.category === 'km_extra');
+const splitBase = splitItems.find(i => i.category === 'service');
+assert.equal(splitKm.km, 127.1);
+assert.equal(splitKm.amount, 260555);
+assert.equal(splitBase.amount, 355041);
+assert(splitKm.observation.includes('287,1 km') && splitKm.observation.includes('160 km'));
+
 console.log('PASS freight-payment-receipt: all assertions succeeded.');

@@ -1311,8 +1311,9 @@ export default function ComprasAdminPage() {
       if (allItemsErr) throw allItemsErr;
 
       const nonCancelled = (allItems || []).filter(i => i.status !== 'Cancelado');
-      const allFulfilled = nonCancelled.length > 0 && nonCancelled.every(i => Number(i.quantity_received) >= Number(i.quantity_ordered) && Number(i.quantity_ordered) > 0);
-      const anyReceived = nonCancelled.some(i => Number(i.quantity_received) > 0);
+      const physicalNonCancelled = nonCancelled.filter(i => !(i.product_id === null && Number(i.unit_cost) < 0));
+      const allFulfilled = physicalNonCancelled.length > 0 && physicalNonCancelled.every(i => Number(i.quantity_received) >= Number(i.quantity_ordered) && Number(i.quantity_ordered) > 0);
+      const anyReceived = physicalNonCancelled.some(i => Number(i.quantity_received) > 0);
       const newPoStatus = nonCancelled.length === 0 ? 'Cancelado' : (allFulfilled ? 'Cumplido' : (anyReceived ? 'Parcial' : 'Pendiente'));
       const newTotalAmount = nonCancelled.reduce((acc, i) => acc + (Number(i.quantity_ordered) * Number(i.unit_cost)), 0);
 
@@ -1369,8 +1370,9 @@ export default function ComprasAdminPage() {
       if (allItemsErr) throw allItemsErr;
 
       const nonCancelled = (allItems || []).filter(i => i.status !== 'Cancelado');
-      const allFulfilled = nonCancelled.length > 0 && nonCancelled.every(i => Number(i.quantity_received) >= Number(i.quantity_ordered) && Number(i.quantity_ordered) > 0);
-      const anyReceived = nonCancelled.some(i => Number(i.quantity_received) > 0);
+      const physicalNonCancelled = nonCancelled.filter(i => !(i.product_id === null && Number(i.unit_cost) < 0));
+      const allFulfilled = physicalNonCancelled.length > 0 && physicalNonCancelled.every(i => Number(i.quantity_received) >= Number(i.quantity_ordered) && Number(i.quantity_ordered) > 0);
+      const anyReceived = physicalNonCancelled.some(i => Number(i.quantity_received) > 0);
       const newPoStatus = nonCancelled.length === 0 ? 'Cancelado' : (allFulfilled ? 'Cumplido' : (anyReceived ? 'Parcial' : 'Pendiente'));
       const newTotalAmount = nonCancelled.reduce((acc, i) => acc + (Number(i.quantity_ordered) * Number(i.unit_cost)), 0);
 
@@ -1600,7 +1602,9 @@ export default function ComprasAdminPage() {
       alert('Completá la cotización del dólar y el precio en USD/kg de cada artículo cotizado.');
       return;
     }
-    if (poItems.some(item=>!Number.isFinite(item.quantityOrdered)||item.quantityOrdered<=0||!Number.isFinite(poUnitCost(item))||poUnitCost(item)<0)) { alert("Completá una cantidad mayor a cero y un costo válido para cada artículo."); return; }
+    if (poItems.some(item=>!Number.isFinite(item.quantityOrdered)||item.quantityOrdered<=0||!Number.isFinite(poUnitCost(item))||(Boolean(item.productId)&&poUnitCost(item)<0))) { alert("Completá una cantidad mayor a cero y un costo válido para cada artículo. Los valores negativos solo se admiten en conceptos no catalogados (ej. descuentos/bonificaciones)."); return; }
+    const totalAmtCheck = poItems.reduce((acc, item) => acc + (item.quantityOrdered * poUnitCost(item)), 0);
+    if (totalAmtCheck < 0) { alert("El monto total de la orden de compra no puede ser negativo."); return; }
     try {
       const { data: { user } } = await supabase.auth.getUser();
       const currentUserId = user?.id;
@@ -1765,10 +1769,21 @@ export default function ComprasAdminPage() {
         alert(`La cantidad pedida para "${item.rawProductName}" debe ser mayor a 0.`);
         return;
       }
+      if (!Number.isFinite(item.unitCost) || (Boolean(item.productId) && item.unitCost < 0)) {
+        alert(`El costo unitario de "${item.rawProductName}" debe ser mayor o igual a 0. Los importes negativos solo se admiten en conceptos no catalogados (descuentos/bonificaciones).`);
+        return;
+      }
       if (item.quantityReceived > 0 && item.quantityOrdered < item.quantityReceived) {
         const proceed = confirm(`Atención: Para "${item.rawProductName}", la cantidad pedida (${item.quantityOrdered}) es MENOR a lo ya recibido (${item.quantityReceived}). ¿Deseás continuar?`);
         if (!proceed) return;
       }
+    }
+    const previewTotalEdit = activeItems
+      .filter(i => i.status !== 'Cancelado')
+      .reduce((acc, i) => acc + (i.quantityOrdered * i.unitCost), 0);
+    if (previewTotalEdit < 0) {
+      alert("El total modificado de la orden de compra no puede ser negativo.");
+      return;
     }
 
     setIsSavingEditPO(true);
@@ -1830,12 +1845,13 @@ export default function ComprasAdminPage() {
         .reduce((acc, i) => acc + (i.quantityOrdered * i.unitCost), 0);
 
       const nonCancelled = activeItems.filter(i => i.status !== 'Cancelado');
+      const physicalNonCancelled = nonCancelled.filter(i => !( !i.productId && i.unitCost < 0 ));
       let newPoStatus = 'Pendiente';
       if (nonCancelled.length === 0) {
         newPoStatus = 'Cancelado';
       } else {
-        const allFulfilled = nonCancelled.every(i => i.quantityReceived >= i.quantityOrdered && i.quantityOrdered > 0);
-        const anyReceived = nonCancelled.some(i => i.quantityReceived > 0);
+        const allFulfilled = physicalNonCancelled.length > 0 && physicalNonCancelled.every(i => i.quantityReceived >= i.quantityOrdered && i.quantityOrdered > 0);
+        const anyReceived = physicalNonCancelled.some(i => i.quantityReceived > 0);
         if (allFulfilled) {
           newPoStatus = 'Cumplido';
         } else if (anyReceived) {
@@ -5877,7 +5893,16 @@ export default function ComprasAdminPage() {
                 </div>
 
                 <div className="border-t pt-4 space-y-4">
-                  <h4 className="text-xs font-black text-slate-800">Cargar Artículos</h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-black text-slate-800">Cargar Artículos</h4>
+                    <button
+                      type="button"
+                      onClick={() => setPoItems(current => [...current, { productId: null, rawProductName: 'Descuento / Bonificación', quantityOrdered: 1, unitCost: 0, purchaseUnit: 'unit' }])}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      + Agregar descuento / bonificación
+                    </button>
+                  </div>
                   {poItems.some(item=>item.purchaseUnit==='kg')&&<p className="text-xs text-slate-500">Polietileno: cantidad en kg y precio por kg.</p>}
                   
                   {poPlasticSupplier && (!poPricesReady || !poSupplierPrices) && <p role="status" className="text-xs text-slate-500">
@@ -5920,7 +5945,7 @@ export default function ComprasAdminPage() {
                                 {item.purchaseUnit==='kg'&&<div className="mb-1 text-[10px] text-slate-500">{item.priceUsd !== undefined ? 'USD' : poOrderCurrency}/kg</div>}
                                 <input
                                   type="number"
-                                  min="0"
+                                  min={item.productId ? "0" : undefined}
                                   step="any"
                                   required
                                   aria-label={(item.purchaseUnit==='kg'?'Precio por kg':'Precio por unidad')+' de '+item.rawProductName}
@@ -5932,8 +5957,9 @@ export default function ComprasAdminPage() {
                                       : { ...item, priceUsd: e.target.value };
                                     setPoItems(updated);
                                   }}
-                                  className="w-28 px-2 py-1 border rounded-lg text-right text-xs"
+                                  className={`w-28 px-2 py-1 border rounded-lg text-right text-xs ${!item.productId && poUnitCost(item) < 0 ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : ''}`}
                                 />
+                                {!item.productId && <div className="mt-0.5 text-[10px] font-normal text-slate-400">Admite negativo (descuento)</div>}
                                 {item.priceUsd && hasPoRate && <div className="mt-1 text-[10px] font-normal text-slate-500">ARS {poUnitCost(item).toLocaleString('es-AR', { maximumFractionDigits: 2 })}/kg</div>}
                               </td>
                               <td className="p-3 text-right text-slate-900">{item.priceUsd !== undefined && (!item.priceUsd || !hasPoRate) ? '—' : formatPrice(item.quantityOrdered * poUnitCost(item))}</td>
@@ -6279,6 +6305,25 @@ export default function ComprasAdminPage() {
                         >
                           Agregar
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditPoItems([...editPoItems, {
+                              id: null,
+                              productId: null,
+                              rawProductName: "Descuento / Bonificación",
+                              sku: null,
+                              quantityOrdered: 1,
+                              quantityReceived: 0,
+                              unitCost: 0,
+                              status: 'Pendiente',
+                              isNew: true
+                            }]);
+                          }}
+                          className="whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          + Descuento
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -6383,7 +6428,7 @@ export default function ComprasAdminPage() {
                                 <td className="p-3 text-right">
                                   <input
                                     type="number"
-                                    min="0"
+                                    min={item.productId ? "0" : undefined}
                                     step="any"
                                     required
                                     value={item.unitCost}
@@ -6393,8 +6438,13 @@ export default function ComprasAdminPage() {
                                       updated[idx].unitCost = val;
                                       setEditPoItems(updated);
                                     }}
-                                    className="w-28 px-2 py-1 border rounded-lg text-right text-xs font-mono"
+                                    className={`w-28 px-2 py-1 border rounded-lg text-right text-xs font-mono ${!item.productId && item.unitCost < 0 ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : ''}`}
                                   />
+                                  {!item.productId && (
+                                    <span className="mt-0.5 block text-right text-[10px] font-normal text-slate-400">
+                                      {item.unitCost < 0 ? 'Bonificación global' : 'Admite negativo'}
+                                    </span>
+                                  )}
                                   {item.catalogCost && item.catalogCost > 0 && Math.abs(item.catalogCost - item.unitCost) > 0.01 && (
                                     <button
                                       type="button"

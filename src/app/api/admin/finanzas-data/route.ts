@@ -302,12 +302,25 @@ export async function GET(request: Request) {
       }
 
       const ids = allData.map(t=>t.id);
-      const [priorRes, applications, classifications] = await Promise.all([
+      const compOpsQuery = operationsAvailable
+        ? (() => {
+            let q = supabaseAdmin
+              .from('financial_operations')
+              .select('id,operation_type,effective_date,status,version,detail,created_by,created_at,operation_vouchers(voucher_id)')
+              .eq('operation_type', 'partner_equity')
+              .lte('effective_date', endDate);
+            if (startDate) q = q.gte('effective_date', startDate);
+            return q.order('effective_date', { ascending: true }).order('created_at', { ascending: true }).limit(500);
+          })()
+        : Promise.resolve({ data: [] as any[], error: null });
+      const [priorRes, applications, classifications, compOpsRes] = await Promise.all([
         priorBalancesPromise,
         operationsAvailable ? movementApplications(supabaseAdmin, allData) : Promise.resolve(new Map()),
-        movementClassifications(supabaseAdmin, ids)
+        movementClassifications(supabaseAdmin, ids),
+        compOpsQuery
       ]);
       if (priorRes.error) throw priorRes.error;
+      if (compOpsRes.error) throw compOpsRes.error;
       if (startIso && !Array.isArray(priorRes.data)) throw new Error('No se pudo obtener el saldo inicial.');
       (priorRes.data || []).forEach((r: any) => {
         accountBalances[r.account_id] = Number(r.balance) || 0;
@@ -352,10 +365,85 @@ export async function GET(request: Request) {
       });
 
       for(const t of txsWithRunningBalance)Object.assign(t,{classification:classifications.get(t.id)||null});
-      // Reverse to display newest first
-      txsWithRunningBalance.reverse();
 
-      return NextResponse.json({ transactions: txsWithRunningBalance,features:{financialOperations:operationsAvailable} });
+      // Merge non-cash partner expense compensations so they appear in Movimientos without altering cash/bank running balances.
+      const compRows = (compOpsRes.data || [])
+        .filter((op: any) => op.detail?.input?.action === 'reimbursement' && op.detail?.input?.reimbursement_mode === 'compensation')
+        .map((op: any) => {
+          const input = op.detail?.input || {};
+          const amt = Number(input.amount) || 0;
+          const currency = op.detail?.withdrawal_currency === 'USD' ? 'USD' : 'ARS';
+          const partner = String(op.detail?.withdrawal_counterparty || input.counterparty || 'Socio').trim();
+          const refText = String(input.reference || op.detail?.expense_concept || 'Compensación por gasto').trim();
+          const withdrawalRef = String(op.detail?.withdrawal_reference || '').trim();
+          const voucherIds = Array.isArray(op.operation_vouchers) && op.operation_vouchers.length > 0
+            ? op.operation_vouchers
+            : Array.isArray(input.voucher_ids)
+            ? input.voucher_ids.map((voucher_id: string) => ({ voucher_id }))
+            : [];
+          const voucherPending = op.status === 'posted' && voucherIds.length === 0;
+          const effDate = String(op.effective_date || '').slice(0, 10);
+          return {
+            id: `comp-${op.id}`,
+            operation_id: op.id,
+            is_non_cash_compensation: true,
+            voucher_pending: voucherPending,
+            register_id: null,
+            type: 'egreso',
+            category: String(op.detail?.expense_category || input.category || 'Compensación de socio'),
+            sub_category: op.detail?.expense_sub_category || input.sub_category || null,
+            efe_category: op.detail?.expense_efe_category || input.efe_category || null,
+            financial_concept_id: op.detail?.expense_concept_id || input.financial_concept_id || null,
+            business_unit: op.detail?.business_unit || 'ZONO',
+            amount: amt,
+            currency,
+            exchange_rate: 1,
+            payment_method_id: input.payment_method_id || '',
+            financial_account_id: null,
+            reference_id: withdrawalRef || null,
+            notes: input.notes || null,
+            concept: `${refText} · Compensación socio (${partner})`,
+            cost_center_id: null,
+            created_by: op.created_by || '',
+            created_at: `${effDate}T12:00:00.000-03:00`,
+            registered_at: op.created_at,
+            movement_code: withdrawalRef ? `COMP · ${withdrawalRef}` : `COMP-${String(op.id).slice(0, 6).toUpperCase()}`,
+            financial_accounts: { name: 'Compensación socio (sin caja)', type: 'virtual' },
+            cost_centers: null,
+            employees: null,
+            route_sheets: null,
+            recipient_name: partner,
+            applications: withdrawalRef
+              ? [{ id: op.id, kind: 'Extracción', code: withdrawalRef, href: `/admin/finanzas`, amount: amt }]
+              : [],
+            refund_order_pending: false,
+            client_payments: [],
+            supplier_payments: [],
+            running_balance: undefined,
+            classification: null,
+            financial_operations: {
+              id: op.id,
+              operation_type: op.operation_type,
+              version: op.version,
+              status: op.status,
+              detail: op.detail,
+              operation_vouchers: voucherIds,
+            },
+          };
+        });
+
+      const merged = [...txsWithRunningBalance, ...compRows];
+      merged.sort((a: any, b: any) => {
+        const dayA = treasuryToday(new Date(a.created_at));
+        const dayB = treasuryToday(new Date(b.created_at));
+        if (dayA !== dayB) return dayB < dayA ? -1 : 1;
+        const regA = Date.parse(a.registered_at || a.created_at);
+        const regB = Date.parse(b.registered_at || b.created_at);
+        if (regA !== regB) return regB - regA;
+        return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
+      });
+
+      return NextResponse.json({ transactions: merged,features:{financialOperations:operationsAvailable} });
     }
 
     if (action === 'balances') {

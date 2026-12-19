@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {createPrintablePdf} from '@/lib/printablePdf';
 import {
+  applyKmExtraSplit,
   buildFreightReceiptDraft,
   formatReceiptDate,
   formatReceiptKm,
@@ -72,6 +73,7 @@ export default function FreightPaymentReceiptModal({
   const [draft, setDraft] = useState<FreightReceiptDraft>(() => buildFreightReceiptDraft(seed, false));
   const [newCategory, setNewCategory] = useState<ReceiptCategory>('extra');
   const [newServiceIdx, setNewServiceIdx] = useState(0);
+  const [kmSplit, setKmSplit] = useState<Record<string, {totalKm: string; includedKm: string; unitPrice: string}>>({});
   const [busyAction, setBusyAction] = useState<'pdf' | 'image' | 'print' | null>(null);
   const [copiedMode, setCopiedMode] = useState<'image' | 'text' | null>(null);
   const [feedbackError, setFeedbackError] = useState('');
@@ -80,6 +82,7 @@ export default function FreightPaymentReceiptModal({
     setIncludeOthers(false);
     setDraft(buildFreightReceiptDraft(seed, false));
     setNewServiceIdx(0);
+    setKmSplit({});
     setFeedbackError('');
   }, [seed]);
 
@@ -132,6 +135,29 @@ export default function FreightPaymentReceiptModal({
 
   const removeItem = (id: string) => {
     setDraft(prev => ({...prev, items: prev.items.filter(item => item.id !== id)}));
+  };
+
+  const handleApplyKmSplit = (serviceIdx: number) => {
+    const service = draft.services[serviceIdx];
+    if (!service) return;
+    const cfg = kmSplit[service.dispatchId] || {
+      totalKm: service.totalKm ? String(service.totalKm) : '',
+      includedKm: service.includedKm !== null ? String(service.includedKm) : '',
+      unitPrice: service.extraKmRate !== null ? String(service.extraKmRate) : '',
+    };
+    const totalKm = Number(cfg.totalKm);
+    const includedKm = Number(cfg.includedKm);
+    const unitPrice = Number(cfg.unitPrice);
+    if (!Number.isFinite(totalKm) || totalKm <= 0 || !Number.isFinite(includedKm) || includedKm < 0 || totalKm <= includedKm || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+      return;
+    }
+    setDraft(prev => ({
+      ...prev,
+      services: prev.services.map(s =>
+        s.dispatchId === service.dispatchId ? {...s, totalKm, includedKm, extraKmRate: unitPrice} : s
+      ),
+      items: applyKmExtraSplit(prev.items, service, {totalKm, includedKm, unitPrice}),
+    }));
   };
 
   const addItem = () => {
@@ -525,6 +551,106 @@ export default function FreightPaymentReceiptModal({
               ))}
             </div>
 
+            {/* Quick split of extra km from base fare (for agreed-amount dispatches without tariff) */}
+            {draft.services.map((service, sIdx) => {
+              const hasKmItem = draft.items.some(
+                i => i.category === 'km_extra' && i.dispatchCode === service.code && i.included && i.amount > 0
+              );
+              const hasBaseItem = draft.items.some(i => i.id === `${service.dispatchId}:base` && i.amount > 0);
+              if (hasKmItem || !hasBaseItem || !service.totalKm) return null;
+              const cfg = kmSplit[service.dispatchId] || {
+                totalKm: String(service.totalKm),
+                includedKm: service.includedKm !== null ? String(service.includedKm) : '',
+                unitPrice: service.extraKmRate !== null ? String(service.extraKmRate) : '',
+              };
+              const tKm = Number(cfg.totalKm) || 0;
+              const iKm = Number(cfg.includedKm) || 0;
+              const uPrice = Number(cfg.unitPrice) || 0;
+              const previewExcess = Math.round(Math.max(0, tKm - iKm) * 10) / 10;
+              const previewAmount = Math.round(previewExcess * uPrice * 100) / 100;
+              const canSplit = tKm > 0 && cfg.includedKm !== '' && previewExcess > 0 && uPrice > 0;
+              return (
+                <div
+                  key={`split-${service.dispatchId}`}
+                  className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs"
+                >
+                  <p className="font-bold text-indigo-950">
+                    Desglosar km extras sobre base · {service.code}
+                  </p>
+                  <p className="text-[11px] text-indigo-800">
+                    Este viaje tiene importe acordado ({formatReceiptKm(service.totalKm)} km). Si querés discriminar los km
+                    extras en el recibo sin cambiar el total pagado, indicá los km base y el valor/km:
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="text-[11px] font-medium text-indigo-900">
+                      Km totales
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.1"
+                        className={inputCls + ' mt-0.5'}
+                        value={cfg.totalKm}
+                        onChange={e =>
+                          setKmSplit(prev => ({
+                            ...prev,
+                            [service.dispatchId]: {...cfg, totalKm: e.target.value},
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="text-[11px] font-medium text-indigo-900">
+                      Km base
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.1"
+                        placeholder="Ej. 160"
+                        className={inputCls + ' mt-0.5'}
+                        value={cfg.includedKm}
+                        onChange={e =>
+                          setKmSplit(prev => ({
+                            ...prev,
+                            [service.dispatchId]: {...cfg, includedKm: e.target.value},
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="text-[11px] font-medium text-indigo-900">
+                      Valor / km
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="Ej. 2050"
+                        className={inputCls + ' mt-0.5'}
+                        value={cfg.unitPrice}
+                        onChange={e =>
+                          setKmSplit(prev => ({
+                            ...prev,
+                            [service.dispatchId]: {...cfg, unitPrice: e.target.value},
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                  {canSplit && (
+                    <p className="text-[11px] font-semibold text-indigo-900">
+                      Excedente: {formatReceiptKm(previewExcess)} km × {formatReceiptMoney(uPrice)} ={' '}
+                      {formatReceiptMoney(previewAmount)} (se descuenta de la tarifa base)
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!canSplit}
+                    onClick={() => handleApplyKmSplit(sIdx)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45"
+                  >
+                    Aplicar desglose de km extras
+                  </button>
+                </div>
+              );
+            })}
+
             {/* Add custom line */}
             <div className="space-y-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3">
               <p className="text-xs font-semibold text-slate-700">Agregar concepto puntual</p>
@@ -674,6 +800,34 @@ export default function FreightPaymentReceiptModal({
                     {draft.services.map(s => `${s.code} (${formatReceiptDate(s.serviceDate)})`).join(' · ')}
                   </p>
                 </div>
+                {draft.services.some(s => s.totalKm && s.totalKm > 0) && (
+                  <div className="sm:col-span-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                      Kilometraje del recorrido
+                    </p>
+                    <p className="mt-0.5 font-semibold text-slate-800">
+                      {draft.services
+                        .filter(s => s.totalKm && s.totalKm > 0)
+                        .map(s => {
+                          const kmExtras = visibleItems
+                            .filter(i => i.category === 'km_extra' && i.dispatchCode === s.code && i.km && i.km > 0)
+                            .reduce((sum, i) => sum + Number(i.km || 0), 0);
+                          const prefix = multipleLogs ? `${s.code}: ` : '';
+                          if (kmExtras > 0 && s.includedKm !== null) {
+                            return `${prefix}${formatReceiptKm(s.totalKm!)} km totales (${formatReceiptKm(s.includedKm)} km base + ${formatReceiptKm(kmExtras)} km extras)`;
+                          }
+                          if (kmExtras > 0) {
+                            return `${prefix}${formatReceiptKm(s.totalKm!)} km totales (${formatReceiptKm(kmExtras)} km extras)`;
+                          }
+                          if (s.includedKm !== null) {
+                            return `${prefix}${formatReceiptKm(s.totalKm!)} km totales (base hasta ${formatReceiptKm(s.includedKm)} km)`;
+                          }
+                          return `${prefix}${formatReceiptKm(s.totalKm!)} km recorridos`;
+                        })
+                        .join(' · ')}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Breakdown table — ONLY visible non-zero items */}

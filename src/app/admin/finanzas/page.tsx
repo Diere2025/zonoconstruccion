@@ -110,6 +110,9 @@ interface CashTransactionWithRelations {
   classification?: {category:string;concept:string;person:string;destination:string;label:string;detail?:string}|null;
   recipient_name?: string;
   movement_code?:string|null;
+  operation_id?:string|null;
+  is_non_cash_compensation?: boolean;
+  voucher_pending?: boolean;
   applications?:ApplicationReference[];
   refund_order_pending?: boolean;
   treasury_settlement_id?:string|null;
@@ -774,7 +777,7 @@ function FinanceWorkspace() {
     let expenseUsd = 0;
 
     filteredTransactions.forEach(t => {
-      if (isInactiveFinancialMovement(t)) return;
+      if (isInactiveFinancialMovement(t) || t.is_non_cash_compensation) return;
       const amt = Number(t.amount) || 0;
       if (t.currency === 'USD') {
         if (t.type === 'ingreso') incomeUsd += amt;
@@ -1094,9 +1097,13 @@ function FinanceWorkspace() {
                         const formattedAmount = t.currency === 'USD'
                           ? `US$ ${Number(t.amount).toLocaleString('es-AR', { minimumFractionDigits: 2 })}`
                           : formatPrice(t.amount);
-                        const formattedBalance = t.running_balance !== undefined
+                        const formattedBalance = t.running_balance !== undefined && t.running_balance !== null
                           ? (t.currency === 'USD' ? `US$ ${Number(t.running_balance).toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : formatPrice(t.running_balance))
                           : '—';
+                        const openEditorForRow = () =>
+                          t.is_non_cash_compensation && t.operation_id
+                            ? setOperationEditor({kind:'partner_equity',operationId:t.operation_id})
+                            : setOperationEditor({kind:inferOperationType(t),transactionId:t.id});
 
                         return (
                           <React.Fragment key={t.id}>
@@ -1125,7 +1132,7 @@ function FinanceWorkspace() {
                               <tr className={`hover:bg-slate-50/80 transition-colors text-slate-700 ${inactive ? 'opacity-65 bg-slate-50/40' : ''}`}>
                                 {optionalColumns.code && (
                                   <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
-                                    <button type="button" className="text-brand-700 hover:underline" onClick={()=>setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}>{code}</button>
+                                    <button type="button" className="text-brand-700 hover:underline" onClick={openEditorForRow}>{code}</button>
                                   </td>
                                 )}
                                 <td className="py-2 px-3 align-top">
@@ -1145,6 +1152,12 @@ function FinanceWorkspace() {
                                         {inactive && <span className="shrink-0 rounded-md bg-amber-50 border border-amber-200/70 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">{t.reversal_of_transaction_id ? 'Compensación' : 'Anulado'}</span>}
                                         {t.bank_review_status === 'pending' && <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">Sin revisar</span>}
                                         {t.is_imported && <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700" title="Movimiento importado">Importado</span>}
+                                        {t.is_non_cash_compensation && (
+                                          <span className="shrink-0 rounded-md border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-800" title="Compensación contra extracción de socio (no mueve saldo de caja/banco)">Compensación (sin caja)</span>
+                                        )}
+                                        {t.is_non_cash_compensation && t.voucher_pending && t.operation_id && (
+                                          <button type="button" className="shrink-0 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100" title="Abrir la compensación para adjuntar el comprobante" onClick={openEditorForRow}>Pendiente de comprobante</button>
+                                        )}
                                         {supplierVoucherPending(t) && (
                                           <button type="button" className="shrink-0 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100" title="Abrir el pago para cargar el comprobante" onClick={()=>setOperationEditor({kind:'supplier_payment',transactionId:t.id})}>Sin comprobante</button>
                                         )}
@@ -1180,14 +1193,14 @@ function FinanceWorkspace() {
                                 <td className="py-2 px-3 text-right align-top whitespace-nowrap">
                                   <div className="flex justify-end gap-1">
                                     <button
-                                      type="button" disabled={operationsAvailable===false || inactive || Boolean(cancellingTransactionId)}
-                                      onClick={() => setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}
+                                      type="button" disabled={operationsAvailable===false || (!t.is_non_cash_compensation && inactive) || Boolean(cancellingTransactionId)}
+                                      onClick={openEditorForRow}
                                       className="p-1.5 text-slate-400 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition-colors disabled:opacity-40"
-                                      title="Editar movimiento"
+                                      title={t.is_non_cash_compensation ? "Ver compensación / adjuntar comprobante / anular" : "Editar movimiento"}
                                     >
                                       <Edit2 className="w-3.5 h-3.5" />
                                     </button>
-                                    <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false; }}>
+                                    {!t.is_non_cash_compensation && <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false; }}>
                                       <summary aria-label="Más acciones del movimiento" className="cursor-pointer list-none rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"><MoreHorizontal className="h-3.5 w-3.5" /></summary>
                                       <div className="absolute right-0 top-full z-20 mt-1 min-w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
                                         <button type="button" className="block w-full rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50" onClick={()=>setClassificationTransactionId(t.id)}>Ver pago / cambiar clasificación</button>
@@ -1209,13 +1222,13 @@ function FinanceWorkspace() {
                                           <Trash2 className="w-3.5 h-3.5" /> {cancellingTransactionId === t.id ? 'Anulando…' : 'Anular'}
                                         </button>
                                       </div>
-                                    </details>
+                                    </details>}
                                   </div>
                                 </td>
                               </tr>
                               {expandedTransactions[t.id] && <tr className="bg-slate-50/70"><td colSpan={columnCount} className="px-6 py-3">
                                 <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-600">
-                                  <span><b className="text-slate-700">Código:</b> <button type="button" className="font-mono text-brand-700 hover:underline" onClick={()=>setOperationEditor({kind:inferOperationType(t),transactionId:t.id})}>{code}</button></span>
+                                  <span><b className="text-slate-700">Código:</b> <button type="button" className="font-mono text-brand-700 hover:underline" onClick={openEditorForRow}>{code}</button></span>
                                   <span><b className="text-slate-700">Fecha:</b> {currentDate}</span>
                                   <span><b className="text-slate-700">Subcategoría:</b> {t.sub_category || "—"}</span>
                                   <span><b className="text-slate-700">EFE:</b> {t.efe_category || "—"}</span>

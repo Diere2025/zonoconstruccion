@@ -58,7 +58,7 @@ export type ReceiptPlanLike = {
     vehicle?: string;
     companion?: string;
     agreedAmount?: number | null;
-    loads?: Array<{runNumber?: number; zone?: string}>;
+    loads?: Array<{runNumber?: number; zone?: string; plannedKm?: number | null}>;
   };
   actual?: {
     km?: number | null;
@@ -121,6 +121,9 @@ export type ReceiptServiceRef = {
   companion: string;
   allocatedAmount: number;
   loadsSummary: string;
+  totalKm: number | null;
+  includedKm: number | null;
+  extraKmRate: number | null;
 };
 
 export type FreightReceiptSeed = {
@@ -226,6 +229,16 @@ function extraKindLabel(kind: string): string {
   }
 }
 
+function resolveEffectiveKm(plan: ReceiptPlanLike): number | null {
+  const actual = plan.actual?.km;
+  if (actual !== null && actual !== undefined && Number.isFinite(Number(actual)) && Number(actual) > 0) {
+    return round1(Number(actual));
+  }
+  const loads = Array.isArray(plan.planned?.loads) ? plan.planned.loads : [];
+  const planned = loads.reduce((sum, l) => sum + (Number.isFinite(Number(l.plannedKm)) ? Number(l.plannedKm) : 0), 0);
+  return planned > 0 ? round1(planned) : null;
+}
+
 function buildServiceRef(input: ReceiptServiceInput): ReceiptServiceRef {
   const {plan, allocatedAmount} = input;
   const header = one(plan.logistics_dispatches);
@@ -240,6 +253,15 @@ function buildServiceRef(input: ReceiptServiceInput): ReceiptServiceRef {
   const loadsSummary = loads
     .map(l => `R${l.runNumber}${l.zone ? ` · ${l.zone}` : ''}`)
     .join(' / ');
+  const totalKm = resolveEffectiveKm(plan);
+  const includedKm =
+    plan.tariff_snapshot?.includedKm !== null && plan.tariff_snapshot?.includedKm !== undefined && Number.isFinite(Number(plan.tariff_snapshot.includedKm))
+      ? round1(Number(plan.tariff_snapshot.includedKm))
+      : null;
+  const extraKmRate =
+    plan.tariff_snapshot?.extraKm !== null && plan.tariff_snapshot?.extraKm !== undefined && Number(plan.tariff_snapshot.extraKm) > 0
+      ? round2(Number(plan.tariff_snapshot.extraKm))
+      : null;
   return {
     dispatchId: String(plan.dispatch_id || code),
     code,
@@ -250,6 +272,9 @@ function buildServiceRef(input: ReceiptServiceInput): ReceiptServiceRef {
     companion,
     allocatedAmount: round2(Number(allocatedAmount || 0)),
     loadsSummary,
+    totalKm,
+    includedKm,
+    extraKmRate,
   };
 }
 
@@ -376,16 +401,17 @@ function buildItemsForService(input: ReceiptServiceInput, ref: ReceiptServiceRef
   let remainingForBase = round2(gross - extrasSum);
   let tariffKmItem: ReceiptLineItem | null = null;
   const tariff = plan.tariff_snapshot;
-  const actualKm = plan.actual?.km !== null && plan.actual?.km !== undefined ? Number(plan.actual.km) : null;
+  const effectiveKm = ref.totalKm;
   if (
     !hasAgreed &&
     tariff &&
     Number(tariff.extraKm) > 0 &&
     tariff.includedKm !== null &&
     tariff.includedKm !== undefined &&
-    actualKm !== null
+    effectiveKm !== null
   ) {
-    const excessKm = round1(Math.max(0, actualKm - Number(tariff.includedKm)));
+    const baseKm = round1(Number(tariff.includedKm));
+    const excessKm = round1(Math.max(0, effectiveKm - baseKm));
     const excessAmount = round2(excessKm * Number(tariff.extraKm));
     if (excessKm > 0 && excessAmount > 0 && remainingForBase >= excessAmount - 0.01) {
       tariffKmItem = {
@@ -398,7 +424,7 @@ function buildItemsForService(input: ReceiptServiceInput, ref: ReceiptServiceRef
         serviceDate: ref.serviceDate,
         km: excessKm,
         unitPrice: Number(tariff.extraKm),
-        observation: `Excedente sobre ${formatReceiptKm(Number(tariff.includedKm))} km incluidos`,
+        observation: `Recorrido: ${formatReceiptKm(effectiveKm)} km · Base incluida: ${formatReceiptKm(baseKm)} km · Excedente: ${formatReceiptKm(excessKm)} km`,
       };
       remainingForBase = round2(Math.max(0, remainingForBase - excessAmount));
     }
@@ -407,7 +433,19 @@ function buildItemsForService(input: ReceiptServiceInput, ref: ReceiptServiceRef
   const serviceBaseAmount = round2(Math.max(0, remainingForBase));
   if (serviceBaseAmount > 0) {
     const hasCompanion = Boolean(ref.companion && !/sin acompa/i.test(ref.companion));
-    const baseObsParts = [ref.loadsSummary, hasCompanion ? `Incluye acompañante (${ref.companion})` : ''].filter(Boolean);
+    const kmBaseNote =
+      tariffKmItem && ref.includedKm !== null
+        ? `Incluye hasta ${formatReceiptKm(ref.includedKm)} km base`
+        : effectiveKm !== null && ref.includedKm !== null && !hasAgreed
+        ? `Recorrido: ${formatReceiptKm(effectiveKm)} km (dentro de ${formatReceiptKm(ref.includedKm)} km base)`
+        : effectiveKm !== null
+        ? `Recorrido: ${formatReceiptKm(effectiveKm)} km`
+        : '';
+    const baseObsParts = [
+      ref.loadsSummary,
+      kmBaseNote,
+      hasCompanion ? `Incluye acompañante (${ref.companion})` : '',
+    ].filter(Boolean);
     items.push({
       id: `${prefix}:base`,
       category: 'service',
@@ -535,6 +573,65 @@ export function buildFreightReceiptDraft(seed: FreightReceiptSeed, includeOtherM
   };
 }
 
+export function applyKmExtraSplit(
+  items: ReceiptLineItem[],
+  service: ReceiptServiceRef,
+  params: {totalKm: number; includedKm: number; unitPrice: number}
+): ReceiptLineItem[] {
+  const totalKm = round1(Math.max(0, Number(params.totalKm) || 0));
+  const includedKm = round1(Math.max(0, Number(params.includedKm) || 0));
+  const unitPrice = round2(Math.max(0, Number(params.unitPrice) || 0));
+  const excessKm = round1(Math.max(0, totalKm - includedKm));
+  const excessAmount = round2(excessKm * unitPrice);
+  if (excessKm <= 0 || excessAmount <= 0) return items;
+
+  const baseId = `${service.dispatchId}:base`;
+  const kmId = `${service.dispatchId}:tariff_km`;
+  const existingBase = items.find(i => i.id === baseId);
+  const existingKm = items.find(i => i.id === kmId);
+  const combinedBasePool = round2((existingBase?.amount || 0) + (existingKm?.amount || 0));
+  const nextBaseAmount = existingBase ? round2(Math.max(0, combinedBasePool - excessAmount)) : 0;
+
+  const kmObs = `Recorrido: ${formatReceiptKm(totalKm)} km · Base incluida: ${formatReceiptKm(includedKm)} km · Excedente: ${formatReceiptKm(excessKm)} km`;
+  const kmItem: ReceiptLineItem = {
+    id: kmId,
+    category: 'km_extra',
+    label: 'Kilómetros extras',
+    amount: excessAmount,
+    included: true,
+    dispatchCode: service.code,
+    serviceDate: service.serviceDate,
+    km: excessKm,
+    unitPrice,
+    observation: kmObs,
+  };
+
+  const baseNote = `Incluye hasta ${formatReceiptKm(includedKm)} km base`;
+  const updated: ReceiptLineItem[] = [];
+  let insertedKm = false;
+  for (const item of items) {
+    if (item.id === kmId) continue;
+    if (item.id === baseId) {
+      const cleanedObs = (item.observation || '')
+        .split(' · ')
+        .filter(part => part && !/^Recorrido:|^Incluye hasta .* km base$/i.test(part.trim()));
+      cleanedObs.push(baseNote);
+      updated.push({
+        ...item,
+        amount: nextBaseAmount,
+        included: nextBaseAmount > 0,
+        observation: cleanedObs.join(' · '),
+      });
+      updated.push(kmItem);
+      insertedKm = true;
+    } else {
+      updated.push(item);
+    }
+  }
+  if (!insertedKm) updated.push(kmItem);
+  return updated;
+}
+
 export function visibleReceiptItems(items: ReceiptLineItem[]): ReceiptLineItem[] {
   return items.filter(i => i.included && Number.isFinite(i.amount) && Math.round(i.amount * 100) > 0);
 }
@@ -595,7 +692,7 @@ export function formatReceiptText(draft: FreightReceiptDraft): string {
   if (draft.driverNames.length) lines.push(`Chofer: ${draft.driverNames.join(', ')}`);
   if (draft.vehicles.length) lines.push(`Vehículo: ${draft.vehicles.join(', ')}`);
   lines.push(
-    `LOG: ${draft.services.map(s => `${s.code} (${formatReceiptDate(s.serviceDate)})`).join(', ')}`
+    `LOG: ${draft.services.map(s => `${s.code} (${formatReceiptDate(s.serviceDate)}${s.totalKm ? ` · ${formatReceiptKm(s.totalKm)} km` : ''})`).join(', ')}`
   );
 
   lines.push(`────────────────────────`);
