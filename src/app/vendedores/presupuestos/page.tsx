@@ -175,15 +175,10 @@ export default function PresupuestosPage() {
   useEffect(() => {
     async function loadInitialData() {
       try {
-        const { data: userData } = await supabase.auth.getUser();
-        if (!userData.user) return;
-        const userId = userData.user.id;
-        setCurrentUserId(userId);
-
-        // Cargar productos, rol de vendedor, kits y medios de pago en paralelo
-        const [productsRes, sellerRes, kitsRes, payMethodsRes] = await Promise.all([
+        // Cargar auth + productos, kits y medios de pago en paralelo
+        const [authRes, productsRes, kitsRes, payMethodsRes] = await Promise.all([
+          supabase.auth.getUser(),
           supabase.from("products").select("*").eq("is_active", true).order("name"),
-          supabase.from('sellers').select('role, full_name').eq('id', userId).single(),
           supabase.from('kits').select(`
             *,
             kit_items (
@@ -196,15 +191,22 @@ export default function PresupuestosPage() {
           supabase.from('payment_methods').select('id, name, surcharge_percentage, installments').eq('is_active', true).order('surcharge_percentage', { ascending: false })
         ]);
 
+        const userData = authRes.data;
+        if (!userData.user) return;
+        const userId = userData.user.id;
+        setCurrentUserId(userId);
+        const sellerRes = await supabase.from('sellers').select('role, full_name').eq('id', userId).single();
+
         if (payMethodsRes.data) {
           setDbPaymentMethods(payMethodsRes.data);
         }
 
         if (productsRes.data) {
           const rawProducts = productsRes.data;
+          const productById = new Map(rawProducts.map(parent => [parent.id, parent]));
           const productsWithParentPrices = rawProducts.map(p => {
             if (p.parent_id) {
-              const parentProduct = rawProducts.find(parent => parent.id === p.parent_id);
+              const parentProduct = productById.get(p.parent_id);
               if (parentProduct) {
                 return {
                   ...p,

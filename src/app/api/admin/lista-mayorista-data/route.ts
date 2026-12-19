@@ -159,12 +159,45 @@ function buildHistoricalListItems(csvText: string, listNumber: string) {
 export async function GET(request: Request) {
   try {
     const requestedListNumber = new URL(request.url).searchParams.get('listNumber')?.trim();
-    // 1. Descargar BDCosto directamente desde Google Sheets
+    // 1. Descargar Google Sheets y configuraciones de DB en paralelo
     const url = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_COSTS_ID}/gviz/tq?tqx=out:csv&gid=${GID_BD_COSTO}`;
     const historyUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_WHOLESALE_HISTORY_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(WHOLESALE_HISTORY_SHEET)}`;
-    const [csvText, wholesaleHistoryCsv] = await Promise.all([
+    const [
+      csvText,
+      wholesaleHistoryCsv,
+      listSettingsRes,
+      activeDbRes,
+      relationalRes,
+    ] = await Promise.all([
       fetchSpreadsheetCsv(url),
-      fetchSpreadsheetCsv(historyUrl)
+      fetchSpreadsheetCsv(historyUrl),
+      Promise.resolve(
+        supabaseAdmin
+          .from('site_settings')
+          .select('id, value')
+          .like('id', 'wholesale_price_list_%')
+      ).catch((e) => {
+        console.warn('[API Lista Mayorista Data] Warning fetching saved config from DB:', e);
+        return { data: null, error: e };
+      }),
+      Promise.resolve(
+        supabaseAdmin
+          .from('site_settings')
+          .select('value')
+          .eq('id', 'active_wholesale_price_list')
+          .maybeSingle()
+      ).catch((e) => {
+        console.warn('[API Lista Mayorista Data] Warning fetching active config from DB:', e);
+        return { data: null, error: e };
+      }),
+      Promise.resolve(
+        supabaseAdmin
+          .from('wholesale_price_lists')
+          .select('id, list_number, valid_text, is_active, global_discount_corralon_pct, global_discount_dist_pct')
+      ).catch((e) => {
+        console.warn('[API Lista Mayorista Data] Warning fetching relational lists:', e);
+        return { data: null, error: e };
+      }),
     ]);
     const lines = csvText.split('\n');
 
@@ -351,11 +384,7 @@ export async function GET(request: Request) {
     const relationalLists = new Map<string, WholesaleListRecord>();
     let activeDbConfig: SavedWholesaleListConfig | null = null;
     try {
-      const { data: listSettings } = await supabaseAdmin
-        .from('site_settings')
-        .select('id, value')
-        .like('id', 'wholesale_price_list_%');
-
+      const listSettings = listSettingsRes.data;
       listSettings?.forEach((setting: { id: string; value: string }) => {
         try {
           const config = JSON.parse(setting.value) as SavedWholesaleListConfig;
@@ -366,11 +395,7 @@ export async function GET(request: Request) {
         }
       });
 
-      const { data: activeDbData } = await supabaseAdmin
-        .from('site_settings')
-        .select('value')
-        .eq('id', 'active_wholesale_price_list')
-        .maybeSingle();
+      const activeDbData = activeDbRes.data;
       if (activeDbData?.value) {
         activeDbConfig = JSON.parse(activeDbData.value) as SavedWholesaleListConfig;
         if (activeDbConfig?.listNumber) {
@@ -378,7 +403,7 @@ export async function GET(request: Request) {
         }
       }
     } catch (e) {
-      console.warn('[API Lista Mayorista Data] Warning fetching saved config from DB:', e);
+      console.warn('[API Lista Mayorista Data] Warning parsing saved config from DB:', e);
     }
 
     // Lista 12 siempre conserva la membresía completa proveniente de LISTAS.
@@ -397,17 +422,10 @@ export async function GET(request: Request) {
 
     // Las instalaciones más antiguas pueden tener listas sólo en las tablas
     // relacionales; incluirlas también mantiene disponible, por ejemplo, Lista 12.
-    try {
-      const { data: relationalRows, error: relationalError } = await supabaseAdmin
-        .from('wholesale_price_lists')
-        .select('id, list_number, valid_text, is_active, global_discount_corralon_pct, global_discount_dist_pct');
-      if (!relationalError) {
-        (relationalRows as WholesaleListRecord[] | null)?.forEach((list) => {
-          relationalLists.set(String(list.list_number), list);
-        });
-      }
-    } catch (e) {
-      console.warn('[API Lista Mayorista Data] Warning fetching relational lists:', e);
+    if (!relationalRes.error) {
+      (relationalRes.data as WholesaleListRecord[] | null)?.forEach((list) => {
+        relationalLists.set(String(list.list_number), list);
+      });
     }
 
     const activeListNumber = String(activeDbConfig?.listNumber || '');

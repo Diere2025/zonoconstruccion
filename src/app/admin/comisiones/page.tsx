@@ -184,61 +184,10 @@ export default function SellerCommissionsPage() {
     setRefreshing(true);
     setError(null);
     try {
-      // 1. Fetch Config from database if exists
-      const { data: configData, error: configError } = await supabase
-        .from("seller_commission_configs")
-        .select("*")
-        .eq("is_active", true)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (configError) throw configError;
-      setConfig(configData?.rules ?? DEFAULT_COMMISSION_CONFIG);
-
-      // Fetch only delivered orders whose effective delivery date falls in the selected month.
       const startDateStr = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`;
       const lastDay = new Date(selectedYear, selectedMonth, 0).getDate();
       const endDateStr = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
-
-      const { data: idRows, error: idErr } = await supabase.rpc("get_commission_order_ids", {
-        p_from: startDateStr,
-        p_to: endDateStr,
-      });
-      if (idErr) throw idErr;
-
-      const orderIds: string[] = (idRows || []).map((r: any) => r.order_id).filter(Boolean);
-      const allDeliveredOrders: any[] = [];
-      const batchSize = 150;
       const step = 1000;
-
-      for (let i = 0; i < orderIds.length; i += batchSize) {
-        const batchIds = orderIds.slice(i, i + batchSize);
-        const { data: pageData, error: pageErr } = await supabase
-          .from("orders")
-          .select(`
-            id,
-            legacy_code,
-            order_date,
-            initial_delivery_date,
-            customer_name,
-            total_amount,
-            totals,
-            status,
-            category,
-            seller_id,
-            freight_type,
-            payment_method_id,
-            order_items ( id, product_id, product_name, quantity, unit_price, subtotal ),
-            deliveries ( delivery_date, real_delivery_date, status, route_sheets ( id, delivery_date, status ) )
-          `)
-          .in("id", batchIds);
-
-        if (pageErr) throw pageErr;
-        if (pageData && pageData.length > 0) {
-          allDeliveredOrders.push(...pageData);
-        }
-      }
 
       const loadProducts = async () => {
         const data: any[] = [];
@@ -250,13 +199,65 @@ export default function SellerCommissionsPage() {
           if (!page.data || page.data.length < step) return { data };
         }
       };
-      const [sellersRes, exchangesRes, productsRes] = await Promise.all([
+
+      // Wave 1: run config, order IDs RPC, sellers, exchanges, and products all in parallel
+      const [configRes, idRes, sellersRes, exchangesRes, productsRes] = await Promise.all([
+        supabase
+          .from("seller_commission_configs")
+          .select("*")
+          .eq("is_active", true)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase.rpc("get_commission_order_ids", {
+          p_from: startDateStr,
+          p_to: endDateStr,
+        }),
         supabase.from("sellers").select("id, full_name, email").order("full_name").order("id"),
         supabase.from("returns_exchanges").select("id, order_id, type, status"),
-        loadProducts()
+        loadProducts(),
       ]);
 
+      if (configRes.error) throw configRes.error;
+      if (idRes.error) throw idRes.error;
       if (sellersRes.error) throw sellersRes.error;
+      setConfig(configRes.data?.rules ?? DEFAULT_COMMISSION_CONFIG);
+
+      // Wave 2: fetch all delivered order batches in parallel
+      const orderIds: string[] = (idRes.data || []).map((r: any) => r.order_id).filter(Boolean);
+      const batchSize = 150;
+      const batches: string[][] = [];
+      for (let i = 0; i < orderIds.length; i += batchSize) {
+        batches.push(orderIds.slice(i, i + batchSize));
+      }
+
+      const orderPages = await Promise.all(
+        batches.map(async (batchIds) => {
+          const { data: pageData, error: pageErr } = await supabase
+            .from("orders")
+            .select(`
+              id,
+              legacy_code,
+              order_date,
+              initial_delivery_date,
+              customer_name,
+              total_amount,
+              totals,
+              status,
+              category,
+              seller_id,
+              freight_type,
+              payment_method_id,
+              order_items ( id, product_id, product_name, quantity, unit_price, subtotal ),
+              deliveries ( delivery_date, real_delivery_date, status, route_sheets ( id, delivery_date, status ) )
+            `)
+            .in("id", batchIds);
+          if (pageErr) throw pageErr;
+          return pageData || [];
+        })
+      );
+
+      const allDeliveredOrders = orderPages.flat();
       setOrders(allDeliveredOrders);
       setSellers(sellersRes.data || []);
       setExchanges(exchangesRes.data || []);

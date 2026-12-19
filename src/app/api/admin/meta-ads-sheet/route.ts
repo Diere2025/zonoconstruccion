@@ -271,9 +271,25 @@ export async function GET(request: Request) {
     }
 
     if (tab === 'history') {
-      // 2. Fetch historical metrics from 'CálculoParaEERR'
+      // 2. Fetch historical sheet, Meta Graph API insights, and ERP daily totals in parallel
       const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('CálculoParaEERR')}`;
-      const csvText = await fetchSpreadsheetCsv(url);
+      const zonoToken = process.env.META_ZONO_ACCESS_TOKEN;
+      const zonoVersion = process.env.META_ZONO_API_VERSION || 'v24.0';
+
+      const [csvText, zonoSettled, erpRpcResult] = await Promise.all([
+        fetchSpreadsheetCsv(url),
+        zonoToken
+          ? Promise.allSettled(
+              zonoAccounts.map(acc => fetchZonoDailyCampaignInsights(acc, dateFrom, dateTo, zonoToken, zonoVersion))
+            )
+          : Promise.resolve(null),
+        Promise.resolve(
+          supabaseAdmin.rpc('get_daily_orders_totals', {
+            p_from: dateFrom,
+            p_to: dateTo,
+          })
+        ).catch((err) => ({ data: null, error: err })),
+      ]);
       const rows = parseCSV(csvText);
 
       const parsedHistory: any[] = [];
@@ -433,15 +449,10 @@ export async function GET(request: Request) {
         });
       });
 
-      // Also fetch ARS accounts (1-ZONO, 2-ZONO, 3-ZONO) daily campaign insights from Meta Graph API
+      // Also process ARS accounts (1-ZONO, 2-ZONO, 3-ZONO) daily campaign insights from Meta Graph API
       const zonoWarnings: string[] = [];
-      const zonoToken = process.env.META_ZONO_ACCESS_TOKEN;
-      if (zonoToken) {
-        const zonoVersion = process.env.META_ZONO_API_VERSION || 'v24.0';
-        const settled = await Promise.allSettled(
-          zonoAccounts.map(acc => fetchZonoDailyCampaignInsights(acc, dateFrom, dateTo, zonoToken, zonoVersion))
-        );
-        settled.forEach((result, index) => {
+      if (zonoSettled) {
+        zonoSettled.forEach((result, index) => {
           const acc = zonoAccounts[index];
           if (result.status === 'rejected') {
             const msg = result.reason instanceof Error ? result.reason.message : `No se pudo leer ${acc.name}`;
@@ -498,28 +509,18 @@ export async function GET(request: Request) {
       // Sort chronological descending
       parsedHistory.sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
 
-      // Query daily ERP Order totals for the EXACT date range via SQL RPC
+      // Map daily ERP Order totals fetched in parallel above
       const erpDayMap: Record<string, { revenue: number; count: number }> = {};
-
-      try {
-        const { data, error } = await supabaseAdmin.rpc('get_daily_orders_totals', {
-          p_from: dateFrom,
-          p_to: dateTo,
-        });
-
-        if (error) {
-          console.error('Error fetching ERP orders for ROAS:', error);
-        } else {
-          for (const row of (data || []) as Array<{ order_date: string; revenue: number | string; orders_count: number }>) {
-            if (!row.order_date) continue;
-            erpDayMap[row.order_date] = {
-              revenue: Number(row.revenue) || 0,
-              count: Number(row.orders_count) || 0,
-            };
-          }
+      if (erpRpcResult.error) {
+        console.error('Error fetching ERP orders for ROAS:', erpRpcResult.error);
+      } else {
+        for (const row of (erpRpcResult.data || []) as Array<{ order_date: string; revenue: number | string; orders_count: number }>) {
+          if (!row.order_date) continue;
+          erpDayMap[row.order_date] = {
+            revenue: Number(row.revenue) || 0,
+            count: Number(row.orders_count) || 0,
+          };
         }
-      } catch (err) {
-        console.error('Error fetching ERP orders for ROAS:', err);
       }
 
       // Build daily timeline list
