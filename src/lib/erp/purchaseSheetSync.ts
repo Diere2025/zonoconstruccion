@@ -1084,16 +1084,20 @@ async function pushPurchaseOrdersToBook(
     return s;
   }
 
-  const sheetOCMap = new Map<string, { rowNumber: number; oc_code: string; items: Array<{ rowNumber: number; productName: string }> }>();
+  const sheetOCMap = new Map<string, { rowNumber: number; oc_code: string; rawDate: string; rawSupplier: string; items: Array<{ rowNumber: number; productName: string }> }>();
   let lastOCRow = 1;
   for (let i = 1; i < (ocRows || []).length; i++) {
     const r = ocRows[i];
     const code = String(r?.[0] || '').trim();
     if (!code) continue;
+    const rawDate = String(r?.[1] || '').trim();
+    const rawSupplier = String(r?.[2] || '').trim();
     lastOCRow = i + 1;
     sheetOCMap.set(code, {
       rowNumber: i + 1,
       oc_code: code,
+      rawDate,
+      rawSupplier,
       items: [],
     });
   }
@@ -1180,12 +1184,13 @@ async function pushPurchaseOrdersToBook(
     const supplierName = getSheetSupplierName(erpOC.supplier?.name || '');
     const allItems: any[] = erpOC.purchase_order_items || [];
 
-    if (!existingSheetOC) {
+    const isPlaceholderRow = existingSheetOC && !existingSheetOC.rawDate && !existingSheetOC.rawSupplier && existingSheetOC.items.length === 0;
+    if (!existingSheetOC || isPlaceholderRow) {
       if (erpOC.status === 'Cancelado') continue;
       const activeItems = allItems.filter(i => i.status !== 'Cancelado');
       if (!activeItems.length) continue;
 
-      const rOC = nextOCRow++;
+      const rOC = isPlaceholderRow ? existingSheetOC.rowNumber : nextOCRow++;
       if (aquafort) {
         // Aquafort 'OCs' uses VSTACK formulas in H1 and I1; only write A:G.
         sheetUpdates.push({
@@ -1228,6 +1233,14 @@ async function pushPurchaseOrdersToBook(
         pushedItemsCount++;
       }
     } else {
+      const existingIso = parseDDMMYYYY(existingSheetOC.rawDate);
+      const erpIso = String(erpOC.order_date || '').slice(0, 10);
+      if (existingIso && /^\d{4}-\d{2}-\d{2}$/.test(erpIso)) {
+        const diffDays = Math.abs(Date.parse(existingIso + 'T00:00:00Z') - Date.parse(erpIso + 'T00:00:00Z')) / 86400000;
+        if (diffDays > 60) {
+          throw new Error(`El código ${ocCode} ya existe en '${ocTab}' con fecha ${existingSheetOC.rawDate}. Usá el siguiente número libre de la serie.`);
+        }
+      }
       const rOC = existingSheetOC.rowNumber;
       sheetUpdates.push({
         range: `'${ocTab}'!B${rOC}:G${rOC}`,
