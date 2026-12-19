@@ -4764,24 +4764,15 @@ export default function ComprasAdminPage() {
           description: 'Órdenes, abastecimiento, proveedores y control de costos.'
         };
 
-  const suggestNextPoCode = (supplierId?: string) => {
-    const sup = suppliers.find(s => s.id === supplierId);
-    const isAquafort = (sup?.business_unit || '').trim().toLowerCase() === 'aquafort';
-    const aquafortSupplierIds = new Set(
-      suppliers.filter(s => (s.business_unit || '').trim().toLowerCase() === 'aquafort').map(s => s.id)
-    );
-    let maxNum = isAquafort ? 852 : 0;
+  const suggestNextPoCode = () => {
+    let maxNum = 3999;
     for (const po of purchaseOrders) {
       const m = String(po.oc_code || '').trim().match(/^OP(\d+)$/i);
       if (!m) continue;
       const num = parseInt(m[1], 10);
-      const poIsAquafort = aquafortSupplierIds.has(po.supplier_id) || String(po.notes || '').includes('[Planilla OC Aquafort]');
-      if (isAquafort ? poIsAquafort : !poIsAquafort) {
-        if (num > maxNum) maxNum = num;
-      }
+      if (num > maxNum) maxNum = num;
     }
-    const nextNum = maxNum > 0 ? maxNum + 1 : purchaseOrders.length + 1;
-    return `OP${String(nextNum).padStart(6, '0')}`;
+    return `OP${String(maxNum + 1).padStart(6, '0')}`;
   };
 
   return (
@@ -4974,7 +4965,7 @@ export default function ComprasAdminPage() {
                 setPoSupplierId("");
                 setPoExchangeRate('');
                 setPoPlasticPrices(null);
-                setPoCode(suggestNextPoCode(""));
+                setPoCode(suggestNextPoCode());
                 setPoPaymentCondition("Efectivo");
                 setPoPaymentTermDays("0");
                 setPoEstimatedDeliveryDate("");
@@ -5811,7 +5802,6 @@ export default function ComprasAdminPage() {
                                   }
                                   setPoSupplierId(s.id);
                                   setPoSupplierSearchText(s.name);
-                                  setPoCode(suggestNextPoCode(s.id));
                                   setIsPoSupplierDropdownOpen(false);
                                 }}
                                 className="w-full text-left px-3 py-2 text-xs font-bold hover:bg-brand-50 hover:text-brand-700 text-slate-700 transition-colors flex items-center justify-between cursor-pointer"
