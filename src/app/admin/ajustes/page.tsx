@@ -118,34 +118,41 @@ export default function AjustesPage() {
     async function loadData() {
       setLoading(true);
       try {
-        // Fetch all products with pagination loop to bypass default Supabase 1000 items limit
-        let allProducts: Product[] = [];
-        let from = 0;
-        const step = 1000;
-        while (true) {
-          const { data, error } = await supabase
-            .from('products')
-            .select('*')
-            .order('name')
-            .range(from, from + step - 1);
-          if (error || !data || data.length === 0) break;
-          allProducts.push(...data);
-          if (data.length < step) break;
-          from += step;
-        }
+        const fetchAllProducts = async () => {
+          const all: Product[] = [];
+          const step = 1000;
+          for (let from = 0; ; from += step) {
+            const { data, error } = await supabase
+              .from('products')
+              .select('*')
+              .order('name')
+              .range(from, from + step - 1);
+            if (error || !data || data.length === 0) break;
+            all.push(...data);
+            if (data.length < step) break;
+          }
+          return all;
+        };
 
         const [
+          allProducts,
           pmRes,
           sellersRes,
           linesRes,
           mediumsRes,
-          sourcesRes
+          sourcesRes,
+          settingsRes,
         ] = await Promise.all([
+          fetchAllProducts(),
           supabase.from('payment_methods').select('*').order('name'),
           supabase.from("sellers").select("id, full_name, role, is_active").order("full_name"),
           supabase.from("phone_lines").select("*, seller_phone_lines(seller_id)").order("name"),
           supabase.from("order_mediums").select("*").order("name"),
-          supabase.from("advertising_sources").select("*").order("name")
+          supabase.from("advertising_sources").select("*").order("name"),
+          supabase
+            .from('site_settings')
+            .select('*')
+            .in('id', ['landing_categories', 'tanques_categories', 'landing_hero_product_id', 'about_image_url']),
         ]);
 
         if (allProducts.length > 0) setProducts(allProducts);
@@ -155,12 +162,7 @@ export default function AjustesPage() {
         if (mediumsRes.data) setOrderMediums(mediumsRes.data);
         if (sourcesRes.data) setAdvertisingSources(sortAdvertisingSources(sourcesRes.data));
 
-        // Fetch site settings
-        const { data: settingsData } = await supabase
-          .from('site_settings')
-          .select('*')
-          .in('id', ['landing_categories', 'tanques_categories', 'landing_hero_product_id', 'about_image_url']);
-
+        const settingsData = settingsRes.data;
         if (settingsData) {
           const landingProd = settingsData.find(s => s.id === 'landing_hero_product_id');
           const aboutImg = settingsData.find(s => s.id === 'about_image_url');

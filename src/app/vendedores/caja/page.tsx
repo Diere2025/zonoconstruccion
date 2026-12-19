@@ -101,113 +101,92 @@ export default function CajaDiariaPage() {
       const localISOTime = (new Date(now.getTime() - tzOffset)).toISOString().slice(0, 16);
       setTxCreatedAt(localISOTime);
 
-      // 1. Obtener usuario
-      const { data: { user } } = await supabase.auth.getUser();
+      // Wave 1: auth + catálogos + caja abierta en paralelo
+      const [
+        { data: { user } },
+        { data: pms },
+        { data: ccs },
+        { data: cls },
+        { data: sups },
+        { data: registers },
+      ] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase.from('payment_methods').select('*').eq('is_active', true),
+        supabase.from('cost_centers').select('*').eq('is_active', true).order('name'),
+        supabase.from('clients').select('id, business_name').order('business_name'),
+        supabase.from('suppliers').select('id, name').order('name'),
+        supabase.from('cash_registers').select('*').eq('status', 'Abierta').order('opened_at', { ascending: false }),
+      ]);
       if (!user) return;
       setUserId(user.id);
 
-      // Obtener nombre del vendedor
-      const { data: seller } = await supabase
-        .from('sellers')
-        .select('full_name')
-        .eq('id', user.id)
-        .maybeSingle();
-      if (seller) {
-        setUserFullName(seller.full_name);
-      }
-
-      // 2. Obtener metodos de pago
-      const { data: pms } = await supabase
-        .from('payment_methods')
-        .select('*')
-        .eq('is_active', true);
       if (pms) {
         setPaymentMethods(pms);
-        // Default to cash method if present
         const cashMethod = pms.find(p => /efectivo|^contado$/i.test(p.name || "") || p.id === 'a3a890a8-b677-4b7b-8ffb-d36c2e7b5ad3');
         if (cashMethod) setTxPaymentMethod(cashMethod.id);
         else if (pms.length > 0) setTxPaymentMethod(pms[0].id);
       }
 
-      // 3. Obtener centros de costo
-      const { data: ccs } = await supabase
-        .from('cost_centers')
-        .select('*')
-        .eq('is_active', true)
-        .order('name');
       if (ccs) {
         setCostCenters(ccs);
-        // Pre-select 'LOG' or 'ADM' if found, otherwise first one
         const preSelected = ccs.find(c => c.code === 'LOG') || ccs.find(c => c.code === 'ADM') || ccs[0];
         if (preSelected) setTxCostCenterId(preSelected.id);
       }
 
-      // 4. Obtener clientes y proveedores para conciliación
-      const { data: cls } = await supabase
-        .from('clients')
-        .select('id, business_name')
-        .order('business_name');
       if (cls) setClients(cls);
-
-      const { data: sups } = await supabase
-        .from('suppliers')
-        .select('id, name')
-        .order('name');
       if (sups) setSuppliers(sups);
 
-      // 5. Buscar caja abierta activa
-      const { data: registers } = await supabase
-        .from('cash_registers')
-        .select('*')
-        .eq('status', 'Abierta')
-        .order('opened_at', { ascending: false });
+      const currentReg = registers && registers.length > 0 ? registers[0] : null;
+      setActiveRegister(currentReg);
 
-      if (registers && registers.length > 0) {
-        const currentReg = registers[0];
-        setActiveRegister(currentReg);
+      // Wave 2: nombre del vendedor + transacciones de la caja abierta en paralelo
+      const [{ data: seller }, txsRes] = await Promise.all([
+        supabase.from('sellers').select('full_name').eq('id', user.id).maybeSingle(),
+        currentReg
+          ? supabase
+              .from('cash_transactions')
+              .select('*, cost_centers(*), payment_methods(name)')
+              .eq('register_id', currentReg.id)
+              .order('created_at', { ascending: false })
+          : Promise.resolve({ data: null }),
+      ]);
+      if (seller) {
+        setUserFullName(seller.full_name);
+      }
 
-        // Cargar transacciones de la caja
-        const { data: txs } = await supabase
-          .from('cash_transactions')
-          .select('*, cost_centers(*), payment_methods(name)')
-          .eq('register_id', currentReg.id)
-          .order('created_at', { ascending: false });
+      const txs = txsRes.data;
+      if (currentReg && txs && txs.length > 0) {
+        const txIds = txs.map(t => t.id);
 
-        if (txs && txs.length > 0) {
-          const txIds = txs.map(t => t.id);
-
-          const { data: cp } = await supabase
+        // Wave 3: conciliaciones de clientes y proveedores en paralelo
+        const [{ data: cp }, { data: sp }] = await Promise.all([
+          supabase
             .from('client_payments')
             .select('id, cash_transaction_id, client_id, order_id, clients(business_name), orders(customer_name, order_date, total_amount)')
-            .in('cash_transaction_id', txIds);
-
-          const { data: sp } = await supabase
+            .in('cash_transaction_id', txIds),
+          supabase
             .from('supplier_payments')
             .select('id, cash_transaction_id, supplier_id, purchase_id, suppliers(name), supplier_purchases!supplier_payments_purchase_id_fkey(invoice_number, total_amount)')
-            .in('cash_transaction_id', txIds);
+            .in('cash_transaction_id', txIds),
+        ]);
 
-          const cpMap: Record<string, any> = {};
-          if (cp) {
-            cp.forEach(p => {
-              if (p.cash_transaction_id) cpMap[p.cash_transaction_id] = p;
-            });
-          }
-
-          const spMap: Record<string, any> = {};
-          if (sp) {
-            sp.forEach(p => {
-              if (p.cash_transaction_id) spMap[p.cash_transaction_id] = p;
-            });
-          }
-
-          setReconciliations({ clientPayments: cpMap, supplierPayments: spMap });
-          setTransactions(txs as any);
-        } else {
-          setTransactions([]);
-          setReconciliations({ clientPayments: {}, supplierPayments: {} });
+        const cpMap: Record<string, any> = {};
+        if (cp) {
+          cp.forEach(p => {
+            if (p.cash_transaction_id) cpMap[p.cash_transaction_id] = p;
+          });
         }
+
+        const spMap: Record<string, any> = {};
+        if (sp) {
+          sp.forEach(p => {
+            if (p.cash_transaction_id) spMap[p.cash_transaction_id] = p;
+          });
+        }
+
+        setReconciliations({ clientPayments: cpMap, supplierPayments: spMap });
+        setTransactions(txs as any);
       } else {
-        setActiveRegister(null);
         setTransactions([]);
         setReconciliations({ clientPayments: {}, supplierPayments: {} });
       }

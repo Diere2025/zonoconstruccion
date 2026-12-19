@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { formatPrice } from "@/lib/utils";
 import { 
@@ -134,6 +134,8 @@ export default function CapitalEstancadoPage() {
     fetchData();
   }, [periodDays]);
 
+  const productsCacheRef = useRef<Product[] | null>(null);
+
   const fetchData = async () => {
     setLoading(true);
     setError(null);
@@ -143,49 +145,55 @@ export default function CapitalEstancadoPage() {
       const cutoffDate = new Date(now.getTime() - periodDays * 24 * 60 * 60 * 1000);
       const cutoffStr = cutoffDate.toISOString().split("T")[0];
 
-      // 2. Fetch Products & Order Items in parallel
-      const [productsRes] = await Promise.all([
-        supabase
-          .from("products")
-          .select("id, name, sku, category, price, cost_price, stock_current, stock_physical, stock_reserved, is_active, is_on_sale, image_url, brand, is_insumo, insumo_use, production_type, mapped_real_product_id, created_at")
-          .eq("is_active", true)
+      // 2. Fetch Products (cached across period switches) & Order Items in parallel
+      const fetchOrderItems = async () => {
+        const fetchedOrderItems: OrderItem[] = [];
+        let afterDate: string | null = null;
+        let afterOrder: string | null = null;
+        let afterItem: string | null = null;
+        let hasMore = true;
+
+        while (hasMore) {
+          const itemsRes = await supabase.rpc("get_capital_estancado_sales", {
+            p_from: cutoffStr,
+            p_after_date: afterDate,
+            p_after_order: afterOrder,
+            p_after_item: afterItem,
+          });
+          if (itemsRes.error) throw itemsRes.error;
+          const rows = (itemsRes.data || []) as Array<{
+            id: string; order_id: string; product_id: string | null; product_name: string;
+            quantity: number; unit_price: number; subtotal: number; order_date: string; order_status: string;
+          }>;
+          for (const r of rows) {
+            fetchedOrderItems.push({
+              id: r.id, order_id: r.order_id, product_id: r.product_id, product_name: r.product_name,
+              quantity: Number(r.quantity) || 0, unit_price: Number(r.unit_price) || 0, subtotal: Number(r.subtotal) || 0,
+              orders: { id: r.order_id, order_date: r.order_date, status: r.order_status },
+            } as unknown as OrderItem);
+          }
+          if (rows.length < 1000) { hasMore = false; } else {
+            const last = rows[rows.length - 1];
+            afterDate = last.order_date; afterOrder = last.order_id; afterItem = last.id;
+          }
+        }
+        return fetchedOrderItems;
+      };
+
+      const [productsRes, fetchedOrderItems] = await Promise.all([
+        productsCacheRef.current
+          ? Promise.resolve({ data: productsCacheRef.current, error: null })
+          : supabase
+              .from("products")
+              .select("id, name, sku, category, price, cost_price, stock_current, stock_physical, stock_reserved, is_active, is_on_sale, image_url, brand, is_insumo, insumo_use, production_type, mapped_real_product_id, created_at")
+              .eq("is_active", true),
+        fetchOrderItems(),
       ]);
 
       if (productsRes.error) throw productsRes.error;
       const fetchedProducts: Product[] = productsRes.data || [];
+      productsCacheRef.current = fetchedProducts;
       setProducts(fetchedProducts);
-
-      // Cursor-paged query reading orders by date first
-      const fetchedOrderItems: OrderItem[] = [];
-      let afterDate: string | null = null;
-      let afterOrder: string | null = null;
-      let afterItem: string | null = null;
-      let hasMore = true;
-
-      while (hasMore) {
-        const itemsRes = await supabase.rpc("get_capital_estancado_sales", {
-          p_from: cutoffStr,
-          p_after_date: afterDate,
-          p_after_order: afterOrder,
-          p_after_item: afterItem,
-        });
-        if (itemsRes.error) throw itemsRes.error;
-        const rows = (itemsRes.data || []) as Array<{
-          id: string; order_id: string; product_id: string | null; product_name: string;
-          quantity: number; unit_price: number; subtotal: number; order_date: string; order_status: string;
-        }>;
-        for (const r of rows) {
-          fetchedOrderItems.push({
-            id: r.id, order_id: r.order_id, product_id: r.product_id, product_name: r.product_name,
-            quantity: Number(r.quantity) || 0, unit_price: Number(r.unit_price) || 0, subtotal: Number(r.subtotal) || 0,
-            orders: { id: r.order_id, order_date: r.order_date, status: r.order_status },
-          } as unknown as OrderItem);
-        }
-        if (rows.length < 1000) { hasMore = false; } else {
-          const last = rows[rows.length - 1];
-          afterDate = last.order_date; afterOrder = last.order_id; afterItem = last.id;
-        }
-      }
       setOrderItems(fetchedOrderItems);
     } catch (err: any) {
       console.error("Error fetching capital estancado data:", err);
