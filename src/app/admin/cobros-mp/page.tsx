@@ -133,6 +133,16 @@ type UserRole = 'admin' | 'administracion' | 'logistica' | 'seller' | 'fletero';
 let cachedCobrosRole: UserRole | null = null;
 let cachedCobrosName: string | null = null;
 
+const MP_INT_FORMATTER = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+const MP_DEC_FORMATTER = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const MP_ARG_ISO_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+const MP_ARG_WEEKDAY_MONTH = new Intl.DateTimeFormat('es-AR', {
+  timeZone: 'America/Argentina/Buenos_Aires',
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+});
+
 async function fetchCobrosData(input: string, init?: RequestInit) {
   const { data: { session } } = await supabase.auth.getSession();
   const headers = new Headers(init?.headers);
@@ -187,6 +197,15 @@ export default function CobrosMercadoPagoPage() {
 
   // Filters (Synchronously aligned with detected role)
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => {
+    if (!search.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
   const [selectedAccountId, setSelectedAccountId] = useState('ALL');
   const [paymentView, setPaymentView] = useState<'list' | 'columns'>('list');
   const [selectedType, setSelectedType] = useState<string>(() => {
@@ -215,6 +234,15 @@ export default function CobrosMercadoPagoPage() {
   const [accountIncome,setAccountIncome]=useState<AccountIncome[]>([]);
   const [dailyAliases, setDailyAliases] = useState<DailyAliases | null>();
   const paymentsRequestRef = useRef(0);
+  const metaLoadedRef = useRef(false);
+  const monthlyLoadedRef = useRef(false);
+  useEffect(() => {
+    metaLoadedRef.current = false;
+    monthlyLoadedRef.current = false;
+  }, [currentUserRole]);
+  const lastRefreshAtRef = useRef(0);
+  const orderSearchRequestRef = useRef(0);
+  const orderSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showHidden, setShowHidden] = useState(false);
   const [hideInternal, setHideInternal] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -288,29 +316,31 @@ export default function CobrosMercadoPagoPage() {
   const formatMPAmount = useCallback((amount: number | string) => {
     const num = typeof amount === 'number' ? amount : parseFloat(String(amount).replace(/[^0-9.-]+/g, '')) || 0;
     const hasDecimals = num % 1 !== 0;
-    return `$ ${num.toLocaleString('es-AR', {
-      minimumFractionDigits: hasDecimals ? 2 : 0,
-      maximumFractionDigits: 2
-    })}`;
+    return `$ ${(hasDecimals ? MP_DEC_FORMATTER : MP_INT_FORMATTER).format(num)}`;
   }, []);
+
+  const accountLookupMap = useMemo(() => {
+    const map = new Map<string, MPAccount>();
+    for (const a of accounts) {
+      if (a.id) map.set(a.id.toLowerCase(), a);
+      if (a.name) map.set(a.name.toLowerCase(), a);
+      if (a.alias) map.set(a.alias.toLowerCase(), a);
+    }
+    return map;
+  }, [accounts]);
 
   // Account Display Resolver (Resolves Alias, Name, Color)
   const getAccountDisplay = useCallback((accountNameOrId: string, accountId?: string) => {
     const clean = (accountNameOrId || '').toLowerCase().trim();
     const cleanId = (accountId || '').toLowerCase().trim();
-    const acc = accounts.find(a =>
-      (cleanId && a.id.toLowerCase() === cleanId) ||
-      a.id.toLowerCase() === clean ||
-      a.name.toLowerCase() === clean ||
-      (a.alias && a.alias.toLowerCase() === clean)
-    );
+    const acc = (cleanId ? accountLookupMap.get(cleanId) : undefined) || (clean ? accountLookupMap.get(clean) : undefined);
     return {
       displayName: acc?.alias || acc?.name || accountNameOrId || 'diegozono.mp',
       fullName: acc?.name || accountNameOrId || 'Cuenta MP3',
       alias: acc?.alias || 'diegozono.mp',
       color: acc?.color || '#0069ff'
     };
-  }, [accounts]);
+  }, [accountLookupMap]);
 
   // Day Info Helper for Date Grouping
   const getDayInfo = useCallback((dateStr: string) => {
@@ -318,18 +348,13 @@ export default function CobrosMercadoPagoPage() {
       const d = new Date(dateStr);
       const now = new Date();
 
-      const paymentDate = d.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
-      const todayDate = now.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+      const paymentDate = MP_ARG_ISO_DATE.format(d);
+      const todayDate = MP_ARG_ISO_DATE.format(now);
 
       const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      const yesterdayDate = yesterday.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+      const yesterdayDate = MP_ARG_ISO_DATE.format(yesterday);
 
-      const weekdayMonth = d.toLocaleDateString('es-AR', {
-        timeZone: 'America/Argentina/Buenos_Aires',
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long'
-      });
+      const weekdayMonth = MP_ARG_WEEKDAY_MONTH.format(d);
       const formattedText = weekdayMonth.charAt(0).toUpperCase() + weekdayMonth.slice(1);
 
       if (paymentDate === todayDate) {
@@ -373,12 +398,25 @@ export default function CobrosMercadoPagoPage() {
   }, []);
 
   const filteredPayments = useMemo(() => {
+    const todayArg = currentUserRole === 'seller'
+      ? new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10)
+      : '';
+    const searchNorm = search.trim().toLowerCase();
     return payments.filter((p) => {
-      if (currentUserRole === 'seller' && !isMPPaymentOnDay(p.received_at, new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10))) return false;
+      if (currentUserRole === 'seller' && !isMPPaymentOnDay(p.received_at, todayArg)) return false;
       // Realtime updates can change a payment's link after the server filtered the list.
       const isLinked = Boolean(p.order_id || p.order_code?.trim());
       if (selectedLinkedStatus === 'UNLINKED' && isLinked) return false;
       if (selectedLinkedStatus === 'LINKED' && !isLinked) return false;
+
+      if (searchNorm && searchNorm !== debouncedSearch.trim().toLowerCase()) {
+        const matchesSearch =
+          (p.payer_name || '').toLowerCase().includes(searchNorm) ||
+          (p.formatted_amount || '').toLowerCase().includes(searchNorm) ||
+          (p.raw_body || '').toLowerCase().includes(searchNorm) ||
+          (p.order_code || '').toLowerCase().includes(searchNorm);
+        if (!matchesSearch) return false;
+      }
 
       // Account filter
       if (selectedAccountId && selectedAccountId !== 'ALL') {
@@ -410,7 +448,7 @@ export default function CobrosMercadoPagoPage() {
       }
       return true;
     });
-  }, [payments, selectedDateRange, selectedAccountId, selectedLinkedStatus, selectedFleteroFilter, getAccountDisplay, hideInternal]);
+  }, [payments, currentUserRole, selectedDateRange, selectedAccountId, selectedLinkedStatus, selectedFleteroFilter, getAccountDisplay, hideInternal, search, debouncedSearch]);
 
   // Unique accounts available for filtering (deduplicated by display name)
   const uniqueAccounts = useMemo(() => {
@@ -874,10 +912,13 @@ export default function CobrosMercadoPagoPage() {
   }, []);
 
   // Load Payments
-  const loadPayments = useCallback(async () => {
+  const loadPayments = useCallback(async (options?: { silent?: boolean; forceMonthly?: boolean }) => {
     if (!isRoleLoaded) return;
     const requestId = ++paymentsRequestRef.current;
-    setIsLoading(true);
+    const silent = Boolean(options?.silent);
+    const shouldIncludeMeta = !metaLoadedRef.current;
+    const shouldSkipMonthly = monthlyLoadedRef.current && !options?.forceMonthly;
+    if (!silent) setIsLoading(true);
     try {
       const params = new URLSearchParams({
         action: 'list',
@@ -888,31 +929,58 @@ export default function CobrosMercadoPagoPage() {
         type: selectedType,
         linkedStatus: selectedLinkedStatus,
         fleteroFilter: selectedFleteroFilter,
-        search: search,
+        search: debouncedSearch,
         showHidden: showHidden ? 'true' : 'false',
-        hideInternal: hideInternal ? 'true' : 'false'
+        hideInternal: hideInternal ? 'true' : 'false',
+        ...(shouldIncludeMeta ? { includeMeta: '1' } : {}),
+        ...(shouldSkipMonthly ? { skipMonthly: '1' } : {}),
       });
       const res = await fetchCobrosData(`/api/admin/cobros-mp-data?${params.toString()}`);
       const data = await res.json();
       if (data.success && requestId === paymentsRequestRef.current) {
+        lastRefreshAtRef.current = Date.now();
         setPayments(data.data || []);
         setStats(data.filteredStats || null);
-        setAccountIncome(data.accountIncome || []);
-        setDailyAliases(data.dailyAliases);
+        if (data.meta) {
+          metaLoadedRef.current = true;
+          if (Array.isArray(data.meta.accounts)) setAccounts(data.meta.accounts);
+          if (Array.isArray(data.meta.internalPayers)) setInternalPayers(data.meta.internalPayers);
+          if (Array.isArray(data.meta.fleteros)) setFleterosList(data.meta.fleteros);
+        }
+        if (shouldSkipMonthly) {
+          const periodAccounts = data.filteredStats?.accounts as Array<{ id: string; periodAmount: number }> | undefined;
+          if (periodAccounts) {
+            const periodById = new Map(periodAccounts.map(row => [row.id, row.periodAmount]));
+            setAccountIncome(prev => prev.map(account => ({
+              ...account,
+              periodAmount: periodById.get(account.id) || 0,
+            })));
+          }
+        } else {
+          setAccountIncome(data.accountIncome || []);
+          setDailyAliases(data.dailyAliases);
+          monthlyLoadedRef.current = true;
+        }
       } else if (requestId === paymentsRequestRef.current) {
-        setStats(null);setAccountIncome([]);
-        setDailyAliases(undefined);
+        setStats(null);
+        if (!shouldSkipMonthly) {
+          setAccountIncome([]);
+          setDailyAliases(undefined);
+        }
       }
     } catch (e) {
       if (requestId === paymentsRequestRef.current) {
-        setStats(null);setAccountIncome([]);
-        setDailyAliases(undefined);
+        setStats(null);
+        if (!shouldSkipMonthly) {
+          setAccountIncome([]);
+          setDailyAliases(undefined);
+        }
       }
       console.error('Error loading MP payments:', e);
     } finally {
-      if (requestId === paymentsRequestRef.current) setIsLoading(false);
+      if (!silent && requestId === paymentsRequestRef.current) setIsLoading(false);
     }
-  }, [currentUserRole, isRoleLoaded, selectedAccountId, selectedDateRange, dateFrom, dateTo, selectedType, selectedLinkedStatus, selectedFleteroFilter, search, showHidden, hideInternal]);
+  }, [currentUserRole, isRoleLoaded, selectedAccountId, selectedDateRange, dateFrom, dateTo, selectedType, selectedLinkedStatus, selectedFleteroFilter, debouncedSearch, showHidden, hideInternal]);
 
   const loadPaymentsRef = useRef(loadPayments);
   useEffect(() => { loadPaymentsRef.current = loadPayments; }, [loadPayments]);
@@ -924,20 +992,14 @@ export default function CobrosMercadoPagoPage() {
       body: JSON.stringify({ date: plan.date, aliases: plan.aliases.map(item => item.alias) }),
     });
     const result = await response.json();
-    await loadPaymentsRef.current();
+    await loadPaymentsRef.current({ forceMonthly: true });
     if (!response.ok || !result.success) {
       throw new Error(response.status === 409 ? result.error : 'No se pudieron publicar los alias.');
     }
   }
 
   useEffect(() => {
-    loadAccounts();
-    loadInternalPayers();
-    loadFleteros();
-  }, [loadAccounts, loadInternalPayers, loadFleteros]);
-
-  useEffect(() => {
-    loadPayments();
+    void loadPayments();
   }, [loadPayments]);
 
   // Realtime handles normal updates. This slower, visible-tab-only poll is a
@@ -945,14 +1007,18 @@ export default function CobrosMercadoPagoPage() {
   useEffect(() => {
     const refreshVisibleData = () => {
       if (document.hidden) return;
-      void loadPayments();
+      void loadPayments({ silent: true, forceMonthly: true });
       void loadAccounts();
     };
+    const refreshOnFocus = () => {
+      if (document.hidden || Date.now() - lastRefreshAtRef.current < 15000) return;
+      refreshVisibleData();
+    };
     const interval = window.setInterval(refreshVisibleData, 60000);
-    window.addEventListener('focus', refreshVisibleData);
+    window.addEventListener('focus', refreshOnFocus);
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener('focus', refreshVisibleData);
+      window.removeEventListener('focus', refreshOnFocus);
     };
   }, [loadPayments, loadAccounts]);
 
@@ -962,7 +1028,7 @@ export default function CobrosMercadoPagoPage() {
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const refreshFilteredStats = () => {
       clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => { void loadPaymentsRef.current(); }, 500);
+      refreshTimer = setTimeout(() => { void loadPaymentsRef.current({ silent: true, forceMonthly: true }); }, 1000);
     };
     const channel = supabase
       .channel('mp_payments_realtime')
@@ -1030,20 +1096,34 @@ export default function CobrosMercadoPagoPage() {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  // Order Search for Linking
+  // Order Search for Linking (with race guard & optional debounce)
   const searchOrders = async (queryText: string) => {
+    const requestId = ++orderSearchRequestRef.current;
     setIsSearchingOrders(true);
     try {
       const res = await fetchCobrosData(`/api/admin/cobros-mp-data?action=search-orders&q=${encodeURIComponent(queryText)}`);
       const data = await res.json();
-      if (data.success) {
+      if (data.success && requestId === orderSearchRequestRef.current) {
         setOrderSearchResults(data.data || []);
       }
     } catch (err) {
       console.error('Error searching orders:', err);
     } finally {
-      setIsSearchingOrders(false);
+      if (requestId === orderSearchRequestRef.current) {
+        setIsSearchingOrders(false);
+      }
     }
+  };
+
+  const scheduleOrderSearch = (queryText: string) => {
+    if (orderSearchTimerRef.current) clearTimeout(orderSearchTimerRef.current);
+    if (!queryText.trim()) {
+      void searchOrders('');
+      return;
+    }
+    orderSearchTimerRef.current = setTimeout(() => {
+      void searchOrders(queryText);
+    }, 250);
   };
 
   // Open Linking Modal
@@ -1609,9 +1689,9 @@ export default function CobrosMercadoPagoPage() {
               {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
 
-            <MPRefreshButton accountId={selectedAccountId} onComplete={() => { void loadPayments(); }} />
+            <MPRefreshButton accountId={selectedAccountId} onComplete={() => { void loadPayments({ forceMonthly: true }); }} />
             <button
-              onClick={() => loadPayments()}
+              onClick={() => loadPayments({ forceMonthly: true })}
               disabled={isLoading}
               className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-all disabled:opacity-50"
               title="Refrescar Lista"
@@ -2795,7 +2875,7 @@ export default function CobrosMercadoPagoPage() {
                       const val = e.target.value.toUpperCase();
                       setManualOrderCode(val);
                       setOrderSearchQuery(val);
-                      searchOrders(val);
+                      scheduleOrderSearch(val);
                     }}
                     placeholder="Ej: JS24940, LK01591, MS00412..."
                     className="w-full pl-3 pr-8 py-2.5 bg-white border border-blue-200 rounded-xl text-sm font-mono font-black uppercase text-[#001538] focus:outline-none focus:ring-2 focus:ring-[#0069ff]/30 focus:border-[#0069ff] shadow-2xs"

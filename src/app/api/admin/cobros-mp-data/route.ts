@@ -118,6 +118,8 @@ export async function GET(request: Request) {
       const fleteroFilter = searchParams.get('fleteroFilter') || 'ALL';
       const showHidden = searchParams.get('showHidden') === 'true';
       const hideInternal = searchParams.get('hideInternal') === 'true';
+      const includeMeta = searchParams.get('includeMeta') === '1';
+      const skipMonthly = searchParams.get('skipMonthly') === '1';
 
       const isLogistica = userRole === 'logistica';
       const isFletero = userRole === 'fletero';
@@ -305,12 +307,37 @@ export async function GET(request: Request) {
       })() : Promise.resolve(null);
 
       const tomorrow = nextAliasDay(asOf);
-      const [{ data, error }, filteredStats, monthlyIncome, aliasRows] = await Promise.all([
+      const [
+        { data, error },
+        filteredStats,
+        monthlyIncome,
+        aliasRows,
+        metaAccountsRes,
+        metaInternalRes,
+        metaFleterosRes,
+      ] = await Promise.all([
         query.limit(300),
         filteredStatsPromise,
-        canPlan ? loadMonthlyAccountIncome(supabaseAdmin, asOf) : null,
-        canReadAliases ? supabaseAdmin.from('mp_daily_aliases').select('collection_date, aliases')
+        canPlan && !skipMonthly ? loadMonthlyAccountIncome(supabaseAdmin, asOf) : null,
+        canReadAliases && !skipMonthly ? supabaseAdmin.from('mp_daily_aliases').select('collection_date, aliases')
           .in('collection_date', canPlan ? [asOf, tomorrow] : [asOf]) : null,
+        includeMeta
+          ? supabaseAdmin
+              .from('mp_accounts')
+              .select(userRole === 'seller' ? 'id, name, alias, color, is_active' : '*')
+              .order('name')
+          : null,
+        includeMeta && userRole !== 'seller'
+          ? supabaseAdmin.from('mp_internal_payers').select('*').order('name')
+          : null,
+        includeMeta && userRole !== 'seller'
+          ? supabaseAdmin
+              .from('sellers')
+              .select('id, full_name, email')
+              .eq('role', 'fletero')
+              .eq('is_active', true)
+              .order('full_name')
+          : null,
       ]);
       if (error) throw error;
       let dailyAliases: DailyAliases | null | undefined;
@@ -345,6 +372,15 @@ export async function GET(request: Request) {
           ...account, periodAmount: filteredStats?.accounts?.find(row => row.id === account.id)?.periodAmount || 0,
         })),
         dailyAliases,
+        ...(includeMeta ? {
+          meta: {
+            accounts: metaAccountsRes?.data || [],
+            ...(userRole !== 'seller' ? {
+              internalPayers: metaInternalRes?.data || [],
+              fleteros: metaFleterosRes?.data || [],
+            } : {}),
+          },
+        } : {}),
         effectiveRole: userRole,
         effectiveRange: dateRange
       });
