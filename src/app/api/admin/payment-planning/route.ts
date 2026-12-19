@@ -25,17 +25,23 @@ export async function GET(request: Request) {
     }
     if (url.searchParams.get('action') === 'movement_options') {
       const { db } = await planningContext(request);
-      const accounts = await db.from('financial_accounts').select('id,name,type,currency,is_active').eq('is_active',true).order('name');
+      const fetchConcepts = async () => {
+        const list = [];
+        for (let offset = 0; ; offset += 500) {
+          const page = await db.from('financial_concepts')
+            .select('id,concept,category,sub_category,movement_type,efe_category,is_active')
+            .eq('is_active',true).order('concept').order('id').range(offset,offset+499);
+          if (page.error) throw page.error;
+          list.push(...(page.data || []));
+          if (!page.data || page.data.length < 500) break;
+        }
+        return list;
+      };
+      const [accounts, concepts] = await Promise.all([
+        db.from('financial_accounts').select('id,name,type,currency,is_active').eq('is_active',true).order('name'),
+        fetchConcepts(),
+      ]);
       if (accounts.error) throw accounts.error;
-      const concepts = [];
-      for (let offset = 0; ; offset += 500) {
-        const page = await db.from('financial_concepts')
-          .select('id,concept,category,sub_category,movement_type,efe_category,is_active')
-          .eq('is_active',true).order('concept').order('id').range(offset,offset+499);
-        if (page.error) throw page.error;
-        concepts.push(...(page.data || []));
-        if (!page.data || page.data.length < 500) break;
-      }
       return NextResponse.json({ accounts: accounts.data || [], concepts }, { headers: { 'Cache-Control':'no-store' } });
     }
     const itemId = url.searchParams.get('itemId');

@@ -40,7 +40,7 @@ export async function allRows<T>(query: PagedQuery<T>): Promise<T[]> {
     const { data, error } = await query.range(offset, offset + 499);
     if (error) throw error;
     rows.push(...(data || []));
-    if (!data?.length) return rows;
+    if (!data || data.length < 500) return rows;
   }
 }
 
@@ -49,7 +49,7 @@ export async function planningSnapshot(request: Request, from: string, to: strin
     throw new PlanningError('Elegí un rango de hasta 93 días.');
   }
   const { db, admin } = await planningContext(request);
-  const [funds, balances, items, realizations, reservations, rates, transfers, recurrences, imports] = await Promise.all([
+  const [funds, balances, items, realizations, reservations, rates, transfers, recurrences, imports, rawImportedSourceRows] = await Promise.all([
     allRows<Fund>(db.from('payment_planning_funds').select('*').order('kind').order('id')),
     allRows<Balance>(db.from('payment_planning_balances').select('*').lte('effective_date',to).order('effective_date').order('id')),
     allRows<Item>(db.from('payment_planning_items').select('*').order('created_at').order('id')),
@@ -58,21 +58,22 @@ export async function planningSnapshot(request: Request, from: string, to: strin
     allRows<ScenarioRate>(db.from('payment_planning_scenario_rates').select('*').lte('valid_from',to).order('valid_from').order('id')),
     allRows<Transfer>(db.from('payment_planning_transfers').select('*').lte('effective_date',to).order('effective_date').order('id')),
     allRows<{ id: string; fund_id: string; title: string; cadence: string; active: boolean }>(db.from('payment_planning_recurrences').select('*').order('created_at').order('id')),
-    allRows<{ source_hash: string; source_name: string; created_at: string }>(db.from('payment_planning_import_batches').select('source_hash,source_name,created_at').order('created_at').order('id'))
-  ]);
-  const visibleFunds = funds.filter(fund => admin || fund.kind !== 'personal');
-  const allowed = new Set(visibleFunds.map(fund => fund.id));
-  const shownItems = items.filter(item => allowed.has(item.fund_id));
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const projectionReliableFrom = imports.some(row => row.source_hash === '401bcbdfb76434eb738568d6b148808e26474dfc64e05ea54a1f620bd262d0ff')
-    ? '2026-09-30' : null;
-  const importedSourceRows = projectionReliableFrom
-    ? await allRows<{ source_key: string; item_id: string | null; fund_id: string; source_date: string; sheet_row: number; title: string; classification: string; source_effect: number | null; source_balance: number | null }>(
+    allRows<{ source_hash: string; source_name: string; created_at: string }>(db.from('payment_planning_import_batches').select('source_hash,source_name,created_at').order('created_at').order('id')),
+    allRows<{ source_key: string; item_id: string | null; fund_id: string; source_date: string; sheet_row: number; title: string; classification: string; source_effect: number | null; source_balance: number | null }>(
       db.from('payment_planning_source_rows')
         .select('source_key,item_id,fund_id,source_date,sheet_row,title,classification,source_effect,source_balance')
         .gte('source_date', from).lte('source_date', to)
         .order('source_date').order('sheet_row')
-    ) : [];
+    ),
+  ]);
+  const visibleFunds = funds.filter(fund => admin || fund.kind !== 'personal');
+  const allowed = new Set(visibleFunds.map(fund => fund.id));
+  const shownItems = items.filter(item => allowed.has(item.fund_id));
+  const shownItemIds = new Set(shownItems.map(item => item.id));
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const projectionReliableFrom = imports.some(row => row.source_hash === '401bcbdfb76434eb738568d6b148808e26474dfc64e05ea54a1f620bd262d0ff')
+    ? '2026-09-30' : null;
+  const importedSourceRows = projectionReliableFrom ? rawImportedSourceRows : [];
   const historicalOpenings = new Map<string, { fund_id: string; date: string; opening: number }>();
   const historicalClosings = new Map<string, { fund_id: string; date: string; closing: number }>();
   const historicalItemBalances: Record<string, number> = {};
@@ -112,7 +113,7 @@ export async function planningSnapshot(request: Request, from: string, to: strin
   }
   const projection = project({
     funds: visibleFunds, balances: balances.filter(row => allowed.has(row.fund_id)), items: shownItems,
-    realizations: realizations.filter(row => allowed.has(row.fund_id) && shownItems.some(item => item.id === row.item_id)),
+    realizations: realizations.filter(row => allowed.has(row.fund_id) && shownItemIds.has(row.item_id)),
     reservations: reservations.filter(row => allowed.has(row.fund_id)),
     rates: rates.filter(row => allowed.has(row.fund_id)),
     transfers: transfers.filter(row => allowed.has(row.source_fund_id) && allowed.has(row.destination_fund_id)), from, to, today

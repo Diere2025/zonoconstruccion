@@ -156,36 +156,45 @@ export async function GET(request: Request) {
     return NextResponse.json({ dryRun: true, perRunSourceReuse: true });
   }
   try {
-    // 1. Fetch Logistics CSV from Google Sheets
-    const csvText = await fetchSpreadsheetCsv(LOGISTICS_SHEET_URL);
+    // 1 & 2. Fetch Logistics CSV from Google Sheets AND operational DB orders in parallel
+    const fetchDbOrders = async () => {
+      const list: any[] = [];
+      let page = 0;
+      const pageSize = 1000;
+      let hasMore = true;
+
+      while (hasMore) {
+        const { data, error } = await supabaseAdmin
+          .from('orders')
+          .select('id, legacy_code, status, total_amount, payment_method_id, payment_methods(name), customer_name')
+          .gte('order_date', IMPORT_ORDER_START)
+          .not('legacy_code', 'is', null)
+          .is('totals->importacion_historica', null)
+          .order('id', { ascending: true })
+          .range(page * pageSize, (page + 1) * pageSize - 1);
+
+        if (error) throw error;
+        if (data && data.length > 0) {
+          list.push(...data);
+        }
+        if (!data || data.length < pageSize) {
+          hasMore = false;
+        } else {
+          page++;
+        }
+      }
+      return list;
+    };
+
+    const [csvText, dbOrdersList, postponementsRes] = await Promise.all([
+      fetchSpreadsheetCsv(LOGISTICS_SHEET_URL),
+      fetchDbOrders(),
+      supabaseAdmin
+        .from('delivery_postponements')
+        .select('id, delivery_id, original_date, new_date, reason_type, motive, created_at, created_by_name, deliveries(order_id, orders(legacy_code, customer_name))'),
+    ]);
+    const dbPostponements = postponementsRes.data;
     const rows = parseCSV(csvText);
-
-    // 2. Fetch operational (non-historical) database orders only
-    const dbOrdersList: any[] = [];
-    let page = 0;
-    const pageSize = 1000;
-    let hasMore = true;
-
-    while (hasMore) {
-      const { data, error } = await supabaseAdmin
-        .from('orders')
-        .select('id, legacy_code, status, total_amount, payment_method_id, payment_methods(name), customer_name')
-        .gte('order_date', IMPORT_ORDER_START)
-        .not('legacy_code', 'is', null)
-        .is('totals->importacion_historica', null)
-        .order('id', { ascending: true })
-        .range(page * pageSize, (page + 1) * pageSize - 1);
-
-      if (error) throw error;
-      if (data && data.length > 0) {
-        dbOrdersList.push(...data);
-      }
-      if (!data || data.length < pageSize) {
-        hasMore = false;
-      } else {
-        page++;
-      }
-    }
 
     const dbOrdersMap = new Map<string, any>();
     const dbOrderById = new Map<string, any>();
@@ -220,25 +229,26 @@ export async function GET(request: Request) {
 
     const neededOrderIds = Array.from(sheetOrderIds);
     const itemBatchSize = 200;
+    const itemBatches: string[][] = [];
     for (let i = 0; i < neededOrderIds.length; i += itemBatchSize) {
-      const batch = neededOrderIds.slice(i, i + itemBatchSize);
+      itemBatches.push(neededOrderIds.slice(i, i + itemBatchSize));
+    }
+    const itemResults = await mapWithConcurrency(itemBatches, 6, async (batch) => {
       const { data, error } = await supabaseAdmin
         .from('order_items')
         .select('order_id, product_name, quantity, unit_price')
         .in('order_id', batch);
       if (error) throw error;
-      for (const item of data || []) {
+      return data || [];
+    });
+    for (const batchItems of itemResults) {
+      for (const item of batchItems) {
         const mapped = dbOrderById.get(item.order_id);
         if (mapped) {
           mapped.items.push(item);
         }
       }
     }
-
-    // Fetch database postponements
-    const { data: dbPostponements } = await supabaseAdmin
-      .from('delivery_postponements')
-      .select('id, delivery_id, original_date, new_date, reason_type, motive, created_at, created_by_name, deliveries(order_id, orders(legacy_code, customer_name))');
 
     // 3. Process CSV Rows
     const orderAttempts = new Map<string, any>();

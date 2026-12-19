@@ -116,7 +116,7 @@ export default function PendingDeliveryBillingPage() {
         supabase
           .from("orders")
           .select(`
-            *,
+            id, order_date, initial_delivery_date, max_delivery_date, customer_name, locality, address, total_amount, status, category, seller_id, client_id,
             sellers ( full_name, email ),
             clients ( is_wholesale ),
             deliveries ( status, delivery_date, carrier_id ),
