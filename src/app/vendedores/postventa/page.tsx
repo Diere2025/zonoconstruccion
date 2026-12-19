@@ -184,14 +184,9 @@ export default function PostventaPage() {
     try {
       setLoading(true);
       
-      // Get user
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        setCurrentUserId(user.id);
-      }
-
-      // Execute all initialization queries in parallel to eliminate database waterfall latency
+      // Execute user auth + all initialization queries in parallel to eliminate waterfall latency
       const [
+        authRes,
         registersRes,
         pmsRes,
         productsRes,
@@ -200,6 +195,7 @@ export default function PostventaPage() {
         cambRes,
         warrantiesRes
       ] = await Promise.all([
+        supabase.auth.getUser(),
         supabase
           .from('cash_registers')
           .select('*')
@@ -237,6 +233,11 @@ export default function PostventaPage() {
           `)
           .order('created_at', { ascending: false })
       ]);
+
+      const user = authRes.data?.user;
+      if (user) {
+        setCurrentUserId(user.id);
+      }
 
       // Process cash register
       if (registersRes.data && registersRes.data.length > 0) {

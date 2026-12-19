@@ -98,6 +98,11 @@ export default function AdminDashboard() {
   const [salesMixFailed, setSalesMixFailed] = useState(false);
   const [includeHistoricalOrders, setIncludeHistoricalOrders] = useState(false);
   const loadRequestIdRef = useRef(0);
+  const staticMetaRef = useRef<{
+    clientsCount: { count: number | null; error: any };
+    productsCount: { count: number | null; error: any };
+    sellers: { data: any[]; error: any };
+  } | null>(null);
   const [productSortKey, setProductSortKey] = useState<'billing' | 'qty'>('billing');
   const [productSearchTerm, setProductSearchTerm] = useState('');
   const [productPage, setProductPage] = useState(1);
@@ -840,6 +845,7 @@ export default function AdminDashboard() {
       const todayStr = getTodayDate();
       const startOfMonthStr = getStartOfMonth();
       const rangeContainsMonth = start <= startOfMonthStr && end >= todayStr;
+      const rangeContainsWeekly = start <= weeklyStart && end >= weeklyEnd;
 
       let recentQuery = supabase.from("orders")
         .select("id, legacy_code, customer_name, total_amount, status, created_at, order_date, seller_id, channel")
@@ -904,43 +910,48 @@ export default function AdminDashboard() {
         datedDeliveriesQuery = datedDeliveriesQuery.eq("orders.seller_id", sellerId);
       }
 
-      // Keep the dashboard responsive without overwhelming Supabase. In
-      // development React can mount effects twice, so a single large
-      // Promise.all used to create more than twenty simultaneous requests.
+      // Reuse static catalog counts/sellers across filter changes (avoids repeating a 94k-row
+      // exact clients count on every date/seller/channel change) and run active period queries in parallel.
+      const cachedMeta = staticMetaRef.current;
       const [
         clientsCountRes,
         productsCountRes,
         sellersRes,
-        recentOrdersRes
-      ] = await Promise.all([
-        withSignal(supabase.from("clients").select("id", { count: "exact", head: true })),
-        withSignal(supabase.from("products").select("id", { count: "exact", head: true })),
-        pagedDashboardQuery(withSignal(supabase.from("sellers").select("id, full_name").order("id", { ascending: true }))),
-        withSignal(recentQuery)
-      ]);
-      if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
-
-      const [
+        recentOrdersRes,
         ordersInRangeRes,
         prevOrdersRes,
-        weeklyOrdersRes
+        weeklyOrdersFetchedRes,
+        monthOrdersFetchedRes,
+        datedDeliveriesRes,
       ] = await Promise.all([
+        cachedMeta ? Promise.resolve(cachedMeta.clientsCount) : withSignal(supabase.from("clients").select("id", { count: "exact", head: true })),
+        cachedMeta ? Promise.resolve(cachedMeta.productsCount) : withSignal(supabase.from("products").select("id", { count: "exact", head: true })),
+        cachedMeta ? Promise.resolve(cachedMeta.sellers) : pagedDashboardQuery(withSignal(supabase.from("sellers").select("id, full_name").order("id", { ascending: true }))),
+        withSignal(recentQuery),
         pagedDashboardQuery(withSignal(rangeQuery.order("id", { ascending: true }))),
         pagedDashboardQuery(withSignal(prevRangeQuery.order("id", { ascending: true }))),
-        pagedDashboardQuery(withSignal(weeklyOrdersQuery.order("id", { ascending: true })))
+        rangeContainsWeekly ? Promise.resolve(null) : pagedDashboardQuery(withSignal(weeklyOrdersQuery.order("id", { ascending: true }))),
+        rangeContainsMonth ? Promise.resolve(null) : pagedDashboardQuery(withSignal(monthOrdersQuery.order("id", { ascending: true }))),
+        pagedDashboardQuery(withSignal(datedDeliveriesQuery.order("id", { ascending: true }))),
       ]);
       if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
 
-      const [
-        monthOrdersRes,
-        datedDeliveriesRes
-      ] = await Promise.all([
-        rangeContainsMonth
-          ? { data: ordersInRangeRes.data.filter(order => order.order_date >= startOfMonthStr && order.order_date <= todayStr), error: null }
-          : pagedDashboardQuery(withSignal(monthOrdersQuery.order("id", { ascending: true }))),
-        pagedDashboardQuery(withSignal(datedDeliveriesQuery.order("id", { ascending: true })))
-      ]);
-      if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
+      if (!cachedMeta && !clientsCountRes.error && !productsCountRes.error && !sellersRes.error) {
+        staticMetaRef.current = {
+          clientsCount: clientsCountRes,
+          productsCount: productsCountRes,
+          sellers: sellersRes,
+        };
+      }
+
+      const weeklyOrdersRes = weeklyOrdersFetchedRes ?? {
+        data: (ordersInRangeRes.data || []).filter(order => order.order_date >= weeklyStart && order.order_date <= weeklyEnd),
+        error: null,
+      };
+      const monthOrdersRes = monthOrdersFetchedRes ?? {
+        data: (ordersInRangeRes.data || []).filter(order => order.order_date >= startOfMonthStr && order.order_date <= todayStr),
+        error: null,
+      };
 
       const queryResults = [
         ["clients", clientsCountRes],

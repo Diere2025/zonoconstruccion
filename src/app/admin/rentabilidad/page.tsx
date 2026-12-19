@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { formatPrice } from "@/lib/utils";
 import {
   TrendingUp,
@@ -381,6 +381,13 @@ export default function RentabilidadDashboard() {
   const [missingCostOrdersList, setMissingCostOrdersList] = useState<MissingCostOrder[]>([]);
   const [missingCatalogProductsList, setMissingCatalogProductsList] = useState<MissingCatalogProduct[]>([]);
 
+  const staticCatalogRef = useRef<{
+    sellers: any[];
+    products: any[];
+    relations: any[];
+    priceListItems: any[];
+  } | null>(null);
+
   const loadData = async (
     start: string,
     end: string,
@@ -390,55 +397,72 @@ export default function RentabilidadDashboard() {
     try {
       setLoading(true);
 
-      // 1. Fetch reference lists (sellers, products, relations, and price list costs)
-      const [sellersRes, allProductsRes, relationsRes, activeCostItemsRes] = await Promise.all([
-        supabase.from("sellers").select("id, full_name"),
-        supabase.from("products").select("id, sku, name, price, is_active, cost_price, unified_cost").eq("is_active", true),
-        supabase.from("product_supplier_relations").select("product_id, supplier_id, is_primary"),
-        supabase.from("price_list_items").select("sku, final_cost, list_cost")
+      const fetchOrderItems = async () => {
+        const items: DbOrderItem[] = [];
+        let afterDate: string | null = null;
+        let afterOrder: string | null = null;
+        let afterItem: string | null = null;
+        let hasMore = true;
+
+        while (hasMore) {
+          const itemsRes = await supabase.rpc("get_rentabilidad_order_items", {
+            p_from: start, p_to: end,
+            p_seller_id: sellerId !== "all" ? sellerId : null,
+            p_channel: channel !== "all" ? channel : null,
+            p_after_date: afterDate, p_after_order: afterOrder, p_after_item: afterItem,
+          });
+          if (itemsRes.error) throw itemsRes.error;
+          const rows = (itemsRes.data || []) as Array<{
+            id: string; order_id: string; product_id: string | null; product_name: string;
+            quantity: number; unit_price: number; historical_unit_cost: number | null;
+            product_sku: string | null; product_catalog_name: string | null; product_price: number | null;
+            legacy_code: string | null; customer_name: string | null; order_date: string;
+            order_status: string; seller_id: string | null; channel: string | null;
+          }>;
+          for (const r of rows) {
+            items.push({
+              id: r.id, order_id: r.order_id, product_id: r.product_id, product_name: r.product_name,
+              quantity: Number(r.quantity) || 0, unit_price: Number(r.unit_price) || 0, historical_unit_cost: r.historical_unit_cost,
+              products: r.product_id ? { id: r.product_id, sku: r.product_sku || "", name: r.product_catalog_name || "", price: Number(r.product_price) || 0 } : null,
+              orders: { id: r.order_id, legacy_code: r.legacy_code, customer_name: r.customer_name, order_date: r.order_date, status: r.order_status, seller_id: r.seller_id, channel: r.channel },
+            } as unknown as DbOrderItem);
+          }
+          if (rows.length < 1000) { hasMore = false; } else {
+            const last = rows[rows.length - 1];
+            afterDate = last.order_date; afterOrder = last.order_id; afterItem = last.id;
+          }
+        }
+        return items;
+      };
+
+      const fetchCatalogs = async () => {
+        if (staticCatalogRef.current) return staticCatalogRef.current;
+        const [sellersRes, allProductsRes, relationsRes, activeCostItemsRes] = await Promise.all([
+          supabase.from("sellers").select("id, full_name"),
+          supabase.from("products").select("id, sku, name, price, is_active, cost_price, unified_cost").eq("is_active", true),
+          supabase.from("product_supplier_relations").select("product_id, supplier_id, is_primary"),
+          supabase.from("price_list_items").select("sku, final_cost, list_cost")
+        ]);
+        const loaded = {
+          sellers: sellersRes.data || [],
+          products: allProductsRes.data || [],
+          relations: relationsRes.data || [],
+          priceListItems: activeCostItemsRes.data || [],
+        };
+        staticCatalogRef.current = loaded;
+        return loaded;
+      };
+
+      const [catalogs, orderItems] = await Promise.all([
+        fetchCatalogs(),
+        fetchOrderItems(),
       ]);
 
-      const sellers = sellersRes.data || [];
+      const sellers = catalogs.sellers;
       setSellersList(sellers);
-      const activeCatalogProducts = allProductsRes.data || [];
-      const relations = relationsRes.data || [];
-      const activeCostItems = activeCostItemsRes.data || [];
-
-      // 2. Fetch order items for the given period via cursor-paged orders-first RPC
-      const orderItems: DbOrderItem[] = [];
-      let afterDate: string | null = null;
-      let afterOrder: string | null = null;
-      let afterItem: string | null = null;
-      let hasMore = true;
-
-      while (hasMore) {
-        const itemsRes = await supabase.rpc("get_rentabilidad_order_items", {
-          p_from: start, p_to: end,
-          p_seller_id: sellerId !== "all" ? sellerId : null,
-          p_channel: channel !== "all" ? channel : null,
-          p_after_date: afterDate, p_after_order: afterOrder, p_after_item: afterItem,
-        });
-        if (itemsRes.error) throw itemsRes.error;
-        const rows = (itemsRes.data || []) as Array<{
-          id: string; order_id: string; product_id: string | null; product_name: string;
-          quantity: number; unit_price: number; historical_unit_cost: number | null;
-          product_sku: string | null; product_catalog_name: string | null; product_price: number | null;
-          legacy_code: string | null; customer_name: string | null; order_date: string;
-          order_status: string; seller_id: string | null; channel: string | null;
-        }>;
-        for (const r of rows) {
-          orderItems.push({
-            id: r.id, order_id: r.order_id, product_id: r.product_id, product_name: r.product_name,
-            quantity: Number(r.quantity) || 0, unit_price: Number(r.unit_price) || 0, historical_unit_cost: r.historical_unit_cost,
-            products: r.product_id ? { id: r.product_id, sku: r.product_sku || "", name: r.product_catalog_name || "", price: Number(r.product_price) || 0 } : null,
-            orders: { id: r.order_id, legacy_code: r.legacy_code, customer_name: r.customer_name, order_date: r.order_date, status: r.order_status, seller_id: r.seller_id, channel: r.channel },
-          } as unknown as DbOrderItem);
-        }
-        if (rows.length < 1000) { hasMore = false; } else {
-          const last = rows[rows.length - 1];
-          afterDate = last.order_date; afterOrder = last.order_id; afterItem = last.id;
-        }
-      }
+      const activeCatalogProducts = catalogs.products;
+      const relations = catalogs.relations;
+      const activeCostItems = catalogs.priceListItems;
 
       // 3. Build Cost Maps in Memory
       // Mapping Active Price List Cost Items: sku -> Map(supplierId -> cost)
