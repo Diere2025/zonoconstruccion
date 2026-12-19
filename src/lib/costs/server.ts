@@ -27,11 +27,25 @@ function definitionIdentity(def:Definition){
   };
 }
 export async function readCosts(db=costDatabase()) {
-  const [state,alerts,settings]=await Promise.all([db.from('cost_system_state').select('updated_at,last_error,payload,lease_until').eq('id',true).single(),db.from('cost_alerts').select('id,created_at,data,acknowledged_at').is('acknowledged_at',null).order('created_at',{ascending:false}).limit(250),db.from('cost_settings').select('data').order('effective',{ascending:false})]);
+  const [state,alerts,settings,links]=await Promise.all([
+    db.from('cost_system_state').select('updated_at,last_error,payload,lease_until').eq('id',true).single(),
+    db.from('cost_alerts').select('id,created_at,data,acknowledged_at').is('acknowledged_at',null).order('created_at',{ascending:false}).limit(250),
+    db.from('cost_settings').select('data').order('effective',{ascending:false}),
+    rows<{product_id:string|null;base_product_id:string|null}>(db,'outlet_units','product_id,base_product_id'),
+  ]);
   if(state.error)throw new Error(state.error.message);if(alerts.error||settings.error)throw new Error(alerts.error?.message||settings.error?.message);
-  const links = await rows<{product_id:string|null;base_product_id:string|null}>(db,'outlet_units','product_id,base_product_id');
   const current=withOutletCostLinks<Result>(state.data.payload.current||[],links);
   return {...state.data.payload,current,outletLinks:links,updatedAt:state.data.updated_at,lastError:state.data.last_error,syncing:!!state.data.lease_until&&Date.parse(state.data.lease_until)>Date.now(),alerts:alerts.data,settings:settings.data.map(s=>s.data)};
+}
+export async function readCurrentCalculatedCosts(db=costDatabase()) {
+  const [state,links]=await Promise.all([
+    db.from('cost_system_state').select('updated_at,current:payload->current').eq('id',true).single(),
+    rows<{product_id:string|null;base_product_id:string|null}>(db,'outlet_units','product_id,base_product_id'),
+  ]);
+  if(state.error)throw new Error(state.error.message);
+  const rawCurrent=Array.isArray(state.data.current)?(state.data.current as unknown as Result[]):[];
+  const current=withOutletCostLinks<Result>(rawCurrent,links);
+  return {updatedAt:state.data.updated_at,current};
 }
 export async function readHistoricalCostInputs(db:SupabaseClient,productCodes:ReadonlySet<string>,maxDay:string):Promise<{definition:Definition;purchases:Purchase[]}|null> {
   if(!productCodes.size)return null;

@@ -9,7 +9,7 @@ import { moneyRound } from '@/lib/purchaseReconciliation';
 import ErpDateInput from '@/components/ui/ErpDateInput';
 
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
 import { createAuthenticatedRequester } from "@/lib/authenticatedRequest";
 import { resolveDailyCostProduct } from '@/lib/costs/model';
@@ -872,6 +872,13 @@ export default function ComprasAdminPage() {
     return () => { mounted = false; };
   }, []);
 
+  const loadedSecondaryRef = useRef<{
+    boms: boolean;
+    holdOrders: boolean;
+    claims: boolean;
+    purchases: boolean;
+  }>({ boms: false, holdOrders: false, claims: false, purchases: false });
+
   useEffect(() => {
     if (!purchaseAccessLoaded) return;
     if (isPurchaseOperator) void loadAllData();
@@ -891,6 +898,78 @@ export default function ComprasAdminPage() {
     }
   }, [purchaseAccessLoaded, isPurchaseAdmin, isPurchaseOperator, searchParams]);
 
+  const fetchBomsDataset = async () => {
+    const { data: bomsData } = await supabase.from("product_boms").select("*");
+    if (bomsData) {
+      setAllBoms(bomsData);
+      loadedSecondaryRef.current.boms = true;
+    }
+  };
+
+  const fetchHoldOrdersDataset = async () => {
+    const { data: holds } = await supabase
+      .from("orders")
+      .select(`
+        *,
+        hold_product:products!hold_product_id(id, name, sku)
+      `)
+      .eq("status", "En Espera")
+      .order("created_at", { ascending: false, nullsFirst: false });
+    if (holds) {
+      setHoldOrders(holds);
+      loadedSecondaryRef.current.holdOrders = true;
+    }
+  };
+
+  const fetchClaimsDataset = async () => {
+    const { data: rets } = await supabase
+      .from("returns_exchanges")
+      .select(`
+        *,
+        orders(
+          id, customer_name, client_id, locality, address, google_maps_link, 
+          shipping_address_id, shipping_address_snapshot, legacy_code, 
+          initial_delivery_date, max_delivery_date, seller_id,
+          clients(phone_primary, phone_secondary, tax_id, billing_address),
+          sellers(full_name)
+        )
+      `)
+      .order("created_at", { ascending: false, nullsFirst: false });
+    if (rets) {
+      setClaims(rets);
+      loadedSecondaryRef.current.claims = true;
+    }
+  };
+
+  const fetchPurchasesHistoryDataset = async () => {
+    const { data: purc } = await supabase
+      .from("supplier_purchases")
+      .select(`
+        *,
+        supplier:suppliers(name),
+        cost_centers:cost_centers(id, name, code),
+        purchase_orders:purchase_orders(oc_code)
+      `)
+      .order("created_at", { ascending: false, nullsFirst: false });
+    if (purc) {
+      setPurchases(purc as any);
+      loadedSecondaryRef.current.purchases = true;
+    }
+  };
+
+  useEffect(() => {
+    if (!purchaseAccessLoaded || !isPurchaseAdmin) return;
+    if ((activeSubTab === 'boms' || activeSubTab === 'production' || activeSubTab === 'make_vs_buy' || activeSubTab === 'bom_explorer') && !loadedSecondaryRef.current.boms) {
+      void fetchBomsDataset();
+    } else if (activeSubTab === 'hold_orders' && !loadedSecondaryRef.current.holdOrders) {
+      void fetchHoldOrdersDataset();
+    } else if (activeSubTab === 'claims_exchanges' && !loadedSecondaryRef.current.claims) {
+      void fetchClaimsDataset();
+    } else if (activeSubTab === 'purchases_history' && !loadedSecondaryRef.current.purchases) {
+      void fetchPurchasesHistoryDataset();
+    }
+  }, [activeSubTab, purchaseAccessLoaded, isPurchaseAdmin]);
+
   function navigateSubTab(tab: typeof activeSubTab) {
     const params = new URLSearchParams(searchParams.toString());
     params.set('tab', tab);
@@ -905,8 +984,8 @@ export default function ComprasAdminPage() {
         supabase
           .from("purchase_orders")
           .select("*, supplier:suppliers(name)")
-          .order("order_date", { ascending: false })
-          .order("oc_code", { ascending: false }),
+          .order("order_date", { ascending: false, nullsFirst: false })
+          .order("oc_code", { ascending: false, nullsFirst: false }),
       ]);
       if (sups) setSuppliers(sups);
       if (pos) setPurchaseOrders(pos);
@@ -920,29 +999,126 @@ export default function ComprasAdminPage() {
   async function loadAllData(silent = false) {
     try {
       if (!silent) setLoading(true);
-      // Fetch suppliers
-      const { data: sups } = await supabase.from("suppliers").select("*").order("name");
-      if (sups) setSuppliers(sups);
 
-      // Fetch USD exchange rate
-      const { data: usdSetting } = await supabase
-        .from("site_settings")
-        .select("value")
-        .eq("id", "usd_exchange_rate")
-        .maybeSingle();
+      const currentTab = searchParams.get('tab') || activeSubTab;
+      const needBoms = isPurchaseAdmin && (loadedSecondaryRef.current.boms || ['boms', 'production', 'make_vs_buy', 'bom_explorer'].includes(currentTab));
+      const needHoldOrders = isPurchaseAdmin && (loadedSecondaryRef.current.holdOrders || currentTab === 'hold_orders');
+      const needClaims = isPurchaseAdmin && (loadedSecondaryRef.current.claims || currentTab === 'claims_exchanges');
+      const needPurchases = isPurchaseAdmin && (loadedSecondaryRef.current.purchases || currentTab === 'purchases_history');
+
+      const [
+        supsRes,
+        settingsRes,
+        listsRes,
+        prodsRes,
+        relsRes,
+        altsRes,
+        costsResult,
+        posRes,
+        recsRes,
+        registersRes,
+        payMethodsRes,
+        bomsRes,
+        holdsRes,
+        retsRes,
+        purcRes,
+      ] = await Promise.all([
+        supabase.from("suppliers").select("*").order("name"),
+        supabase
+          .from("site_settings")
+          .select("id, value")
+          .in("id", ["usd_exchange_rate", REPLENISHMENT_RADAR_SETTING_ID]),
+        supabase.from("price_lists").select("*").order("created_at", { ascending: false }),
+        supabase
+          .from("products")
+          .select("id, name, sku, price, fixed_price, markup_percentage, markup_wholesale_percentage, production_type, is_insumo, insumo_use, labor_cost, overhead_cost, cost_price, unified_cost, is_generic, mapped_real_product_id, category")
+          .order("name"),
+        supabase.from("product_supplier_relations").select("*"),
+        supabase
+          .from("product_cost_alerts")
+          .select(`
+            *,
+            product:products(id, name, sku, price),
+            purchase:supplier_purchases(
+              id,
+              invoice_number,
+              supplier:suppliers(id, name)
+            )
+          `)
+          .eq("status", "Pendiente")
+          .order("created_at", { ascending: false, nullsFirst: false }),
+        receiptApi.current('/api/admin/purchase-calculated-costs')
+          .then((data) => ({ data, error: null as Error | null }))
+          .catch((error) => ({ data: null, error: error instanceof Error ? error : new Error('No se pudieron cargar los costos calculados.') })),
+        supabase
+          .from("purchase_orders")
+          .select("*, supplier:suppliers(name)")
+          .order("order_date", { ascending: false, nullsFirst: false })
+          .order("oc_code", { ascending: false, nullsFirst: false }),
+        supabase
+          .from("purchase_receptions")
+          .select("id, reception_date, supplier_id, delivery_slip_number, purchase_order_id, notes, created_at, created_by, impacts_stock, currency, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(purchase_order_items(purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))")
+          .order("reception_date", { ascending: false, nullsFirst: false }),
+        supabase
+          .from("cash_registers")
+          .select("*")
+          .eq("status", "Abierta")
+          .order("opened_at", { ascending: false }),
+        supabase
+          .from("payment_methods")
+          .select("*")
+          .eq("is_active", true),
+        needBoms ? supabase.from("product_boms").select("*") : Promise.resolve({ data: null }),
+        needHoldOrders
+          ? supabase
+              .from("orders")
+              .select(`
+                *,
+                hold_product:products!hold_product_id(id, name, sku)
+              `)
+              .eq("status", "En Espera")
+              .order("created_at", { ascending: false, nullsFirst: false })
+          : Promise.resolve({ data: null }),
+        needClaims
+          ? supabase
+              .from("returns_exchanges")
+              .select(`
+                *,
+                orders(
+                  id, customer_name, client_id, locality, address, google_maps_link, 
+                  shipping_address_id, shipping_address_snapshot, legacy_code, 
+                  initial_delivery_date, max_delivery_date, seller_id,
+                  clients(phone_primary, phone_secondary, tax_id, billing_address),
+                  sellers(full_name)
+                )
+              `)
+              .order("created_at", { ascending: false, nullsFirst: false })
+          : Promise.resolve({ data: null }),
+        needPurchases
+          ? supabase
+              .from("supplier_purchases")
+              .select(`
+                *,
+                supplier:suppliers(name),
+                cost_centers:cost_centers(id, name, code),
+                purchase_orders:purchase_orders(oc_code)
+              `)
+              .order("created_at", { ascending: false, nullsFirst: false })
+          : Promise.resolve({ data: null }),
+      ]);
+
+      if (supsRes.data) setSuppliers(supsRes.data);
+
+      const settingsRows = settingsRes.data || [];
+      const usdSetting = settingsRows.find((row: any) => row.id === "usd_exchange_rate");
       if (usdSetting) {
         const rateVal = Number(usdSetting.value) || 1465;
         setUsdExchangeRate(rateVal);
         setTempUsdRate(rateVal.toString());
       }
 
-      // Fetch Replenishment Radar Config (preconfigured suppliers & settings)
       try {
-        const { data: radarSetting } = await supabase
-          .from("site_settings")
-          .select("value")
-          .eq("id", REPLENISHMENT_RADAR_SETTING_ID)
-          .maybeSingle();
+        const radarSetting = settingsRows.find((row: any) => row.id === REPLENISHMENT_RADAR_SETTING_ID);
         let parsedRadar: Partial<ReplenishmentRadarConfig> | null = null;
         if (radarSetting?.value) {
           parsedRadar = typeof radarSetting.value === "string"
@@ -967,121 +1143,60 @@ export default function ComprasAdminPage() {
         setRadarConfigLoaded(true);
       }
 
-      // Fetch price lists
-      const { data: lists } = await supabase.from("price_lists").select("*").order("created_at", { ascending: false });
-      if (lists) setPricelists(lists);
+      if (listsRes.data) setPricelists(listsRes.data);
+      if (prodsRes.data) setProducts(prodsRes.data);
+      if (relsRes.data) setRelations(relsRes.data);
 
-      // Fetch products (specifically SKU, price, fixed_price, and new cost/BOM details)
-      const { data: prods } = await supabase.from("products").select("id, name, sku, price, fixed_price, markup_percentage, markup_wholesale_percentage, production_type, is_insumo, insumo_use, labor_cost, overhead_cost, cost_price, unified_cost, is_generic, mapped_real_product_id, category").order("name");
-      if (prods) setProducts(prods);
-
-      // Fetch current supplier-product relations
-      const { data: rels } = await supabase.from("product_supplier_relations").select("*");
-      if (rels) setRelations(rels);
-
-      // Fetch all product BOM relations
-      const { data: bomsData } = await supabase.from("product_boms").select("*");
-      if (bomsData) setAllBoms(bomsData);
-
-      // Fetch cost alerts (only Pendiente)
-      const { data: alts } = await supabase
-        .from("product_cost_alerts")
-        .select(`
-          *,
-          product:products(id, name, sku, price),
-          purchase:supplier_purchases(
-            id,
-            invoice_number,
-            supplier:suppliers(id, name)
-          )
-        `)
-        .eq("status", "Pendiente")
-        .order("created_at", { ascending: false });
-      if (alts) {
-        // Clear the obsolete catalog snapshot even if calculated-cost loading fails.
-        setAlerts(alts.map(alt=>({...alt,catalog_cost:null})) as ProductCostAlert[]);
-        setCostAlertsError('');
-        try {
-          const costs=await receiptApi.current('/api/admin/purchase-calculated-costs');
-          setAlerts(alts.map(alt=>({...alt,catalog_cost:resolveDailyCostProduct<{id:string|null;equivalentIds?:string[];name:string;material:number|null}>(costs.current,alt.product_id,alt.product?.name||'')?.material??null})) as ProductCostAlert[]);
-        } catch(error) { setCostAlertsError(error instanceof Error?error.message:'No se pudieron cargar los costos calculados.'); }
+      if (altsRes.data) {
+        if (costsResult.data && !costsResult.error) {
+          setCostAlertsError('');
+          setAlerts(
+            altsRes.data.map(alt => ({
+              ...alt,
+              catalog_cost:
+                resolveDailyCostProduct<{ id: string | null; equivalentIds?: string[]; name: string; material: number | null }>(
+                  costsResult.data.current,
+                  alt.product_id,
+                  alt.product?.name || ''
+                )?.material ?? null,
+            })) as ProductCostAlert[]
+          );
+        } else {
+          // Clear the obsolete catalog snapshot even if calculated-cost loading fails.
+          setAlerts(altsRes.data.map(alt => ({ ...alt, catalog_cost: null })) as ProductCostAlert[]);
+          setCostAlertsError(costsResult.error?.message || 'No se pudieron cargar los costos calculados.');
+        }
       }
 
-      // Fetch orders on hold
-      const { data: holds } = await supabase
-        .from("orders")
-        .select(`
-          *,
-          hold_product:products!hold_product_id(id, name, sku)
-        `)
-        .eq("status", "En Espera")
-        .order("created_at", { ascending: false });
-      if (holds) setHoldOrders(holds);
+      if (posRes.data) setPurchaseOrders(posRes.data);
+      if (recsRes.data) setReceptions(recsRes.data);
 
-      // Fetch returns and exchanges (claims)
-      const { data: rets } = await supabase
-        .from("returns_exchanges")
-        .select(`
-          *,
-          orders(
-            id, customer_name, client_id, locality, address, google_maps_link, 
-            shipping_address_id, shipping_address_snapshot, legacy_code, 
-            initial_delivery_date, max_delivery_date, seller_id,
-            clients(phone_primary, phone_secondary, tax_id, billing_address),
-            sellers(full_name)
-          )
-        `)
-        .order("created_at", { ascending: false });
-      if (rets) setClaims(rets);
-
-      // Fetch supplier purchases history
-      const { data: purc } = await supabase
-        .from("supplier_purchases")
-        .select(`
-          *,
-          supplier:suppliers(name),
-          cost_centers:cost_centers(id, name, code),
-          purchase_orders:purchase_orders(oc_code)
-        `)
-        .order("created_at", { ascending: false });
-      if (purc) setPurchases(purc as any);
-
-      // Fetch Purchase Orders
-      const { data: pos } = await supabase
-        .from("purchase_orders")
-        .select("*, supplier:suppliers(name)")
-        .order("order_date", { ascending: false })
-        .order("oc_code", { ascending: false });
-      if (pos) setPurchaseOrders(pos);
-
-      // Fetch Purchase Receptions
-      const { data: recs } = await supabase
-        .from("purchase_receptions")
-        .select("*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(purchase_order_items(purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))")
-        .order("reception_date", { ascending: false });
-      if (recs) setReceptions(recs);
-
-      // Fetch active cash register
-      const { data: registers } = await supabase
-        .from("cash_registers")
-        .select("*")
-        .eq("status", "Abierta")
-        .order("opened_at", { ascending: false });
-      if (registers && registers.length > 0) {
-        setOpenRegister(registers[0]);
+      if (registersRes.data && registersRes.data.length > 0) {
+        setOpenRegister(registersRes.data[0]);
       } else {
         setOpenRegister(null);
       }
 
-      // Fetch payment methods
-      const { data: payMethods } = await supabase
-        .from("payment_methods")
-        .select("*")
-        .eq("is_active", true);
-      if (payMethods) {
-        setPaymentMethods(payMethods);
+      if (payMethodsRes.data) {
+        setPaymentMethods(payMethodsRes.data);
       }
 
+      if (bomsRes.data) {
+        setAllBoms(bomsRes.data);
+        loadedSecondaryRef.current.boms = true;
+      }
+      if (holdsRes.data) {
+        setHoldOrders(holdsRes.data);
+        loadedSecondaryRef.current.holdOrders = true;
+      }
+      if (retsRes.data) {
+        setClaims(retsRes.data);
+        loadedSecondaryRef.current.claims = true;
+      }
+      if (purcRes.data) {
+        setPurchases(purcRes.data as any);
+        loadedSecondaryRef.current.purchases = true;
+      }
     } catch (e) {
       console.error("Error loading data in compras panel:", e);
     } finally {
@@ -2237,113 +2352,122 @@ export default function ComprasAdminPage() {
       product_name: string | null;
       quantity: number;
     };
-    const saleRecords: RawSaleRecord[] = [];
-    let cursor: SaleRow | undefined;
-    for (;;) {
-      const { data, error } = await supabase.rpc('purchase_replenishment_sales', {
-        p_from: effectiveCutoffStr,
-        p_to: endDate ?? null,
-        p_after_date: cursor?.order_date ?? null,
-        p_after_order: cursor?.order_id ?? null,
-        p_after_item: cursor?.item_id ?? null,
-      });
-      if (error) throw error;
-      const rows = data as SaleRow[] | null;
-      if (!rows?.length) break;
-
-      for (const item of rows) {
-        saleRecords.push({
-          orderKey: `db_${item.order_id}`,
-          productId: item.product_id,
-          productName: (item.product_name || '').trim(),
-          quantity: Number(item.quantity),
-          orderDate: item.order_date,
-          source: 'db',
+    const fetchDbSales = async () => {
+      const records: RawSaleRecord[] = [];
+      let cursor: SaleRow | undefined;
+      for (;;) {
+        const { data, error } = await supabase.rpc('purchase_replenishment_sales', {
+          p_from: effectiveCutoffStr,
+          p_to: endDate ?? null,
+          p_after_date: cursor?.order_date ?? null,
+          p_after_order: cursor?.order_id ?? null,
+          p_after_item: cursor?.item_id ?? null,
         });
-      }
-      cursor = rows[rows.length - 1];
-    }
+        if (error) throw error;
+        const rows = data as SaleRow[] | null;
+        if (!rows?.length) break;
 
-    // Fetch unimported seller orders from spreadsheets to include in sales and reserves
-    const unimportedReservesMap: Record<string, number> = {};
-    const unimportedReservesNormMap: Record<string, number> = {};
-    try {
-      const unRes = await fetch('/api/admin/unimported-orders');
-      if (unRes.ok) {
-        const unimportedData = await unRes.json();
-        if (unimportedData && unimportedData.unimportedOrders) {
-          let totalUnRes = 0;
-          let totalUnSales = 0;
-
-          unimportedData.unimportedOrders.forEach((order: any, ordIdx: number) => {
-            const ordDate = (order.orderDate || '').split('T')[0];
-            const isWithinPeriod = ordDate >= effectiveCutoffStr && (!endDate || ordDate <= endDate);
-            const sheetOrderKey = `sheet_${order.id || order.orderCode || ordIdx}_${ordDate}`;
-
-            order.items?.forEach((it: any) => {
-              const qty = Number(it.quantity) || 0;
-              if (qty <= 0) return;
-
-              const norm = (it.normalizedName || '')
-                .toLowerCase()
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '')
-                .replace(/[^a-z0-9]/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim();
-
-              if (isWithinPeriod && ordDate) {
-                saleRecords.push({
-                  orderKey: sheetOrderKey,
-                  productId: it.productId || null,
-                  productName: it.normalizedName || it.productName || '',
-                  quantity: qty,
-                  orderDate: ordDate,
-                  source: 'sheet',
-                });
-                totalUnSales += qty;
-              }
-
-              if (order.isReserved) {
-                if (it.productId) {
-                  unimportedReservesMap[it.productId] = (unimportedReservesMap[it.productId] || 0) + qty;
-                }
-                if (norm) {
-                  unimportedReservesNormMap[norm] = (unimportedReservesNormMap[norm] || 0) + qty;
-                }
-                totalUnRes += qty;
-              }
-            });
-          });
-
-          setUnimportedStats({
-            ordersCount: unimportedData.unimportedOrders.length,
-            reservedUnits: totalUnRes,
-            salesUnits: totalUnSales,
+        for (const item of rows) {
+          records.push({
+            orderKey: `db_${item.order_id}`,
+            productId: item.product_id,
+            productName: (item.product_name || '').trim(),
+            quantity: Number(item.quantity),
+            orderDate: item.order_date,
+            source: 'db',
           });
         }
+        cursor = rows[rows.length - 1];
       }
-    } catch (err) {
-      console.warn("No se pudieron cargar pedidos no importados para reposición:", err);
-    }
+      return records;
+    };
 
-    // Fetch fresh stock levels from active, non-discontinued products
-    const { data: latestProducts, error: prodErr } = await supabase
-      .from('products')
-      .select('id, name, sku, stock_physical, stock_reserved, stock_current, price, cost_price, unified_cost, category, is_active, is_discontinued')
-      .eq('is_active', true)
-      .eq('is_discontinued', false);
+    const fetchUnimportedOrders = async () => {
+      try {
+        const unRes = await fetch('/api/admin/unimported-orders');
+        if (unRes.ok) return await unRes.json();
+      } catch (err) {
+        console.warn("No se pudieron cargar pedidos no importados para reposición:", err);
+      }
+      return null;
+    };
+
+    const [
+      saleRecords,
+      unimportedData,
+      { data: latestProducts, error: prodErr },
+      { data: transitData, error: transitErr },
+    ] = await Promise.all([
+      fetchDbSales(),
+      fetchUnimportedOrders(),
+      supabase
+        .from('products')
+        .select('id, name, sku, stock_physical, stock_reserved, stock_current, price, cost_price, unified_cost, category, is_active, is_discontinued')
+        .eq('is_active', true)
+        .eq('is_discontinued', false),
+      supabase
+        .from('purchase_order_items')
+        .select('product_id, raw_product_name, quantity_ordered, quantity_received, purchase_orders!inner(status)')
+        .neq('purchase_orders.status', 'Cumplido')
+        .neq('purchase_orders.status', 'Cancelado'),
+    ]);
 
     if (prodErr) throw prodErr;
-
-    // Fetch pending quantities from purchase orders in transit
-    const { data: transitData, error: transitErr } = await supabase
-      .from('purchase_order_items')
-      .select('product_id, raw_product_name, quantity_ordered, quantity_received, purchase_orders!inner(status)')
-      .neq('purchase_orders.status', 'Cumplido')
-      .neq('purchase_orders.status', 'Cancelado');
-
     if (transitErr) throw transitErr;
+
+    const unimportedReservesMap: Record<string, number> = {};
+    const unimportedReservesNormMap: Record<string, number> = {};
+    if (unimportedData && unimportedData.unimportedOrders) {
+      let totalUnRes = 0;
+      let totalUnSales = 0;
+
+      unimportedData.unimportedOrders.forEach((order: any, ordIdx: number) => {
+        const ordDate = (order.orderDate || '').split('T')[0];
+        const isWithinPeriod = ordDate >= effectiveCutoffStr && (!endDate || ordDate <= endDate);
+        const sheetOrderKey = `sheet_${order.id || order.orderCode || ordIdx}_${ordDate}`;
+
+        order.items?.forEach((it: any) => {
+          const qty = Number(it.quantity) || 0;
+          if (qty <= 0) return;
+
+          const norm = (it.normalizedName || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          if (isWithinPeriod && ordDate) {
+            saleRecords.push({
+              orderKey: sheetOrderKey,
+              productId: it.productId || null,
+              productName: it.normalizedName || it.productName || '',
+              quantity: qty,
+              orderDate: ordDate,
+              source: 'sheet',
+            });
+            totalUnSales += qty;
+          }
+
+          if (order.isReserved) {
+            if (it.productId) {
+              unimportedReservesMap[it.productId] = (unimportedReservesMap[it.productId] || 0) + qty;
+            }
+            if (norm) {
+              unimportedReservesNormMap[norm] = (unimportedReservesNormMap[norm] || 0) + qty;
+            }
+            totalUnRes += qty;
+          }
+        });
+      });
+
+      setUnimportedStats({
+        ordersCount: unimportedData.unimportedOrders.length,
+        reservedUnits: totalUnRes,
+        salesUnits: totalUnSales,
+      });
+    }
 
     const transitMap: Record<string, number> = {};
     const transitNormMap: Record<string, number> = {};
@@ -4426,18 +4550,19 @@ export default function ComprasAdminPage() {
     setLoadingDetail(true);
     setDetailTab('items');
     try {
-      const { data: items, error } = await supabase
-        .from(purchase.purchase_reception_id ? 'purchase_reception_items' : 'supplier_purchase_items')
-        .select(`
-          *,
-          product:products(name, sku)
-        `)
-        .eq(purchase.purchase_reception_id ? 'purchase_reception_id' : 'purchase_id', purchase.purchase_reception_id || purchase.id);
+      const [{ data: items, error }] = await Promise.all([
+        supabase
+          .from(purchase.purchase_reception_id ? 'purchase_reception_items' : 'supplier_purchase_items')
+          .select(`
+            *,
+            product:products(name, sku)
+          `)
+          .eq(purchase.purchase_reception_id ? 'purchase_reception_id' : 'purchase_id', purchase.purchase_reception_id || purchase.id),
+        loadPurchasePayments(purchase.id),
+      ]);
 
       if (error) throw error;
       setPurchaseItemsDetail(items || []);
-      
-      await loadPurchasePayments(purchase.id);
     } catch (err: any) {
       alert("Error al cargar detalles de la compra: " + err.message);
     } finally {
@@ -4501,6 +4626,82 @@ export default function ComprasAdminPage() {
     }
   };
 
+  const productById = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) map.set(p.id, p);
+    return map;
+  }, [products]);
+
+  const primaryRelationByProductId = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const r of relations) {
+      if (!r.product_id) continue;
+      if (r.is_primary || !map.has(r.product_id)) {
+        map.set(r.product_id, r);
+      }
+    }
+    return map;
+  }, [relations]);
+
+  const alertProductIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of alerts) {
+      if (a.product_id) set.add(a.product_id);
+    }
+    return set;
+  }, [alerts]);
+
+  const { bomsByParentId, bomsByComponentId, bomParentIds, bomComponentIds } = useMemo(() => {
+    const byParent = new Map<string, any[]>();
+    const byComp = new Map<string, any[]>();
+    const parentIds = new Set<string>();
+    const compIds = new Set<string>();
+    for (const b of allBoms) {
+      if (b.parent_product_id) {
+        parentIds.add(b.parent_product_id);
+        const list = byParent.get(b.parent_product_id);
+        if (list) list.push(b);
+        else byParent.set(b.parent_product_id, [b]);
+      }
+      if (b.component_product_id) {
+        compIds.add(b.component_product_id);
+        const list = byComp.get(b.component_product_id);
+        if (list) list.push(b);
+        else byComp.set(b.component_product_id, [b]);
+      }
+    }
+    return { bomsByParentId: byParent, bomsByComponentId: byComp, bomParentIds: parentIds, bomComponentIds: compIds };
+  }, [allBoms]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchRelationTerm.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(p => `${p.name} ${p.sku || ''}`.toLowerCase().includes(q));
+  }, [products, searchRelationTerm]);
+
+  const filteredPurchaseOrders = useMemo(() => {
+    const supplierSet = filterPoSupplierIds.length > 0 ? new Set(filterPoSupplierIds) : null;
+    return purchaseOrders.filter(po => {
+      const matchStatus =
+        filterPoStatus === "all" ? true :
+        filterPoStatus === "activas" ? (po.status === "Pendiente" || po.status === "Parcial") :
+        po.status === filterPoStatus;
+      const matchSupplier = !supplierSet || supplierSet.has(po.supplier_id);
+      return matchStatus && matchSupplier;
+    });
+  }, [purchaseOrders, filterPoStatus, filterPoSupplierIds]);
+
+  const openClaimsCount = useMemo(
+    () => claims.filter(c => c.status === 'Abierto' || c.status === 'Pendiente').length,
+    [claims]
+  );
+
+  const selectedReceiptPOIdSet = useMemo(() => new Set(selectedReceiptPOIds), [selectedReceiptPOIds]);
+  const selectedReceiptSupplierId = useMemo(() => {
+    if (selectedReceiptPOIds.length === 0) return null;
+    return purchaseOrders.find(order => order.id === selectedReceiptPOIds[0])?.supplier_id ?? null;
+  }, [purchaseOrders, selectedReceiptPOIds]);
+
   if (loading) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center gap-4">
@@ -4520,21 +4721,14 @@ export default function ComprasAdminPage() {
     );
   }
 
-  // Filter products for relation management
-  const filteredProducts = products.filter(p => {
-    if (!searchRelationTerm) return true;
-    return `${p.name} ${p.sku || ''}`.toLowerCase().includes(searchRelationTerm.toLowerCase());
-  });
-
-
   // Make vs Buy calculations for the currently selected product
   const getSimulatedBomCost = (productId: string) => {
-    const product = products.find(p => p.id === productId);
+    const product = productById.get(productId);
     if (!product) return 0;
-    const comps = allBoms.filter(b => b.parent_product_id === productId);
+    const comps = bomsByParentId.get(productId) || [];
     if (comps.length === 0) return 0;
     const compCostVal = comps.reduce((sum, item) => {
-      const compProduct = products.find(p => p.id === item.component_product_id);
+      const compProduct = productById.get(item.component_product_id);
       const cost = compProduct?.cost_price || 0;
       const qty = Number(item.quantity) || 0;
       const waste = Number(item.waste_percentage) || 0;
@@ -4543,7 +4737,7 @@ export default function ComprasAdminPage() {
     return compCostVal + (product.labor_cost || 0) + (product.overhead_cost || 0);
   };
 
-  const currentBomProduct = products.find(p => p.id === selectedBomProductId);
+  const currentBomProduct = selectedBomProductId ? productById.get(selectedBomProductId) : undefined;
   const isBomProductComprado = currentBomProduct?.production_type === 'comprado';
   const bomComponentsCost = bomComponents.reduce((sum, item) => 
     sum + ((item.component?.cost_price || 0) * item.quantity * (1 + (item.waste_percentage || 0) / 100))
@@ -4551,14 +4745,6 @@ export default function ComprasAdminPage() {
   const bomLabor = parseFloat(bomLaborCost) || 0;
   const bomOverhead = parseFloat(bomOverheadCost) || 0;
   const bomSimulatedCost = bomComponentsCost + bomLabor + bomOverhead;
-  const filteredPurchaseOrders = purchaseOrders.filter(po => {
-    const matchStatus = 
-      filterPoStatus === "all" ? true :
-      filterPoStatus === "activas" ? (po.status === "Pendiente" || po.status === "Parcial") :
-      po.status === filterPoStatus;
-    const matchSupplier = filterPoSupplierIds.length === 0 || filterPoSupplierIds.includes(po.supplier_id);
-    return matchStatus && matchSupplier;
-  });
   const productionTabs = ['boms', 'production', 'make_vs_buy', 'bom_explorer'];
   const moduleHeading = productionTabs.includes(activeSubTab)
     ? {
@@ -4693,9 +4879,9 @@ export default function ComprasAdminPage() {
             }`}
           >
             Reclamos y Cambios
-            {claims.filter(c => c.status === 'Abierto' || c.status === 'Pendiente').length > 0 && (
+            {openClaimsCount > 0 && (
               <span className="bg-red-500 text-white text-[9px] px-1.5 py-0.5 rounded-full font-black animate-pulse">
-                {claims.filter(c => c.status === 'Abierto' || c.status === 'Pendiente').length}
+                {openClaimsCount}
               </span>
             )}
           </button>
@@ -4957,7 +5143,7 @@ export default function ComprasAdminPage() {
                         >
                           {isPurchaseOperator && (
                             <td className="p-4" onClick={e => e.stopPropagation()}>
-                              {po.status !== 'Cumplido' && po.status !== 'Cancelado' && <input type="checkbox" aria-label={'Seleccionar ' + po.oc_code} checked={selectedReceiptPOIds.includes(po.id)} disabled={receptionOrdersLoading || (!selectedReceiptPOIds.includes(po.id) && selectedReceiptPOIds.length > 0 && purchaseOrders.find(order => order.id === selectedReceiptPOIds[0])?.supplier_id !== po.supplier_id)} onChange={() => toggleReceiptPO(po)} className="h-4 w-4 rounded border-slate-300" />}
+                              {po.status !== 'Cumplido' && po.status !== 'Cancelado' && <input type="checkbox" aria-label={'Seleccionar ' + po.oc_code} checked={selectedReceiptPOIdSet.has(po.id)} disabled={receptionOrdersLoading || (!selectedReceiptPOIdSet.has(po.id) && selectedReceiptSupplierId !== null && selectedReceiptSupplierId !== po.supplier_id)} onChange={() => toggleReceiptPO(po)} className="h-4 w-4 rounded border-slate-300" />}
                             </td>
                           )}
                           <td className="p-4 text-brand-600 font-black flex items-center gap-1.5">
@@ -9608,8 +9794,8 @@ export default function ComprasAdminPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredProducts.map(p => {
-                  const rel = relations.find(r => r.product_id === p.id && r.is_primary) || relations.find(r => r.product_id === p.id);
-                  const hasAlert = alerts.some(a => a.product_id === p.id);
+                  const rel = primaryRelationByProductId.get(p.id);
+                  const hasAlert = alertProductIds.has(p.id);
                   
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/40 transition-colors">
@@ -12019,7 +12205,7 @@ export default function ComprasAdminPage() {
           {/* TAB 1: MAKE VS BUY ANALYSIS */}
           {makeVsBuySubTab === 'make_vs_buy_kpis' && (() => {
             // Filter products that are comprado and have a BOM
-            const boughtWithBOM = products.filter(p => p.production_type === 'comprado' && allBoms.some(b => b.parent_product_id === p.id));
+            const boughtWithBOM = products.filter(p => p.production_type === 'comprado' && bomParentIds.has(p.id));
             
             const convenientesFabricar = boughtWithBOM.filter(p => {
               const simCost = getSimulatedBomCost(p.id);
@@ -12309,8 +12495,8 @@ export default function ComprasAdminPage() {
 
       {/* SUBTAB: BOM EXPLORER (TREE, COMPARE, WHERE-USED) */}
       {activeSubTab === 'bom_explorer' && (() => {
-        const productsWithBom = products.filter(p => allBoms.some(b => b.parent_product_id === p.id));
-        const activeExplorerProduct = products.find(p => p.id === explorerProductId) || productsWithBom[0];
+        const productsWithBom = products.filter(p => bomParentIds.has(p.id));
+        const activeExplorerProduct = (explorerProductId ? productById.get(explorerProductId) : undefined) || productsWithBom[0];
 
         const getComponentCategoryGroup = (compProduct: any) => {
           if (!compProduct) return "Otros Componentes";
@@ -12328,7 +12514,7 @@ export default function ComprasAdminPage() {
           return "Otros Componentes";
         };
 
-        const activeProductBoms = activeExplorerProduct ? allBoms.filter(b => b.parent_product_id === activeExplorerProduct.id) : [];
+        const activeProductBoms = activeExplorerProduct ? (bomsByParentId.get(activeExplorerProduct.id) || []) : [];
         
         const groups: Record<string, any[]> = {
           'Resinas': [],
@@ -12338,7 +12524,7 @@ export default function ComprasAdminPage() {
         };
 
         activeProductBoms.forEach(bom => {
-          const compProduct = products.find(p => p.id === bom.component_product_id);
+          const compProduct = productById.get(bom.component_product_id);
           const groupName = getComponentCategoryGroup(compProduct);
           groups[groupName].push({
             ...bom,
@@ -12363,13 +12549,13 @@ export default function ComprasAdminPage() {
         const overhead = activeExplorerProduct?.overhead_cost || 0;
         const totalSimulatedCost = totalMaterialCost + labor + overhead;
 
-        const selectedInsumo = products.find(p => p.id === reverseInsumoId);
-        const usages = allBoms.filter(b => b.component_product_id === reverseInsumoId);
+        const selectedInsumo = reverseInsumoId ? productById.get(reverseInsumoId) : undefined;
+        const usages = reverseInsumoId ? (bomsByComponentId.get(reverseInsumoId) || []) : [];
 
-        const prodA = products.find(p => p.id === compareProductAId);
-        const prodB = products.find(p => p.id === compareProductBId);
-        const bomsA = allBoms.filter(b => b.parent_product_id === compareProductAId);
-        const bomsB = allBoms.filter(b => b.parent_product_id === compareProductBId);
+        const prodA = compareProductAId ? productById.get(compareProductAId) : undefined;
+        const prodB = compareProductBId ? productById.get(compareProductBId) : undefined;
+        const bomsA = compareProductAId ? (bomsByParentId.get(compareProductAId) || []) : [];
+        const bomsB = compareProductBId ? (bomsByParentId.get(compareProductBId) || []) : [];
 
         const simCostA = compareProductAId ? getSimulatedBomCost(compareProductAId) : 0;
         const simCostB = compareProductBId ? getSimulatedBomCost(compareProductBId) : 0;
@@ -12909,7 +13095,7 @@ export default function ComprasAdminPage() {
                     >
                       <option value="">-- Seleccionar Insumo --</option>
                       {products
-                        .filter(p => allBoms.some(b => b.component_product_id === p.id))
+                        .filter(p => bomComponentIds.has(p.id))
                         .map(p => (
                           <option key={p.id} value={p.id}>
                             {p.name} {p.sku ? `(${p.sku})` : ''} - [Costo: {formatPrice(p.cost_price || 0)}]
