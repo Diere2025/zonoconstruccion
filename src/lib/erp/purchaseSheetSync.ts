@@ -16,6 +16,9 @@ const norm = (s: string | null | undefined): string =>
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]/g, '');
 
+const isAquafortSupplier = (supplier?: { business_unit?: string | null } | null): boolean =>
+  norm(supplier?.business_unit) === 'aquafort';
+
 const SUPPLIER_ALIASES: Record<string, string> = {
   inyectplast: 'inyecplast',
   inyecplastic: 'inyecplast',
@@ -427,13 +430,13 @@ export async function contrastAndSyncPurchaseSheet(options: {
   const [{ data: erpOCs, error: eOC }, { data: erpReceptions, error: eRec }] = await Promise.all([
     supabase
       .from('purchase_orders')
-      .select('*, supplier:suppliers(name), purchase_order_items(*, product:products(id, name, sku))')
+      .select('*, supplier:suppliers(name, business_unit), purchase_order_items(*, product:products(id, name, sku))')
       .gte('order_date', sinceDate)
       .order('order_date', { ascending: true }),
     supabase
       .from('purchase_receptions')
       .select(
-        '*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(*, product:products(id, name, sku), purchase_order_items(purchase_order_id, purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))'
+        '*, supplier:suppliers(name, business_unit), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(*, product:products(id, name, sku), purchase_order_items(purchase_order_id, purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))'
       )
       .gte('reception_date', sinceDate)
       .order('reception_date', { ascending: true }),
@@ -564,9 +567,10 @@ export async function contrastAndSyncPurchaseSheet(options: {
     return true;
   });
 
-  // 3. Identify missing ERP OCs in Sheet
+  // 3. Identify missing ERP OCs in Sheet (Zono only; Aquafort suppliers mirror to Aquafort book)
   const missingErpOCs = (erpOCs || []).filter((o: any) => {
     if (o.status === 'Cancelado') return false;
+    if (isAquafortSupplier(o.supplier)) return false;
     if (sheetOCMap.has(o.oc_code) || aquafortCodes.has(o.oc_code) || String(o.notes || '').includes(AQUAFORT_ORIGIN)) return false;
     if (EQUIVALENT_ERP_TO_SHEET_OCS[o.oc_code]) return false;
     const activeItems = (o.purchase_order_items || []).filter((i: any) => i.status !== 'Cancelado');
@@ -595,6 +599,7 @@ export async function contrastAndSyncPurchaseSheet(options: {
   }> = [];
 
   for (const rec of erpReceptions || []) {
+    if (isAquafortSupplier(rec.supplier)) continue;
     // Receptions imported from DocumentosDeRecepción already exist in the Sheet
     const slipStr = String(rec.delivery_slip_number || '').trim();
     const notesStr = String(rec.notes || '');
@@ -1017,44 +1022,31 @@ export async function contrastAndSyncPurchaseSheet(options: {
  * - If an OC already exists in '1.OCs', updates its header and item rows (quantities, costs, or cancellation/closure flags)
  *   and appends any newly added item lines.
  */
-export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
+async function pushPurchaseOrdersToBook(
+  token: string,
+  targetOCs: any[],
+  aquafort: boolean
+): Promise<{
   pushedOCsCount: number;
   updatedOCsCount: number;
   pushedItemsCount: number;
   updatedItemsCount: number;
 }> {
-  const cleanIds = Array.from(new Set((poIds || []).map(id => String(id || '').trim()).filter(Boolean)));
-  if (!cleanIds.length) {
+  if (!targetOCs.length) {
     return { pushedOCsCount: 0, updatedOCsCount: 0, pushedItemsCount: 0, updatedItemsCount: 0 };
   }
-
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-  const supabase = createClient(supabaseUrl, serviceKey);
-
-  const { data: requestedOCs, error: poErr } = await supabase
-    .from('purchase_orders')
-    .select('*, supplier:suppliers(name), purchase_order_items(*, product:products(id, name, sku))')
-    .in('id', cleanIds)
-    .order('order_date', { ascending: true });
-
-  if (poErr) throw poErr;
-  const targetOCs = requestedOCs?.filter(order => !String(order.notes || '').includes(AQUAFORT_ORIGIN));
-  if (!targetOCs || targetOCs.length === 0) {
-    return { pushedOCsCount: 0, updatedOCsCount: 0, pushedItemsCount: 0, updatedItemsCount: 0 };
-  }
-  if(targetOCs.some(po=>po.currency==='USD'))throw new Error('La planilla de OCs no identifica monedas. La OC en USD se conserva en el ERP; requiere un espejo con moneda o una conversión explícita antes de copiar importes.');
-
-  const token = await getGoogleAccessToken();
-  const [ocRows, detalleRows, dbRows] = await fetchBatchRanges(
-    token,
-    PURCHASE_ORDERS_SHEET_ID,
-    ["'1.OCs'!A1:I2500", "'2.DetalleOCs'!A1:P10000", "'DB'!A1:B1500"]
-  );
+  const bookId = aquafort ? AQUAFORT_BOOK : PURCHASE_ORDERS_SHEET_ID;
+  const ocTab = aquafort ? 'OCs' : '1.OCs';
+  const detTab = aquafort ? 'DetalleOCs' : '2.DetalleOCs';
+  const ranges = aquafort
+    ? [`'${ocTab}'!A1:I2500`, `'${detTab}'!A1:P10000`]
+    : [`'${ocTab}'!A1:I2500`, `'${detTab}'!A1:P10000`, "'DB'!A1:B1500"];
+  const fetched = await fetchBatchRanges(token, bookId, ranges);
+  const [ocRows, detalleRows, dbRows = []] = fetched;
 
   const dbProductByNorm = new Map<string, string>();
   const dbSupplierByNorm = new Map<string, string>();
-  for (let i = 1; i < (dbRows || []).length; i++) {
+  for (let i = 1; i < dbRows.length; i++) {
     const r = dbRows[i];
     const prodVal = String(r?.[0] || '').trim();
     const supVal = String(r?.[1] || '').trim();
@@ -1131,10 +1123,54 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
   let pushedItemsCount = 0;
   let updatedItemsCount = 0;
 
+  const pushDetailRow = (rDet: number, code: string, prodName: string, qtyOrd: number, unitCost: number, isClosed: boolean, estDelivDDMMYYYY: string) => {
+    if (aquafort) {
+      // Aquafort uses VSTACK array formulas in H1:J1 and P1; only write A:G and K:M.
+      sheetUpdates.push({
+        range: `'${detTab}'!A${rDet}:G${rDet}`,
+        values: [[
+          code,
+          `=IFERROR(VLOOKUP(A${rDet};${ocTab}!A:B;2;0))`,
+          `=IFERROR(VLOOKUP(A${rDet};${ocTab}!A:C;3;0))`,
+          prodName,
+          qtyOrd,
+          unitCost,
+          `=F${rDet}*E${rDet}`,
+        ]],
+      });
+      sheetUpdates.push({
+        range: `'${detTab}'!K${rDet}:M${rDet}`,
+        values: [['SI', isClosed ? 'SI' : '', estDelivDDMMYYYY]],
+      });
+    } else {
+      sheetUpdates.push({
+        range: `'${detTab}'!A${rDet}:P${rDet}`,
+        values: [[
+          code,
+          `=IFERROR(VLOOKUP(A${rDet};'1.OCs'!A:B;2;0))`,
+          `=IFERROR(VLOOKUP(A${rDet};'1.OCs'!A:C;3;0))`,
+          prodName,
+          qtyOrd,
+          unitCost,
+          `=F${rDet}*E${rDet}`,
+          `=SUMIFS('DocumentosDeRecepción'!E:E;'DocumentosDeRecepción'!D:D;D${rDet};'DocumentosDeRecepción'!F:F;A${rDet})+SUMIFS('Recibidos Enero'!C:C;'Recibidos Enero'!B:B;D${rDet};'Recibidos Enero'!E:E;A${rDet})`,
+          `=IF(L${rDet}="SI";0;E${rDet}-H${rDet})`,
+          `=IF(I${rDet}=0;"Linea Cumplida";IF(I${rDet}<0;"Demás";"Pendiente"))`,
+          'SI',
+          isClosed ? 'SI' : '',
+          estDelivDDMMYYYY,
+          '',
+          '',
+          `=IFERROR(VLOOKUP(D${rDet};'BD Costo'!A:E;5;0))`,
+        ]],
+      });
+    }
+  };
+
   for (const erpOC of targetOCs) {
     const ocCode = String(erpOC.oc_code || '').trim();
     if (!ocCode) continue;
-    const mappedSheetCode = EQUIVALENT_ERP_TO_SHEET_OCS[ocCode] || ocCode;
+    const mappedSheetCode = aquafort ? ocCode : EQUIVALENT_ERP_TO_SHEET_OCS[ocCode] || ocCode;
     const existingSheetOC = sheetOCMap.get(mappedSheetCode);
 
     const dateDDMMYYYY = formatDDMMYYYY(erpOC.order_date);
@@ -1150,10 +1186,24 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
       if (!activeItems.length) continue;
 
       const rOC = nextOCRow++;
-      sheetUpdates.push({
-        range: `'1.OCs'!A${rOC}:I${rOC}`,
-        values: [
-          [
+      if (aquafort) {
+        // Aquafort 'OCs' uses VSTACK formulas in H1 and I1; only write A:G.
+        sheetUpdates.push({
+          range: `'${ocTab}'!A${rOC}:G${rOC}`,
+          values: [[
+            ocCode,
+            dateDDMMYYYY,
+            supplierName,
+            erpOC.payment_condition || '',
+            erpOC.payment_term_days || '',
+            estDelivDDMMYYYY,
+            erpOC.notes || '',
+          ]],
+        });
+      } else {
+        sheetUpdates.push({
+          range: `'${ocTab}'!A${rOC}:I${rOC}`,
+          values: [[
             ocCode,
             dateDDMMYYYY,
             supplierName,
@@ -1163,9 +1213,9 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
             erpOC.notes || '',
             `=SUMIF('2.DetalleOCs'!A:A;A${rOC};'2.DetalleOCs'!G:G)`,
             `=IF(A${rOC}="";"";IF(COUNTIFS('2.DetalleOCs'!A:A;A${rOC};'2.DetalleOCs'!J:J;"Pendiente")>0;"Pendiente";"Cumplido"))`,
-          ],
-        ],
-      });
+          ]],
+        });
+      }
       pushedOCsCount++;
 
       for (const item of activeItems) {
@@ -1174,47 +1224,21 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
         const qtyOrd = Number(item.quantity_ordered || 0);
         const unitCost = Number(item.unit_cost || 0);
         const isClosed = Boolean(item.shortfall_closed) || item.status === 'Cancelado';
-
-        sheetUpdates.push({
-          range: `'2.DetalleOCs'!A${rDet}:P${rDet}`,
-          values: [
-            [
-              ocCode,
-              `=IFERROR(VLOOKUP(A${rDet};'1.OCs'!A:B;2;0))`,
-              `=IFERROR(VLOOKUP(A${rDet};'1.OCs'!A:C;3;0))`,
-              prodName,
-              qtyOrd,
-              unitCost,
-              `=F${rDet}*E${rDet}`,
-              `=SUMIFS('DocumentosDeRecepción'!E:E;'DocumentosDeRecepción'!D:D;D${rDet};'DocumentosDeRecepción'!F:F;A${rDet})+SUMIFS('Recibidos Enero'!C:C;'Recibidos Enero'!B:B;D${rDet};'Recibidos Enero'!E:E;A${rDet})`,
-              `=IF(L${rDet}="SI";0;E${rDet}-H${rDet})`,
-              `=IF(I${rDet}=0;"Linea Cumplida";IF(I${rDet}<0;"Demás";"Pendiente"))`,
-              'SI',
-              isClosed ? 'SI' : '',
-              estDelivDDMMYYYY,
-              '',
-              '',
-              `=IFERROR(VLOOKUP(D${rDet};'BD Costo'!A:E;5;0))`,
-            ],
-          ],
-        });
+        pushDetailRow(rDet, ocCode, prodName, qtyOrd, unitCost, isClosed, estDelivDDMMYYYY);
         pushedItemsCount++;
       }
     } else {
-      // Update existing OC header metadata in '1.OCs'
       const rOC = existingSheetOC.rowNumber;
       sheetUpdates.push({
-        range: `'1.OCs'!B${rOC}:G${rOC}`,
-        values: [
-          [
-            dateDDMMYYYY,
-            supplierName,
-            erpOC.payment_condition || '',
-            erpOC.payment_term_days || '',
-            estDelivDDMMYYYY,
-            erpOC.notes || '',
-          ],
-        ],
+        range: `'${ocTab}'!B${rOC}:G${rOC}`,
+        values: [[
+          dateDDMMYYYY,
+          supplierName,
+          erpOC.payment_condition || '',
+          erpOC.payment_term_days || '',
+          estDelivDDMMYYYY,
+          erpOC.notes || '',
+        ]],
       });
       updatedOCsCount++;
 
@@ -1244,48 +1268,25 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
           usedSheetRowNumbers.add(matchedSheetItem.rowNumber);
           const rDet = matchedSheetItem.rowNumber;
           sheetUpdates.push({
-            range: `'2.DetalleOCs'!D${rDet}:F${rDet}`,
+            range: `'${detTab}'!D${rDet}:F${rDet}`,
             values: [[prodName, qtyOrd, unitCost]],
           });
           sheetUpdates.push({
-            range: `'2.DetalleOCs'!L${rDet}:M${rDet}`,
+            range: `'${detTab}'!L${rDet}:M${rDet}`,
             values: [[isCancelledOrClosed ? 'SI' : '', estDelivDDMMYYYY]],
           });
           updatedItemsCount++;
         } else if (!isCancelledOrClosed) {
           const rDet = nextDetalleRow++;
-          sheetUpdates.push({
-            range: `'2.DetalleOCs'!A${rDet}:P${rDet}`,
-            values: [
-              [
-                mappedSheetCode,
-                `=IFERROR(VLOOKUP(A${rDet};'1.OCs'!A:B;2;0))`,
-                `=IFERROR(VLOOKUP(A${rDet};'1.OCs'!A:C;3;0))`,
-                prodName,
-                qtyOrd,
-                unitCost,
-                `=F${rDet}*E${rDet}`,
-                `=SUMIFS('DocumentosDeRecepción'!E:E;'DocumentosDeRecepción'!D:D;D${rDet};'DocumentosDeRecepción'!F:F;A${rDet})+SUMIFS('Recibidos Enero'!C:C;'Recibidos Enero'!B:B;D${rDet};'Recibidos Enero'!E:E;A${rDet})`,
-                `=IF(L${rDet}="SI";0;E${rDet}-H${rDet})`,
-                `=IF(I${rDet}=0;"Linea Cumplida";IF(I${rDet}<0;"Demás";"Pendiente"))`,
-                'SI',
-                '',
-                estDelivDDMMYYYY,
-                '',
-                '',
-                `=IFERROR(VLOOKUP(D${rDet};'BD Costo'!A:E;5;0))`,
-              ],
-            ],
-          });
+          pushDetailRow(rDet, mappedSheetCode, prodName, qtyOrd, unitCost, false, estDelivDDMMYYYY);
           pushedItemsCount++;
         }
       }
 
-      // Any sheet detail row that was deleted from the ERP OC is marked as cancelled ('SI' in col L)
       for (const si of existingSheetOC.items) {
         if (!usedSheetRowNumbers.has(si.rowNumber)) {
           sheetUpdates.push({
-            range: `'2.DetalleOCs'!L${si.rowNumber}`,
+            range: `'${detTab}'!L${si.rowNumber}`,
             values: [['SI']],
           });
           updatedItemsCount++;
@@ -1295,12 +1296,57 @@ export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
   }
 
   if (sheetUpdates.length > 0) {
-    await ensureSheetCapacity(token, PURCHASE_ORDERS_SHEET_ID, '1.OCs', nextOCRow);
-    await ensureSheetCapacity(token, PURCHASE_ORDERS_SHEET_ID, '2.DetalleOCs', nextDetalleRow);
-    await batchUpdateValues(token, PURCHASE_ORDERS_SHEET_ID, sheetUpdates);
+    await ensureSheetCapacity(token, bookId, ocTab, nextOCRow);
+    await ensureSheetCapacity(token, bookId, detTab, nextDetalleRow);
+    await batchUpdateValues(token, bookId, sheetUpdates);
   }
 
   return { pushedOCsCount, updatedOCsCount, pushedItemsCount, updatedItemsCount };
+}
+
+export async function syncErpPurchaseOrdersToSheet(poIds: string[]): Promise<{
+  pushedOCsCount: number;
+  updatedOCsCount: number;
+  pushedItemsCount: number;
+  updatedItemsCount: number;
+}> {
+  const cleanIds = Array.from(new Set((poIds || []).map(id => String(id || '').trim()).filter(Boolean)));
+  if (!cleanIds.length) {
+    return { pushedOCsCount: 0, updatedOCsCount: 0, pushedItemsCount: 0, updatedItemsCount: 0 };
+  }
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+  const supabase = createClient(supabaseUrl, serviceKey);
+
+  const { data: requestedOCs, error: poErr } = await supabase
+    .from('purchase_orders')
+    .select('*, supplier:suppliers(name, business_unit), purchase_order_items(*, product:products(id, name, sku))')
+    .in('id', cleanIds)
+    .order('order_date', { ascending: true });
+
+  if (poErr) throw poErr;
+  const targetOCs = requestedOCs?.filter(order => !String(order.notes || '').includes(AQUAFORT_ORIGIN));
+  if (!targetOCs || targetOCs.length === 0) {
+    return { pushedOCsCount: 0, updatedOCsCount: 0, pushedItemsCount: 0, updatedItemsCount: 0 };
+  }
+  if(targetOCs.some(po=>po.currency==='USD'))throw new Error('La planilla de OCs no identifica monedas. La OC en USD se conserva en el ERP; requiere un espejo con moneda o una conversión explícita antes de copiar importes.');
+
+  const aquafortOCs = targetOCs.filter(order => isAquafortSupplier(order.supplier));
+  const zonoOCs = targetOCs.filter(order => !isAquafortSupplier(order.supplier));
+
+  const token = await getGoogleAccessToken();
+  const [zonoRes, aquafortRes] = await Promise.all([
+    pushPurchaseOrdersToBook(token, zonoOCs, false),
+    pushPurchaseOrdersToBook(token, aquafortOCs, true),
+  ]);
+
+  return {
+    pushedOCsCount: zonoRes.pushedOCsCount + aquafortRes.pushedOCsCount,
+    updatedOCsCount: zonoRes.updatedOCsCount + aquafortRes.updatedOCsCount,
+    pushedItemsCount: zonoRes.pushedItemsCount + aquafortRes.pushedItemsCount,
+    updatedItemsCount: zonoRes.updatedItemsCount + aquafortRes.updatedItemsCount,
+  };
 }
 
 /**
@@ -1326,7 +1372,7 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   const { data: rec, error: recErr } = await supabase
     .from('purchase_receptions')
     .select(
-      '*, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(id, oc_code, notes), purchase_reception_items(*, product:products(id, name, sku), purchase_order_items(id, purchase_order_id, purchase_orders(id, oc_code, notes))), purchase_reception_orders(purchase_order_id, purchase_orders(id, oc_code, notes))'
+      '*, supplier:suppliers(name, business_unit), purchase_orders!purchase_receptions_purchase_order_id_fkey(id, oc_code, notes), purchase_reception_items(*, product:products(id, name, sku), purchase_order_items(id, purchase_order_id, purchase_orders(id, oc_code, notes))), purchase_reception_orders(purchase_order_id, purchase_orders(id, oc_code, notes))'
     )
     .eq('id', cleanId)
     .maybeSingle();
@@ -1358,7 +1404,8 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   const sourceOrders = [rec.purchase_orders, ...(rec.purchase_reception_orders || []).map((r: any) => r.purchase_orders),
     ...(rec.purchase_reception_items || []).map((r: any) => r.purchase_order_items?.purchase_orders)].flat().filter(Boolean);
   const aquafortOrderCodes = new Set(sourceOrders.filter(o => String(o.notes || '').includes(AQUAFORT_ORIGIN)).map(o => o.oc_code));
-  if (linkedOcCodes.length && linkedOcCodes.every(code => aquafortOrderCodes.has(code))) return { pushedReceptionItemsCount: 0 };
+  const targetAquafort = isAquafortSupplier(rec.supplier) || (linkedOcCodes.length > 0 && linkedOcCodes.every(code => aquafortOrderCodes.has(code)));
+  const targetBookId = targetAquafort ? AQUAFORT_BOOK : PURCHASE_ORDERS_SHEET_ID;
 
   let syncedOCs:
     | {
@@ -1374,11 +1421,12 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   }
 
   const token = await getGoogleAccessToken();
-  const [recepRows, dbRows] = await fetchBatchRanges(
+  const fetchedRecep = await fetchBatchRanges(
     token,
-    PURCHASE_ORDERS_SHEET_ID,
-    ["'DocumentosDeRecepción'!A:J", "'DB'!A1:B1500"]
+    targetBookId,
+    targetAquafort ? ["'DocumentosDeRecepción'!A:J"] : ["'DocumentosDeRecepción'!A:J", "'DB'!A1:B1500"]
   );
+  const [recepRows, dbRows = []] = fetchedRecep;
 
   const dbProductByNorm = new Map<string, string>();
   const dbSupplierByNorm = new Map<string, string>();
@@ -1463,8 +1511,8 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
     if (qty <= 0) continue;
 
     const rawOcCode = ri.purchase_order_items?.purchase_orders?.oc_code || fallbackOcCode;
-    if (aquafortOrderCodes.has(rawOcCode)) continue;
-    const mappedOcCode = rawOcCode ? EQUIVALENT_ERP_TO_SHEET_OCS[rawOcCode] || rawOcCode : '';
+    if (!targetAquafort && aquafortOrderCodes.has(rawOcCode)) continue;
+    const mappedOcCode = rawOcCode ? (targetAquafort ? rawOcCode : EQUIVALENT_ERP_TO_SHEET_OCS[rawOcCode] || rawOcCode) : '';
     const sheetProdName = getSheetProductName(ri.product, ri.product_name);
     const itemIdStr = String(ri.id);
     currentItemIds.add(itemIdStr);
@@ -1526,8 +1574,8 @@ export async function syncErpReceptionToSheet(receptionId: string): Promise<{
   }
 
   if (sheetUpdates.length > 0) {
-    await ensureSheetCapacity(token, PURCHASE_ORDERS_SHEET_ID, 'DocumentosDeRecepción', nextRecepRow);
-    await batchUpdateValues(token, PURCHASE_ORDERS_SHEET_ID, sheetUpdates);
+    await ensureSheetCapacity(token, targetBookId, 'DocumentosDeRecepción', nextRecepRow);
+    await batchUpdateValues(token, targetBookId, sheetUpdates);
   }
 
   return { pushedReceptionItemsCount, syncedOCs };

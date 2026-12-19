@@ -91,6 +91,42 @@ async function test() {
   const overPending = await api.contrastAndSyncPurchaseSheet({execute: true, operatorId: 'operator'});
   assert.ok(overPending.review.some(message => message.includes('OP-C') && message.includes('03/12/2026')));
   assert.equal(overPending.executed.importedReceptionsCount, 0);
-  console.log('Aquafort: vista previa, importación de insumos, remito, colisiones, saldo pendiente y reintento verificados.');
+
+  // Verify ERP -> Aquafort mirror for suppliers with business_unit === 'Aquafort'
+  const aqWrites = [];
+  const aqOrder = {
+    id: 'po-aq-1', oc_code: 'OP000558', supplier_id: 'supplier', order_date: '2026-12-17T16:43:00Z',
+    estimated_delivery_date: null, payment_condition: 'Efectivo', payment_term_days: 0,
+    currency: 'ARS', status: 'Pendiente', notes: '',
+    supplier: { name: 'Centuma', business_unit: 'Aquafort' },
+    purchase_order_items: [{ id: 'poi-aq-1', product_id: null, raw_product_name: 'Recuperado- Negro económico', quantity_ordered: 500, unit_cost: 3045.2, status: 'Pendiente' }],
+  };
+  const aqDb = {
+    from() {
+      return {
+        select() { return this; }, in() { return this; }, order() { return this; },
+        then(ok, fail) { return Promise.resolve({ data: [aqOrder], error: null }).then(ok, fail); },
+      };
+    },
+  };
+  const aqApi = load('src/lib/erp/purchaseSheetSync.ts', {
+    process, crypto: require('node:crypto'), console,
+    require: name => name.includes('supabase') ? { createClient: () => aqDb }
+      : name.includes('googleSheets') ? { getGoogleAccessToken: async () => 'test' } : guard,
+    fetch: async (url, options) => {
+      assert.ok(url.includes('1nm_kcua'), 'Expected Aquafort spreadsheet target: ' + url);
+      if (url.includes('values:batchGet')) return { ok: true, json: async () => ({ valueRanges: [{ values: [['Código OC'], ['OP000852', '14/12/2026', 'Gavaplast']] }, { values: [['N° Pedido']] }] }) };
+      if (url.includes('?fields=')) return { ok: true, json: async () => ({ sheets: [{ properties: { title: 'OCs', sheetId: 1, gridProperties: { rowCount: 1000 } } }, { properties: { title: 'DetalleOCs', sheetId: 2, gridProperties: { rowCount: 2000 } } }] }) };
+      if (url.includes('values:batchUpdate')) { aqWrites.push(...JSON.parse(options.body).data); return { ok: true }; }
+      throw new Error('Unexpected fetch: ' + url);
+    },
+  });
+  const pushRes = await aqApi.syncErpPurchaseOrdersToSheet(['po-aq-1']);
+  assert.equal(pushRes.pushedOCsCount, 1);
+  assert.equal(pushRes.pushedItemsCount, 1);
+  assert.equal(aqWrites[0].range, "'OCs'!A3:G3");
+  assert.equal(aqWrites[1].range, "'DetalleOCs'!A2:G2");
+  assert.equal(aqWrites[2].range, "'DetalleOCs'!K2:M2");
+  console.log('Aquafort: vista previa, importación de insumos, remito, colisiones, saldo pendiente, reintento y espejo ERP -> Aquafort verificados.');
 }
 test().catch(error => {console.error(error);process.exitCode = 1;});
