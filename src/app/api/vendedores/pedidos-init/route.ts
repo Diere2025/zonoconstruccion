@@ -204,10 +204,11 @@ export async function GET(request: Request) {
     }));
 
     // Kits mapping
+    const productById = new Map<string, any>(productsWithPrices.map((p: any) => [p.id, p]));
     const rawKits = kitsRes.data || [];
     const mappedKits = rawKits.map((k: any) => {
       const items = (k.kit_items || []).map((ki: any) => {
-        const prod = productsWithPrices.find((p: any) => p.id === ki.product_id);
+        const prod = productById.get(ki.product_id);
         if (!prod) return null;
         return {
           ...prod,

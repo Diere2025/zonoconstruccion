@@ -88,6 +88,17 @@ import { detectOrderCategory, hasBiodigestor, resolveOrderCategory } from "@/lib
 import { calculateCascadingDiscounts } from "@/lib/orderDiscounts";
 
 const requestFormData = createAuthenticatedRequester(supabase);
+const LIST_ORDER_COLUMNS: string = 'id, legacy_code, order_date, created_at, status, channel, customer_name, client_id, seller_id, locality, whaticket_link, total_amount, freight_type, employee_withdrawal, employee_review_status, totals_seller:totals->>seller, totals_historical:totals->importacion_historica, zones(name), sellers(full_name), clients(is_wholesale)';
+const normalizeSlimOrderRow = (row: any) => {
+  if (!row || row.totals) return row;
+  const { totals_seller, totals_historical, ...rest } = row;
+  const totals: Record<string, any> = {};
+  if (totals_seller) totals.seller = totals_seller;
+  if (totals_historical !== null && totals_historical !== undefined) {
+    totals[orderHistoryKey] = totals_historical;
+  }
+  return { ...rest, totals, _slimListRow: true };
+};
 const ANABEL_SELLER_ID = '9876203c-8e16-48db-958e-37c54441fd9b';
 const PICKUP_ADDRESS_ID = 'retiro_deposito_fabrica';
 const PICKUP_LABEL = 'Retiro en depósito/fábrica';
@@ -603,6 +614,9 @@ export default function PedidosPage() {
   const [syncingOrderId, setSyncingOrderId] = useState<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
+  const productsRef = useRef<Product[]>(products);
+  productsRef.current = products;
+  const [roleReady, setRoleReady] = useState(false);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
 
   // Filter products for the searchable dropdown using smart multi-word search on Name and SKU
@@ -2583,32 +2597,39 @@ export default function PedidosPage() {
           setDbPaymentMethods(JSON.parse(cachedPayMethods));
         }
 
+        const isInitialFormView = typeof window !== 'undefined' && (
+          new URLSearchParams(window.location.search).get('tab') === 'form' ||
+          Boolean(new URLSearchParams(window.location.search).get('client_name'))
+        );
+
         const cacheExists = !!(cachedProducts && cachedClients && cachedLocalities && cachedDt && cachedType && cachedAdv && cachedMediums && cachedLines && cachedOrganic && cachedPayMethods);
         if (cacheExists) {
-          // Asegurar que sellersList y currentSeller estén disponibles
-          if (!cachedSellers || !cachedCurrentSeller) {
-            const [sellersRes, curSellerRes] = await Promise.all([
-              supabase.from('sellers').select('id, full_name, email, role, roles').eq('is_active', true).order('full_name'),
-              supabase.from('sellers').select('id, full_name, email, role, roles, seller_type, is_organic').eq('id', userId).maybeSingle()
-            ]);
-            if (sellersRes.data) {
-              setSellersList(sellersRes.data);
-              sessionStorage.setItem("cached_pedidos_sellers", JSON.stringify(sellersRes.data));
-            }
-            if (curSellerRes.data) {
-              setCurrentSeller(curSellerRes.data);
-              sessionStorage.setItem("cached_pedidos_current_seller", JSON.stringify(curSellerRes.data));
-            }
+          setRoleReady(true);
+          // Refrescar en un solo lote paralelo sellers (si faltan), metadatos editables y últimos 100 pedidos
+          const needSellersRefresh = !cachedSellers || !cachedCurrentSeller;
+          const [sellersRes, curSellerRes, freshAdvRes, freshMediumsRes, freshPmsRes, recentOrdersRes] = await Promise.all([
+            needSellersRefresh
+              ? supabase.from('sellers').select('id, full_name, email, role, roles').eq('is_active', true).order('full_name')
+              : Promise.resolve({ data: null, error: null }),
+            needSellersRefresh
+              ? supabase.from('sellers').select('id, full_name, email, role, roles, seller_type, is_organic').eq('id', userId).maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+            supabase.from('advertising_sources').select('*').eq('is_active', true).order('name'),
+            supabase.from('order_mediums').select('*').eq('is_active', true).order('name'),
+            supabase.from('payment_methods').select('*').eq('is_active', true).order('name'),
+            supabase.from("orders").select("advertising_source_id, order_medium_id, received_phone_line_id").order("created_at", { ascending: false }).limit(100)
+          ]);
+
+          if (sellersRes.data) {
+            setSellersList(sellersRes.data);
+            sessionStorage.setItem("cached_pedidos_sellers", JSON.stringify(sellersRes.data));
+          }
+          if (curSellerRes.data) {
+            setCurrentSeller(curSellerRes.data);
+            sessionStorage.setItem("cached_pedidos_current_seller", JSON.stringify(curSellerRes.data));
           }
 
-          // Refrescar SIEMPRE metadatos editables para que nuevas procedencias,
-          // medios y recargos no queden ocultos por una sesión anterior.
           try {
-            const [freshAdvRes, freshMediumsRes, freshPmsRes] = await Promise.all([
-              supabase.from('advertising_sources').select('*').eq('is_active', true).order('name'),
-              supabase.from('order_mediums').select('*').eq('is_active', true).order('name'),
-              supabase.from('payment_methods').select('*').eq('is_active', true).order('name')
-            ]);
             const freshAdv = (freshAdvRes.data || []).filter((a: any) => a && a.is_active !== false);
             if (!freshAdvRes.error) {
               setAdvertisingSources(freshAdv);
@@ -2628,16 +2649,9 @@ export default function PedidosPage() {
             }
           } catch (e) {}
 
-          // Si el caché de metadatos ya existe, evitamos la sobrecarga de consultas y transferencia a la base de datos
-          const recentOrdersRes = await supabase
-            .from("orders")
-            .select("advertising_source_id, order_medium_id, received_phone_line_id")
-            .order("created_at", { ascending: false })
-            .limit(100);
-
           const recentOrders = recentOrdersRes.data || [];
-          const parsedAdv = JSON.parse(cachedAdv);
-          const parsedMediums = JSON.parse(cachedMediums);
+          const parsedAdv = (!freshAdvRes.error && freshAdvRes.data) ? freshAdvRes.data : JSON.parse(cachedAdv);
+          const parsedMediums = (!freshMediumsRes.error && freshMediumsRes.data?.length) ? freshMediumsRes.data : JSON.parse(cachedMediums);
           const parsedLines = JSON.parse(cachedLines);
 
           // 1. Procedencia Publicitaria
@@ -2679,7 +2693,9 @@ export default function PedidosPage() {
             .filter(Boolean) as PhoneLine[];
           setTopPhoneLines(topLines);
 
-          await generateNextLegacyCode(userId);
+          if (isInitialFormView) {
+            await generateNextLegacyCode(userId);
+          }
           return;
         }
 
@@ -2704,6 +2720,7 @@ export default function PedidosPage() {
         setRole(payload.role);
         sessionStorage.setItem("cached_pedidos_role", payload.role);
         setListType(payload.role === 'admin' ? 'todos' : 'mis_pedidos');
+        setRoleReady(true);
 
         if (payload.advertisingSources) {
           const cleanAdv = (payload.advertisingSources || []).filter((a: any) => a && a.is_active !== false);
@@ -2801,8 +2818,10 @@ export default function PedidosPage() {
           sessionStorage.setItem("cached_pedidos_kits", JSON.stringify(payload.kits));
         }
 
-        // Autogenerar código de pedido al inicio
-        await generateNextLegacyCode(userId);
+        // Autogenerar código de pedido sólo si se abre directamente el formulario (evita golpear Google Sheets al abrir el listado)
+        if (isInitialFormView) {
+          await generateNextLegacyCode(userId);
+        }
 
         // Pre-cargar pedido automáticamente si viene desde el módulo de Conversaciones
         if (typeof window !== "undefined") {
@@ -2865,6 +2884,7 @@ export default function PedidosPage() {
         }
       } catch (err) {
         console.error("Error loading form dependencies:", err);
+        setRoleReady(true);
       }
     }
 
@@ -2876,6 +2896,13 @@ export default function PedidosPage() {
       setUsageCounts(counts);
     } catch(e) {}
   }, []);
+
+  // Generar código de planilla bajo demanda cuando el usuario abre la pestaña de carga
+  useEffect(() => {
+    if (activeTab === 'form' && currentUserId && !editingOrderId && !editingOrderIdRef.current && !isWholesaleContext && !legacyCode) {
+      void generateNextLegacyCode(currentUserId);
+    }
+  }, [activeTab, currentUserId, editingOrderId, isWholesaleContext, legacyCode]);
 
   // Pre-select default payment method once loaded
   useEffect(() => {
@@ -3135,14 +3162,16 @@ export default function PedidosPage() {
     }
   };
 
+  const productById = React.useMemo(() => new Map<string, Product>(products.map(p => [p.id, p])), [products]);
+
   const frequentProducts = React.useMemo(() => {
     if (products.length === 0) return [];
     const sortedIds = Object.keys(usageCounts).sort((a, b) => usageCounts[b] - usageCounts[a]);
     return sortedIds
-      .map(id => products.find(p => p.id === id))
+      .map(id => productById.get(id))
       .filter(p => p && p.is_active !== false && p.category !== 'Interno' && !p.parent_id && !EXCLUDED_IDS.includes(p.id)) // Exclude child variants and dynamic variants from favorites list
       .slice(0, 10) as Product[];
-  }, [products, usageCounts]);
+  }, [products.length, productById, usageCounts]);
 
   // Match products selected in filter
   const expandedSelectedProductIds = React.useMemo(() => {
@@ -3189,7 +3218,7 @@ export default function PedidosPage() {
   useEffect(() => {
     let isCancelled = false;
     async function fetchOrders() {
-      if (activeTab === 'list') {
+      if (activeTab === 'list' && roleReady) {
         setLoadingOrders(true);
         try {
           const { data: sessionData } = await supabase.auth.getSession();
@@ -3204,8 +3233,8 @@ export default function PedidosPage() {
             .from('orders')
             .select(
               selectedProducts.length > 0
-                ? '*, zones(name), sellers(full_name), clients(is_wholesale), order_items!inner(product_id, product_name)'
-                : '*, zones(name), sellers(full_name), clients(is_wholesale)'
+                ? `${LIST_ORDER_COLUMNS}, order_items!inner(product_id, product_name)`
+                : LIST_ORDER_COLUMNS
             )
             .order('order_date', { ascending: false })
             .order('created_at', { ascending: false });
@@ -3272,7 +3301,7 @@ export default function PedidosPage() {
               const conditions = [`product_id.in.(${idsToQuery.join(',')})`];
 
               selectedProducts.forEach(id => {
-                const prod = products.find(p => p.id === id);
+                const prod = productsRef.current.find(p => p.id === id);
                 if (prod) {
                   const cleanName = prod.name.replace(/[(),]/g, '').trim();
                   if (cleanName) {
@@ -3313,7 +3342,7 @@ export default function PedidosPage() {
           const codeSearch = debouncedOrderSearch.trim();
           const codeQuery = codeSearch
             ? supabase.from('orders')
-                .select('*, zones(name), sellers(full_name), clients(is_wholesale)')
+                .select(LIST_ORDER_COLUMNS)
                 .ilike('legacy_code', `%${codeSearch.replace(/[\\%_]/g, '\\$&')}%`)
                 .order('order_date', { ascending: false })
                 .order('created_at', { ascending: false })
@@ -3331,8 +3360,8 @@ export default function PedidosPage() {
           } else if (listResult.data) {
             setOrdersError(null);
             const mergedOrders = new Map<string, any>();
-            for (const order of [...(codeResult.data || []), ...listResult.data]) {
-              mergedOrders.set(order.id, order);
+            for (const order of [...((codeResult.data as any[]) || []), ...((listResult.data as any[]) || [])]) {
+              mergedOrders.set(order.id, normalizeSlimOrderRow(order));
             }
             setOrders(Array.from(mergedOrders.values()));
           }
@@ -3351,7 +3380,7 @@ export default function PedidosPage() {
     return () => {
       isCancelled = true;
     };
-  }, [activeTab, listType, role, sellerFilter, debouncedOrderSearch, selectedStatuses, selectedProducts, expandedSelectedProductIds, products, selectedChannels, dateFrom, dateTo, historicalOnly, refreshTrigger]);
+  }, [activeTab, roleReady, listType, role, sellerFilter, debouncedOrderSearch, selectedStatuses, selectedProducts, expandedSelectedProductIds, selectedChannels, dateFrom, dateTo, historicalOnly, refreshTrigger]);
 
   // Fetch recent orders for the "Cargar desde BD" modal
   const fetchOrdersForModal = async () => {
@@ -3955,17 +3984,24 @@ export default function PedidosPage() {
 
   // Helper para convertir cualquier objeto de pedido (de la tabla o del form) a PrintableOrderData
   const formatOrderForPrintable = async (rawOrder: any): Promise<PrintableOrderData> => {
-    // 1. Obtener los ítems si faltan datos de precios o cantidades
+    // 1. Hidratar el pedido completo (si vino del listado liviano) e ítems en paralelo
     let items = rawOrder.order_items || [];
-    if (!items || items.length === 0 || (!items[0].unit_price && !items[0].customPrice)) {
+    const needsFullOrder = Boolean(rawOrder._slimListRow && rawOrder.id);
+    const needsItems = !items || items.length === 0 || (!items[0].unit_price && !items[0].customPrice);
+    if (needsFullOrder || needsItems) {
       try {
-        const { data: itms } = await supabase
-          .from('order_items')
-          .select('*')
-          .eq('order_id', rawOrder.id);
-        if (itms && itms.length > 0) items = itms;
+        const [fullRes, itemsRes] = await Promise.all([
+          needsFullOrder
+            ? supabase.from('orders').select('*, zones(name), sellers(full_name), clients(is_wholesale)').eq('id', rawOrder.id).maybeSingle()
+            : Promise.resolve({ data: null }),
+          needsItems
+            ? supabase.from('order_items').select('*').eq('order_id', rawOrder.id)
+            : Promise.resolve({ data: null }),
+        ]);
+        if (fullRes.data) rawOrder = fullRes.data;
+        if (itemsRes.data && itemsRes.data.length > 0) items = itemsRes.data;
       } catch (err) {
-        console.warn("Error cargando items del pedido para comprobante:", err);
+        console.warn("Error cargando datos del pedido para comprobante:", err);
       }
     }
 
@@ -4193,21 +4229,28 @@ export default function PedidosPage() {
       setOrderSaveNotice('Los pedidos mayoristas se gestionan en el ERP y no se sincronizan con planillas.');
       return;
     }
-    if (order.totals?.integration_payload) {
-      setOrderSaveNotice('Este pedido tiene una sincronización registrada en la bandeja. Revisá allí el resultado antes de repetir una carga en planillas.');
-      return;
-    }
     try {
       setSyncingOrderId(order.id);
 
-      // Fetch items if not attached
+      // Hydrate full order (if from slim list) and items in parallel
       let items = order.order_items || [];
-      if (!items || items.length === 0 || !items[0].unit_price) {
-        const { data: itms } = await supabase
-          .from('order_items')
-          .select('*')
-          .eq('order_id', order.id);
-        if (itms) items = itms;
+      const needsFullOrder = Boolean(order._slimListRow && order.id);
+      const needsItems = !items || items.length === 0 || !items[0].unit_price;
+      if (needsFullOrder || needsItems) {
+        const [fullRes, itemsRes] = await Promise.all([
+          needsFullOrder
+            ? supabase.from('orders').select('*, zones(name), sellers(full_name), clients(is_wholesale)').eq('id', order.id).maybeSingle()
+            : Promise.resolve({ data: null }),
+          needsItems
+            ? supabase.from('order_items').select('*').eq('order_id', order.id)
+            : Promise.resolve({ data: null }),
+        ]);
+        if (fullRes.data) order = fullRes.data;
+        if (itemsRes.data) items = itemsRes.data;
+      }
+      if (order.totals?.integration_payload) {
+        setOrderSaveNotice('Este pedido tiene una sincronización registrada en la bandeja. Revisá allí el resultado antes de repetir una carga en planillas.');
+        return;
       }
 
       const sellerId = order.seller_id || currentUserId;
@@ -4946,20 +4989,23 @@ export default function PedidosPage() {
     }
   }, [paymentTiming, customDepositAmount, total]);
 
-  const filteredClients = clientSearchQuery.trim()
-    ? clients.filter(c => {
-        if (isWholesaleContext && c.is_wholesale !== true) return false;
-        if (isAnabelSeller && !isWholesaleContext) return false;
-        return (
-          (c.business_name && normalizeText(c.business_name).includes(normalizeText(clientSearchQuery))) ||
-          (c.phone_primary && c.phone_primary.includes(clientSearchQuery.trim())) ||
-          (c.phone_secondary && c.phone_secondary.includes(clientSearchQuery.trim())) ||
-          (c.phone && c.phone.includes(clientSearchQuery.trim()))
-        );
-      })
-    : [];
+  const filteredClients = React.useMemo(() => {
+    const trimmed = clientSearchQuery.trim();
+    if (!trimmed) return [];
+    const normalizedQuery = normalizeText(trimmed);
+    return clients.filter(c => {
+      if (isWholesaleContext && c.is_wholesale !== true) return false;
+      if (isAnabelSeller && !isWholesaleContext) return false;
+      return (
+        (c.business_name && normalizeText(c.business_name).includes(normalizedQuery)) ||
+        (c.phone_primary && c.phone_primary.includes(trimmed)) ||
+        (c.phone_secondary && c.phone_secondary.includes(trimmed)) ||
+        (c.phone && c.phone.includes(trimmed))
+      );
+    });
+  }, [clients, clientSearchQuery, isWholesaleContext, isAnabelSeller]);
 
-  const sortedOrders = [...orders].sort((a, b) => {
+  const sortedOrders = React.useMemo(() => [...orders].sort((a, b) => {
     if (sortField === 'order_date') {
       const dateA = new Date(a.order_date || a.created_at || 0).getTime();
       const dateB = new Date(b.order_date || b.created_at || 0).getTime();
@@ -4972,11 +5018,9 @@ export default function PedidosPage() {
       return 0;
     }
     return 0;
-  });
+  }), [orders, sortField, sortDirection]);
 
-
-
-  const filteredOrders = sortedOrders.filter(p => {
+  const filteredOrders = React.useMemo(() => sortedOrders.filter(p => {
     if ((p.totals?.[orderHistoryKey] !== undefined) !== historicalOnly) return false;
     // Code matches were fetched independently of the view filters, with RLS.
     const codeSearch = debouncedOrderSearch.trim().toLowerCase();
@@ -5021,7 +5065,7 @@ export default function PedidosPage() {
         if (!itemNormName) return false;
 
         return Array.from(expandedSelectedProductIds).some(id => {
-          const prod = products.find(p => p.id === id);
+          const prod = productById.get(id);
           if (!prod) return false;
 
           const prodNormName = normalizeText(prod.name || "");
@@ -5062,7 +5106,7 @@ export default function PedidosPage() {
     }
 
     return true;
-  });
+  }), [sortedOrders, historicalOnly, debouncedOrderSearch, selectedChannels, selectedStatuses, selectedProducts, expandedSelectedProductIds, productById]);
 
   const matchingExistingClient = newClientPhone
     ? clients.find(c => {

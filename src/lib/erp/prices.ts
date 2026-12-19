@@ -242,7 +242,8 @@ export async function calculateBulkPrices(
 
   // Identificar qué listas de precios e ítems consultar
   const listIds = priceLists.map(pl => pl.id);
-  const skus = products.filter(p => dynamicProductIds.includes(p.id)).map(p => p.sku).filter(Boolean) as string[];
+  const dynamicIdSet = new Set(dynamicProductIds);
+  const skus = products.filter(p => dynamicIdSet.has(p.id)).map(p => p.sku).filter(Boolean) as string[];
 
   let listItems: any[] = [];
   if (listIds.length > 0 && skus.length > 0) {
