@@ -37,7 +37,7 @@ CreditCard,
 import { Button } from "@/components/ui/Button";
 import { formatPrice, formatDateDDMMYYYY } from "@/lib/utils";
 import { createBulkStockTransactions } from "@/lib/erp/stock";
-import LogisticsReceiptsPanel from "@/components/logistica/LogisticsReceiptsPanel";
+import LogisticsPrintingPanel from "@/components/logistica/LogisticsPrintingPanel";
 
 interface AppError {
   message: string;
@@ -4055,7 +4055,7 @@ export default function RuteoPage() {
               </div>
             )}
 
-            {activeTab === 'receipts' && <LogisticsReceiptsPanel />}
+            {activeTab === 'receipts' && <LogisticsPrintingPanel />}
 
             {/* PENDIENTES TAB */}
             {activeTab === 'pending' && (

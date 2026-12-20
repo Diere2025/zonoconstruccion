@@ -597,8 +597,47 @@ export default function PostventaPage() {
         if (warrantyError) throw warrantyError;
       }
 
+      // 4b. Registrar en customer_claims (RECxxxx) y respaldar automáticamente en Google Sheets (Reclamos general)
+      let generatedClaimCode = "";
+      let sheetBackedUp = false;
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token;
+        const returnedNames = orderItems
+          .filter(item => item.returned_qty > 0)
+          .map(item => `${item.product_name || 'Producto'} x${item.returned_qty}`)
+          .join(', ');
+        const detailSummary = [opReason, problemExplanation].filter(Boolean).join(' — ');
+        const claimRes = await fetch('/api/admin/claims', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({
+            orderCode: selectedOrder.legacy_code || '',
+            orderDate: selectedOrder.order_date ? String(selectedOrder.order_date).slice(0, 10) : null,
+            customerName: selectedOrder.customer_name || '',
+            paymentStatus: selectedOrder.payment_status || '',
+            detail: detailSummary,
+            productType: returnedNames || finalOpType.toUpperCase(),
+            status: 'Abierto',
+          })
+        });
+        const claimJson = await claimRes.json().catch(() => ({}));
+        if (claimRes.ok && claimJson?.claim?.claim_code) {
+          generatedClaimCode = claimJson.claim.claim_code;
+          sheetBackedUp = Boolean(claimJson.sheetSync?.success);
+        }
+      } catch (claimBackupErr) {
+        console.warn("Advertencia al respaldar reclamo en customer_claims / Sheets:", claimBackupErr);
+      }
+
       // 5. Handle Cash & Ledger Accounting (Skipped: Admin will approve and record this)
-      alert("Operación de postventa registrada con éxito. Queda en estado 'Abierto' para evaluación de la administración.");
+      const codeNotice = generatedClaimCode
+        ? ` Código asignado: ${generatedClaimCode}${sheetBackedUp ? ' (respaldado en planilla).' : '.'}`
+        : '';
+      alert(`Operación de postventa registrada con éxito.${codeNotice} Queda en estado 'Abierto' para evaluación de la administración.`);
       
       // Reset form
       setSelectedOrder(null);

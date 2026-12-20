@@ -50,7 +50,6 @@ import FinanceToolbar, { type QuickMovement, type OptionalFinanceColumn } from "
 import { displayReportDate } from "@/components/ui/ReportDateRangePicker";
 import SupplierAccounts from "@/components/finanzas/SupplierAccounts";
 import FinancialConceptManager from "@/components/finanzas/FinancialConceptManager";
-import BankSheetImportModal from "@/components/finanzas/BankSheetImportModal";
 import FinancialAccountBadge from '@/components/finanzas/FinancialAccountBadge';
 import { financialAccountLabel } from "@/lib/financialAccountLabels";
 import { downloadTreasuryMovements } from "@/lib/financialOperations/downloadTreasuryMovements";
@@ -277,7 +276,6 @@ function FinanceWorkspace() {
   });
   const columnCount = 6 + Object.values(optionalColumns).filter(Boolean).length;
   const [loading, setLoading] = useState(true);
-  const [isBankImportOpen, setIsBankImportOpen] = useState(false);
   const [transactionNotice, setTransactionNotice] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
   const notify = (text: string, tone: 'success' | 'error' = 'success') => setTransactionNotice({ text, tone });
 
@@ -508,8 +506,6 @@ function FinanceWorkspace() {
       setLoading(false);
     }
   };
-
-  const handleSyncFromSheets = () => setIsBankImportOpen(true);
 
   // =========================================================================
   // MANEJO DE ACCIONES Y ENVIOS
@@ -969,9 +965,9 @@ function FinanceWorkspace() {
             pendingRefundCount={pendingRefundCount}
             onClear={() => { setShowCancelled(false); setOnlyPendingRefundOrders(false); setSearchTerm(""); setFilterAccountIds([]); setFilterType("all"); setFilterCategory("all"); setFilterCostCenterId("all"); changePeriod(defaultPeriod.start, defaultPeriod.end); }}
             onRefresh={() => { void loadTransactions(); }} onNew={openQuickMovement} onTransfer={() => openQuickTransfer()} onSpecial={kind => { if (operationsAvailable !== false || localInspection) setOperationEditor({ kind }); }}
-            onConcepts={() => { setIsConceptManagerOpen(true); void loadFinancialConcepts(); }} onExport={handleExportCSV} onSync={handleSyncFromSheets}
+            onConcepts={() => { setIsConceptManagerOpen(true); void loadFinancialConcepts(); }} onExport={handleExportCSV}
             onExportExcel={handleExportExcel} exportDisabled={excelExportDisabled}
-            syncing={false} disabled={(operationsAvailable===false && !localInspection) || Boolean(initDataError && financialAccounts.length === 0)}
+            disabled={(operationsAvailable===false && !localInspection) || Boolean(initDataError && financialAccounts.length === 0)}
             showSummary={showSummary} onSummary={toggleSummary} columns={optionalColumns} onColumn={toggleColumn}
           />
 
@@ -1840,8 +1836,6 @@ function FinanceWorkspace() {
           </div>
         </div>
       )}
-
-      {isBankImportOpen && <BankSheetImportModal onClose={() => setIsBankImportOpen(false)} onImported={async () => { await Promise.all([loadTransactions(), loadFinancialAccounts()]); }}/>}
 
       {/* Modal de Auditoría y Conciliación de Cajas y Bancos */}
       {isReconciliationModalOpen && (

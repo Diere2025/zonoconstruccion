@@ -1,5 +1,5 @@
 import {createClient} from '@supabase/supabase-js';
-import {fetchSpreadsheetValues} from '@/lib/googleSheets';
+import {appendCarrierTariffToGoogleSheet,fetchSpreadsheetValues} from '@/lib/googleSheets';
 import {canonicalCarrierOptions,resolveCarrierIdentity} from '@/lib/carrierIdentity';
 import {parseTariffRows} from './tariffs';
 import {SOURCE_IDS,sheetDate} from './model';
@@ -83,5 +83,7 @@ export async function saveTariff(db:any,actor:string,body:any){
  const terms:Record<string,any>=Object.fromEntries(['baseDay','hour','extraHour','extraKm','companion','includedKm','bonus'].map(key=>[key,planningNumber(body.terms?.[key],100000000)]));terms.includedMinutes=planningNumber(body.terms?.includedMinutes,2880);terms.includesTolls=body.terms?.includesTolls===true?true:body.terms?.includesTolls===false?false:null;
  const label=tariffDisplayName({carrier_id:carrierId,company_key:companyKey,effective_from:body.effectiveFrom},catalog);
  if(body.supersedesTariffId){const old=await db.from('logistics_carrier_tariffs').select('id').eq('id',body.supersedesTariffId).single();if(old.error)throw old.error;}
- const result=await db.from('logistics_carrier_tariffs').insert({label,...(body.supersedesTariffId?{supersedes_tariff_id:body.supersedesTariffId}:{}),carrier_id:carrierId,company_key:companyKey,zone_variant:body.zoneVariant,effective_from:body.effectiveFrom,effective_to:body.effectiveTo||null,terms,created_by:actor}).select('id').single();if(result.error)throw result.error;return result.data;
+ const result=await db.from('logistics_carrier_tariffs').insert({label,...(body.supersedesTariffId?{supersedes_tariff_id:body.supersedesTariffId}:{}),carrier_id:carrierId,company_key:companyKey,zone_variant:body.zoneVariant,effective_from:body.effectiveFrom,effective_to:body.effectiveTo||null,terms,created_by:actor}).select('id').single();if(result.error)throw result.error;
+ const sheetSync=await appendCarrierTariffToGoogleSheet({label,baseDay:terms.baseDay,hour:terms.hour,extraHour:terms.extraHour,extraKm:terms.extraKm,companion:terms.companion,includedKm:terms.includedKm,bonus:terms.bonus,active:true,includesTolls:terms.includesTolls}).catch((err:unknown)=>({success:false,message:err instanceof Error?err.message:'No se pudo respaldar tarifa en Sheets.'}));
+ return {...result.data,sheetSync};
 }

@@ -42,8 +42,8 @@ interface Props {
   onExport: () => void;
   onExportExcel: () => void;
   exportDisabled: boolean;
-  onSync: () => void;
-  syncing: boolean;
+  onSync?: () => void;
+  syncing?: boolean;
   disabled: boolean;
   showSummary: boolean;
   onSummary: () => void;
@@ -144,7 +144,6 @@ export default function FinanceToolbar(p: Props) {
               <a href="/admin/personal" className={menuItem}><Users className="h-3.5 w-3.5" />Personal y prestadores</a>
               <button type="button" className={menuItem} disabled={p.exportDisabled} onClick={() => run(p.onExportExcel)}><Download className="h-3.5 w-3.5" />Exportar a Excel</button>
               <button type="button" className={menuItem} onClick={() => run(p.onExport)}><Download className="h-3.5 w-3.5" />Exportar CSV</button>
-              <button type="button" disabled={p.syncing} className={menuItem} onClick={() => run(p.onSync)}><RefreshCw className={`h-3.5 w-3.5 ${p.syncing ? "animate-spin" : ""}`} />{p.syncing ? "Importando…" : "Importar desde Sheets · cuentas pendientes"}</button>
             </div>}
           </div>
         </div>

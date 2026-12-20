@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
+import { supabase } from "@/lib/supabase";
 import { 
   Flame, 
   RefreshCw, 
@@ -37,7 +38,10 @@ import {
   PieChart,
   ArrowUpRight,
   Filter,
-  Scale
+  Scale,
+  Plus,
+  X,
+  Loader2
 } from "lucide-react";
 import { 
   GasEvent, 
@@ -96,6 +100,143 @@ export default function CostosFabricacionPage() {
   const [simulatorModelSku, setSimulatorModelSku] = useState<string>("AquaFort - TRIC 500L Gris");
   const [simulatorOfferPrice, setSimulatorOfferPrice] = useState<number>(65000);
   const [showSimulator, setShowSimulator] = useState<boolean>(true);
+
+  // Registro nativo de Gas (ERP -> Respaldo Google Sheets Carga)
+  const getTodayArgentinaDDMMYYYY = () => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Argentina/Buenos_Aires",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+    return `${get("day")}/${get("month")}/${get("year")}`;
+  };
+  const getNowArgentinaHHMM = () => {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/Argentina/Buenos_Aires",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date());
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+    return `${get("hour")}:${get("minute")}`;
+  };
+  const parseDDMMYYYYToISO = (value: string): string | null => {
+    const m = value.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!m) return null;
+    const dd = Number(m[1]), mm = Number(m[2]), yyyy = Number(m[3]);
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+    const probe = new Date(Date.UTC(yyyy, mm - 1, dd));
+    if (probe.getUTCFullYear() !== yyyy || probe.getUTCMonth() !== mm - 1 || probe.getUTCDate() !== dd) return null;
+    return `${yyyy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  };
+
+  const [gasModalOpen, setGasModalOpen] = useState(false);
+  const [gasSaving, setGasSaving] = useState(false);
+  const [retryingEventId, setRetryingEventId] = useState<string | null>(null);
+  const [gasNotice, setGasNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [gasForm, setGasForm] = useState({
+    fechaDisplay: getTodayArgentinaDDMMYYYY(),
+    hora: getNowArgentinaHHMM(),
+    tipo: "Lectura" as "Lectura" | "Recarga",
+    porcentajeAntes: "",
+    cargaLitros: "",
+    porcentajeDespues: "",
+    precioLitro: "",
+    remitoFactura: "",
+    observaciones: "",
+  });
+
+  const openGasModal = () => {
+    const latestPrice = data?.gasEvents?.find((e) => e.precioLitro > 0)?.precioLitro;
+    setGasForm({
+      fechaDisplay: getTodayArgentinaDDMMYYYY(),
+      hora: getNowArgentinaHHMM(),
+      tipo: "Lectura",
+      porcentajeAntes: "",
+      cargaLitros: "",
+      porcentajeDespues: "",
+      precioLitro: latestPrice ? String(latestPrice) : "",
+      remitoFactura: "",
+      observaciones: "",
+    });
+    setGasModalOpen(true);
+  };
+
+  const handleSaveGasEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const isoDate = parseDDMMYYYYToISO(gasForm.fechaDisplay);
+    if (!isoDate) {
+      setGasNotice({ tone: "error", text: "Fecha inválida. Usá formato DD/MM/YYYY (ej. 20/12/2026)." });
+      return;
+    }
+    setGasSaving(true);
+    setGasNotice(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      const res = await fetch("/api/admin/gas-consumo-data", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          fecha: isoDate,
+          hora: gasForm.hora.trim(),
+          tipo: gasForm.tipo,
+          porcentajeAntes: Number(gasForm.porcentajeAntes.replace(",", ".")) || 0,
+          cargaLitros: Number(gasForm.cargaLitros.replace(",", ".")) || 0,
+          porcentajeDespues: Number(gasForm.porcentajeDespues.replace(",", ".")) || 0,
+          precioLitro: Number(gasForm.precioLitro.replace(",", ".")) || 0,
+          remitoFactura: gasForm.remitoFactura.trim(),
+          observaciones: gasForm.observaciones.trim(),
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || payload.error) {
+        throw new Error(payload.error || "No se pudo guardar el registro de gas.");
+      }
+      setGasModalOpen(false);
+      setGasNotice({
+        tone: "success",
+        text: payload.sheetSync?.success
+          ? "Evento de gas guardado en el ERP y respaldado automáticamente en la planilla."
+          : `Evento guardado en el ERP (respaldo en planilla pendiente: ${payload.sheetSync?.message || "reintentar"}).`,
+      });
+      await fetchData();
+    } catch (err: unknown) {
+      setGasNotice({ tone: "error", text: err instanceof Error ? err.message : "Error al guardar evento de gas." });
+    } finally {
+      setGasSaving(false);
+    }
+  };
+
+  const handleRetryGasSheetSync = async (id: string) => {
+    setRetryingEventId(id);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      const res = await fetch("/api/admin/gas-consumo-data", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ id }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || payload.error) {
+        setGasNotice({ tone: "error", text: payload.error || "No se pudo reintentar el respaldo." });
+        return;
+      }
+      setGasNotice({ tone: "success", text: "Respaldo en planilla completado correctamente." });
+      await fetchData();
+    } finally {
+      setRetryingEventId(null);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -491,6 +632,13 @@ export default function CostosFabricacionPage() {
 
           <div className="flex items-center gap-3">
             <button
+              onClick={openGasModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Registrar Gas (ERP)
+            </button>
+            <button
               onClick={fetchData}
               disabled={loading}
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition shadow-2xs"
@@ -504,10 +652,22 @@ export default function CostosFabricacionPage() {
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-semibold transition shadow-2xs"
             >
               <Receipt className="w-3.5 h-3.5" />
-              Planilla Oficial
+              Planilla Respaldo
             </Link>
           </div>
         </div>
+        {gasNotice && (
+          <div className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-3`}>
+            <div className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-xs font-semibold ${
+              gasNotice.tone === "success"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                : "bg-red-50 border-red-200 text-red-800"
+            }`}>
+              <span>{gasNotice.text}</span>
+              <button type="button" onClick={() => setGasNotice(null)} className="opacity-70 hover:opacity-100"><X className="w-3.5 h-3.5" /></button>
+            </div>
+          </div>
+        )}
 
         {/* Navigation Tabs */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex overflow-x-auto border-t border-slate-100 gap-1 py-1 scrollbar-none">
@@ -1553,6 +1713,7 @@ export default function CostosFabricacionPage() {
                       <th className="py-3 px-3 text-center">% Después</th>
                       <th className="py-3 px-3 text-right">Precio/L</th>
                       <th className="py-3 px-4 text-right font-black text-slate-900">Total Factura</th>
+                      <th className="py-3 px-3 text-center font-bold text-slate-700">Respaldo</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1572,6 +1733,24 @@ export default function CostosFabricacionPage() {
                         <td className="py-3 px-3 text-center font-semibold text-slate-600">{ev.porcentajeDespues > 0 ? `${ev.porcentajeDespues}%` : "—"}</td>
                         <td className="py-3 px-3 text-right font-medium text-slate-700">{formatCurrencyExact(ev.precioLitro)}</td>
                         <td className="py-3 px-4 text-right font-black text-slate-900">{ev.costoTotal > 0 ? formatCurrency(ev.costoTotal) : "—"}</td>
+                        <td className="py-3 px-3 text-center">
+                          {ev.sheetSynced ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                              <CheckCircle2 className="w-3 h-3" /> Sheets
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={retryingEventId === ev.id}
+                              onClick={() => handleRetryGasSheetSync(ev.id)}
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                              title={ev.sheetSyncError || "Reintentar copia en Google Sheets"}
+                            >
+                              {retryingEventId === ev.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                              Reintentar
+                            </button>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1582,6 +1761,151 @@ export default function CostosFabricacionPage() {
         )}
 
       </main>
+
+      {gasModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-amber-600" /> Registrar Lectura o Recarga de Gas
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">Se guarda en el ERP y se respalda automáticamente en Google Sheets (Carga).</p>
+              </div>
+              <button type="button" onClick={() => setGasModalOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveGasEvent} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Fecha (DD/MM/YYYY)</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="DD/MM/YYYY"
+                    value={gasForm.fechaDisplay}
+                    onChange={(e) => setGasForm((f) => ({ ...f, fechaDisplay: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Hora (24h)</label>
+                  <input
+                    type="text"
+                    placeholder="HH:MM"
+                    value={gasForm.hora}
+                    onChange={(e) => setGasForm((f) => ({ ...f, hora: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tipo</label>
+                  <select
+                    value={gasForm.tipo}
+                    onChange={(e) => setGasForm((f) => ({ ...f, tipo: e.target.value as "Lectura" | "Recarga" }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-bold bg-white focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="Lectura">Lectura</option>
+                    <option value="Recarga">Recarga</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">% Antes</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ej. 35"
+                    value={gasForm.porcentajeAntes}
+                    onChange={(e) => setGasForm((f) => ({ ...f, porcentajeAntes: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Carga (Litros)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder={gasForm.tipo === "Recarga" ? "Ej. 1500" : "0"}
+                    value={gasForm.cargaLitros}
+                    onChange={(e) => setGasForm((f) => ({ ...f, cargaLitros: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">% Después</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ej. 80"
+                    value={gasForm.porcentajeDespues}
+                    onChange={(e) => setGasForm((f) => ({ ...f, porcentajeDespues: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Precio por litro ($ final)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ej. 1051.10"
+                    value={gasForm.precioLitro}
+                    onChange={(e) => setGasForm((f) => ({ ...f, precioLitro: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">N° Remito / Factura</label>
+                  <input
+                    type="text"
+                    placeholder="Opcional"
+                    value={gasForm.remitoFactura}
+                    onChange={(e) => setGasForm((f) => ({ ...f, remitoFactura: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Observaciones</label>
+                <textarea
+                  rows={2}
+                  placeholder="Notas opcionales..."
+                  value={gasForm.observaciones}
+                  onChange={(e) => setGasForm((f) => ({ ...f, observaciones: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-medium focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={gasSaving}
+                  onClick={() => setGasModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={gasSaving}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold inline-flex items-center gap-2 disabled:opacity-50"
+                >
+                  {gasSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Guardar y Respaldar
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

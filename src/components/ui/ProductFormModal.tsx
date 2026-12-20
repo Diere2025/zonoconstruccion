@@ -368,6 +368,26 @@ export function ProductFormModal({ product, isOpen, onClose, onSuccess, allProdu
           console.error("Error al registrar precio programado:", schedErr);
         }
       }
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token;
+        await fetch('/api/admin/catalog-sheet-backup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({
+            name: formData.name,
+            sku: formData.sku || null,
+            category: formData.category || null,
+            brand: formData.brand || null,
+            supplierId: targetSupplierId || null
+          })
+        });
+      } catch (backupErr) {
+        console.warn("Advertencia: no se pudo respaldar producto en BDProductos:", backupErr);
+      }
       onSuccess(); 
       onClose();
     }

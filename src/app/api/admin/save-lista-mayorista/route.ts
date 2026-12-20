@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { backupWholesaleListToGoogleSheet } from '@/lib/googleSheets';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.dummy';
@@ -34,8 +35,8 @@ export async function POST(req: Request) {
       categoryConfigs,
       productStates,
       itemsCount: items.length,
-      commercializedCount: items.filter((i: any) => i.isCommercialized).length,
-      confirmedCount: items.filter((i: any) => i.isConfirmed).length,
+      commercializedCount: items.filter((i: Record<string, unknown>) => i.isCommercialized).length,
+      confirmedCount: items.filter((i: Record<string, unknown>) => i.isConfirmed).length,
       items,
       savedAt: new Date().toISOString()
     };
@@ -84,7 +85,7 @@ export async function POST(req: Request) {
       if (listError || !listData?.id) throw listError || new Error('No se pudo guardar la lista mayorista');
       if (items.length > 0) {
         // Upsert items
-        const rowsToInsert = items.map((p: any) => ({
+        const rowsToInsert = items.map((p: Record<string, unknown>) => ({
           price_list_id: listData.id,
           product_id: p.id,
           product_name: p.name,
@@ -110,19 +111,33 @@ export async function POST(req: Request) {
         if (itemsError) throw itemsError;
       }
 
+    // 4. Respaldo automático no bloqueante hacia 🔵BD Precios - Fábrica -> Respaldo_ERP
+    const sheetSync = await backupWholesaleListToGoogleSheet(
+      String(listNumber),
+      String(listDate || ''),
+      Array.isArray(items) ? items : []
+    ).catch((err: unknown) => ({
+      success: false,
+      writtenRows: 0,
+      message: err instanceof Error ? err.message : 'Error al respaldar lista en Sheets.'
+    }));
+
     return NextResponse.json({
       success: true,
-      message: `Lista ${listNumber} guardada y publicada en la Base de Datos con éxito`,
+      message: sheetSync.success
+        ? `Lista ${listNumber} guardada en el ERP y respaldada en Google Sheets (${sheetSync.writtenRows} productos).`
+        : `Lista ${listNumber} guardada en el ERP (respaldo en Sheets pendiente: ${sheetSync.message || 'reintentar'}).`,
       savedAt: payloadToStore.savedAt,
       listNumber,
-      itemsCount: items.length
+      itemsCount: items.length,
+      sheetSync
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[API save-lista-mayorista] Error:', error);
     return NextResponse.json({
       success: false,
-      error: error?.message || 'Error al guardar la lista mayorista en la base de datos'
+      error: error instanceof Error ? error.message : 'Error al guardar la lista mayorista en la base de datos'
     }, { status: 500 });
   }
 }

@@ -1,7 +1,6 @@
 export const runtime = 'edge';
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { fetchSpreadsheetCsv } from '@/lib/googleSheets';
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -9,17 +8,6 @@ export const revalidate = 0;
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.dummy';
 const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
-
-const SPREADSHEET_COSTS_ID = "1q5m7T0pqlYBj9imWyTkJf5fus2eVyPtTLc74cp0Nul0";
-const GID_BD_COSTO = "39870918";
-const SPREADSHEET_WHOLESALE_HISTORY_ID = "1lTPAMSEhGv7k0QD-N-N3FNdW59V1k31v0GknH0hEskw";
-const WHOLESALE_HISTORY_SHEET = "LISTAS";
-
-// La hoja LISTAS identifica cada snapshot con un ordinal en su segunda fila.
-// La Lista Mayorista 12 publicada históricamente corresponde al snapshot 105.
-const HISTORY_REFERENCE_BY_LIST_NUMBER: Record<string, string> = {
-  '12': '105'
-};
 
 // Base benchmarks de rotomoldeo de Planta (Agosto 2026)
 // Base 500L (Score 1.00): Gas = $7.957, MDO = $5.148, Luz+Opex = $3.610
@@ -44,133 +32,26 @@ type WholesaleListRecord = {
   global_discount_dist_pct: number | null;
 };
 
-function parseCsvLine(text: string): string[] {
-  const result: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (c === ',' && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
-    } else {
-      cur += c;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-}
-
-function parseSpanishNumber(val: unknown): number {
-  if (!val) return 0;
-  let clean = String(val).trim().replace(/[^0-9.,-]/g, '');
-  if (!clean) return 0;
-  const hasComma = clean.includes(',');
-  const hasDot = clean.includes('.');
-  if (hasComma && hasDot) {
-    clean = clean.replace(/\./g, '').replace(/,/g, '.');
-  } else if (hasComma) {
-    clean = clean.replace(/,/g, '.');
-  } else if (hasDot) {
-    clean = clean.replace(/\./g, '');
-  }
-  const parsed = parseFloat(clean);
-  return isNaN(parsed) ? 0 : parsed;
-}
-
-function slugifyProductId(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
-function inferProductMetadata(name: string) {
-  const normalized = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  let category = 'Otros';
-  if (normalized.includes('registro lodo') || normalized.includes('camara r lodo') || normalized.includes('cr lodo')) category = 'Registro Lodos';
-  else if (normalized.includes('desengras')) category = 'Cámaras Desengrasadoras';
-  else if (normalized.includes('sept')) category = 'Cámaras Sépticas';
-  else if (normalized.includes('biodigest') || normalized.includes('autolimp')) category = 'Biodigestores';
-  else if (normalized.includes('cisterna')) category = 'Cisternas';
-  else if (normalized.includes('cuatr')) category = 'Cuatricapa';
-  else if (normalized.includes('tric') && normalized.includes('beige')) category = 'Tricapa Beige';
-  else if (normalized.includes('tric')) category = 'Tricapa Gris';
-  else if (normalized.includes('bic')) category = 'Bicapa';
-
-  const litersMatch = name.match(/(\d+(?:[.,]\d+)?)\s*l\b/i);
-  return {
-    category,
-    family: category,
-    liters: litersMatch ? `${litersMatch[1].replace(',', '.')}L` : '',
-    isManufactured: false
-  };
-}
-
-function buildHistoricalListItems(csvText: string, listNumber: string) {
-  const reference = HISTORY_REFERENCE_BY_LIST_NUMBER[listNumber];
-  if (!reference) return [];
-
-  const rows = csvText.split(/\r?\n/).filter(Boolean).map(parseCsvLine);
-  const referenceRow = rows[1] || [];
-  const priceColumnIndex = referenceRow.findIndex((value) => value.trim() === reference);
-  if (priceColumnIndex < 1) return [];
-
-  return rows.slice(3).flatMap((row) => {
-    const name = row[0]?.trim();
-    const priceList = parseSpanishNumber(row[priceColumnIndex]);
-    if (!name || priceList <= 0) return [];
-    const metadata = inferProductMetadata(name);
-    return [{
-      id: slugifyProductId(name),
-      name,
-      sku: name,
-      ...metadata,
-      originType: 'Histórico hoja LISTAS',
-      rawInsumosColE: 0,
-      plantCost: 0,
-      costGas: 0,
-      costMdo: 0,
-      costFijo: 0,
-      costBaseReal: 0,
-      isFeatured: false,
-      defaultCommercialized: true,
-      suggestedListPrice: priceList,
-      priceList,
-      priceCorralon: Math.round(priceList * 0.95),
-      priceDistributor: Math.round(priceList * 0.90),
-      isCommercialized: true,
-      isConfirmed: true,
-      mode: 'fixed_price',
-      customFixedListPrice: priceList
-    }];
-  });
-}
-
 export async function GET(request: Request) {
   try {
     const requestedListNumber = new URL(request.url).searchParams.get('listNumber')?.trim();
-    // 1. Descargar Google Sheets y configuraciones de DB en paralelo
-    const url = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_COSTS_ID}/gviz/tq?tqx=out:csv&gid=${GID_BD_COSTO}`;
-    const historyUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_WHOLESALE_HISTORY_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(WHOLESALE_HISTORY_SHEET)}`;
+    // 1. Leer costos del catálogo y listas mayoristas directamente desde Postgres (sin lectura de Google Sheets)
     const [
-      csvText,
-      wholesaleHistoryCsv,
+      dbProductsRes,
       listSettingsRes,
       activeDbRes,
       relationalRes,
     ] = await Promise.all([
-      fetchSpreadsheetCsv(url),
-      fetchSpreadsheetCsv(historyUrl),
+      Promise.resolve(
+        supabaseAdmin
+          .from('products')
+          .select('name, unified_cost, cost_price')
+          .eq('is_outlet_unit', false)
+          .limit(2500)
+      ).catch((e) => {
+        console.warn('[API Lista Mayorista Data] Warning fetching product costs from DB:', e);
+        return { data: null, error: e };
+      }),
       Promise.resolve(
         supabaseAdmin
           .from('site_settings')
@@ -199,20 +80,19 @@ export async function GET(request: Request) {
         return { data: null, error: e };
       }),
     ]);
-    const lines = csvText.split('\n');
 
-    // Mapeo de Columna E por producto
+    // Mapeo de costo base por producto desde ERP (prioriza unified_cost del motor de Costos, fallback a cost_price)
     const colEMap: Record<string, number> = {};
-    lines.forEach((line) => {
-      if (!line.trim()) return;
-      const cols = parseCsvLine(line);
-      const prodName = cols[0]?.trim();
-      if (!prodName) return;
-      const costColE = parseSpanishNumber(cols[4]);
-      if (costColE > 0) {
-        colEMap[prodName.toLowerCase()] = costColE;
+    for (const p of (dbProductsRes.data || []) as Array<{ name?: string | null; unified_cost?: number | string | null; cost_price?: number | string | null }>) {
+      const prodName = String(p.name || '').trim();
+      if (!prodName) continue;
+      const unified = Number(p.unified_cost) || 0;
+      const base = Number(p.cost_price) || 0;
+      const costVal = unified > 0 ? unified : base;
+      if (costVal > 0) {
+        colEMap[prodName.toLowerCase()] = costVal;
       }
-    });
+    }
 
     const getColE = (name: string, fallback: number): number => {
       const norm = name.toLowerCase();
@@ -366,20 +246,7 @@ export async function GET(request: Request) {
       'Automáticos'
     ];
 
-    // Lista 12 se reconstruye desde la fuente histórica completa, no desde un
-    // subconjunto manual. De esta forma incluye también Registro de Lodos y
-    // cualquier otro producto que haya tenido precio en ese snapshot.
-    const list12Items = buildHistoricalListItems(wholesaleHistoryCsv, '12');
-    const list12Fallback: SavedWholesaleListConfig = {
-      listNumber: '12',
-      listDate: 'Junio 2026',
-      globalDiscountCorralonPct: 5,
-      globalDiscountDistributorPct: 10,
-      items: list12Items
-    };
-
-    // Las listas publicadas se guardan completas en site_settings. Leerlas por
-    // número permite cotizar con una versión anterior sin recalcular sus precios.
+    // Las listas publicadas (incluida Lista 12) se leen completas desde site_settings / tablas relacionales en Postgres.
     const savedConfigs = new Map<string, SavedWholesaleListConfig>();
     const relationalLists = new Map<string, WholesaleListRecord>();
     let activeDbConfig: SavedWholesaleListConfig | null = null;
@@ -405,20 +272,6 @@ export async function GET(request: Request) {
     } catch (e) {
       console.warn('[API Lista Mayorista Data] Warning parsing saved config from DB:', e);
     }
-
-    // Lista 12 siempre conserva la membresía completa proveniente de LISTAS.
-    // Los ajustes guardados se aplican encima por nombre/id sin eliminar filas.
-    const savedList12 = savedConfigs.get('12');
-    if (savedList12 && Array.isArray(savedList12.items)) {
-      const savedByName = new Map(
-        (savedList12.items as Array<Record<string, unknown>>).map((item) => [String(item.name || '').trim().toLowerCase(), item])
-      );
-      list12Fallback.items = list12Items.map((sheetItem) => ({
-        ...sheetItem,
-        ...(savedByName.get(sheetItem.name.toLowerCase()) || {})
-      }));
-    }
-    savedConfigs.set('12', { ...list12Fallback, ...savedList12, items: list12Fallback.items });
 
     // Las instalaciones más antiguas pueden tener listas sólo en las tablas
     // relacionales; incluirlas también mantiene disponible, por ejemplo, Lista 12.

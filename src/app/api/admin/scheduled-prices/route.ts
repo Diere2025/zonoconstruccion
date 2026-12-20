@@ -2,6 +2,7 @@ export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { appendScheduledPriceToGoogleSheet } from '@/lib/googleSheets';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -180,7 +181,7 @@ export async function POST(req: Request) {
 
     if (insertError) throw insertError;
 
-    // Apply immediate updates if effective_date <= today
+    // Apply immediate updates if effective_date <= today (triggers zono-price-sync automatically)
     for (const prod of immediateProductUpdates) {
       await supabaseAdmin
         .from('products')
@@ -188,10 +189,21 @@ export async function POST(req: Request) {
         .eq('id', prod.id);
     }
 
+    // Mirror future scheduled updates to BD PRECIOS -> PVP por Fecha as backup
+    const futureBackupResults = await Promise.allSettled(
+      recordsToInsert
+        .filter((rec) => rec.status === 'pending')
+        .map((rec) => appendScheduledPriceToGoogleSheet(rec.effective_date, rec.product_name, rec.price))
+    );
+    const backedUpFutureCount = futureBackupResults.filter(
+      (r) => r.status === 'fulfilled' && r.value.success
+    ).length;
+
     return NextResponse.json({
       success: true,
       count: inserted?.length || 0,
-      inserted: inserted || []
+      inserted: inserted || [],
+      backedUpFutureCount
     });
   } catch (error: any) {
     console.error('Error creating scheduled price:', error);

@@ -2416,6 +2416,255 @@ export async function formatSheetNoteCell(
 }
 
 export const LOCALITIES_SPREADSHEET_ID = '1iNciz2d6Do7m7weYP5o9gYLIu_F-15vYL933FrAX2cs';
+export const LOCALITIES_SHEET_TITLE = 'Localidades';
+export const LOCALITIES_PROTECTION_DESCRIPTION = 'Solo lectura: administrado desde el ERP (Zonas y Localidades)';
+
+export interface LocalitySheetRow {
+  name: string;
+  zoneName: string;
+  schedule?: string;
+  headquarters?: string;
+}
+
+export interface LocalitiesSheetMetadata {
+  sheetId: number;
+  rowCount: number;
+  isProtected: boolean;
+  protectedRangeIds: number[];
+  serviceAccountEmail: string | null;
+}
+
+function normalizeLocalitySheetKey(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+export async function getLocalitiesSheetMetadata(): Promise<LocalitiesSheetMetadata> {
+  const token = await getGoogleAccessToken();
+  const creds = getCredentials();
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${LOCALITIES_SPREADSHEET_ID}?fields=sheets(properties(sheetId,title,gridProperties(rowCount)),protectedRanges(protectedRangeId,description,warningOnly,range))`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store'
+  });
+  if (!res.ok) {
+    throw new Error(`No se pudo consultar la planilla de Localidades (${res.status}): ${await res.text()}`);
+  }
+  const meta = await res.json();
+  const sheet = (meta.sheets || []).find((s: any) => s.properties?.title === LOCALITIES_SHEET_TITLE) || meta.sheets?.[0];
+  if (!sheet?.properties) {
+    throw new Error(`No se encontró la hoja "${LOCALITIES_SHEET_TITLE}" en la planilla de Localidades.`);
+  }
+  const sheetId: number = sheet.properties.sheetId;
+  const rowCount: number = sheet.properties.gridProperties?.rowCount || 1000;
+  const ranges = Array.isArray(sheet.protectedRanges) ? sheet.protectedRanges : [];
+  const fullSheetLocks = ranges.filter((pr: any) => {
+    if (pr.warningOnly) return false;
+    const r = pr.range || {};
+    const coversWholeSheet = r.startRowIndex === undefined && r.endRowIndex === undefined && r.startColumnIndex === undefined && r.endColumnIndex === undefined;
+    return coversWholeSheet || pr.description === LOCALITIES_PROTECTION_DESCRIPTION;
+  });
+
+  return {
+    sheetId,
+    rowCount,
+    isProtected: fullSheetLocks.length > 0,
+    protectedRangeIds: fullSheetLocks.map((pr: any) => pr.protectedRangeId).filter((id: any) => typeof id === 'number'),
+    serviceAccountEmail: creds?.client_email || null
+  };
+}
+
+export async function protectLocalitiesSheetReadOnly(): Promise<{
+  success: boolean;
+  alreadyProtected?: boolean;
+  protectedRangeId?: number;
+  message?: string;
+}> {
+  try {
+    const token = await getGoogleAccessToken();
+    const meta = await getLocalitiesSheetMetadata();
+    if (meta.isProtected) {
+      return {
+        success: true,
+        alreadyProtected: true,
+        protectedRangeId: meta.protectedRangeIds[0],
+        message: 'La hoja "Localidades" ya estaba protegida como solo lectura.'
+      };
+    }
+
+    const editorsUsers = meta.serviceAccountEmail ? [meta.serviceAccountEmail] : [];
+    const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${LOCALITIES_SPREADSHEET_ID}:batchUpdate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            addProtectedRange: {
+              protectedRange: {
+                range: { sheetId: meta.sheetId },
+                description: LOCALITIES_PROTECTION_DESCRIPTION,
+                warningOnly: false,
+                editors: {
+                  users: editorsUsers,
+                  domainUsersCanEdit: false
+                }
+              }
+            }
+          }
+        ]
+      })
+    });
+
+    if (!res.ok) {
+      const errorText = await res.text();
+      return {
+        success: false,
+        message: `No se pudo proteger la hoja (${res.status}): ${errorText}`
+      };
+    }
+
+    const body = await res.json();
+    const protectedRangeId = body?.replies?.[0]?.addProtectedRange?.protectedRange?.protectedRangeId;
+    return {
+      success: true,
+      alreadyProtected: false,
+      protectedRangeId,
+      message: 'Hoja "Localidades" protegida como solo lectura (solo el ERP puede escribir).'
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: err?.message || 'Error al proteger la planilla de Localidades.'
+    };
+  }
+}
+
+export async function syncLocalitiesSnapshotToGoogleSheet(
+  rows: LocalitySheetRow[]
+): Promise<{ success: boolean; writtenRows: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const [meta, existingValues] = await Promise.all([
+      getLocalitiesSheetMetadata(),
+      fetchSpreadsheetValues(LOCALITIES_SPREADSHEET_ID, `'${LOCALITIES_SHEET_TITLE}'!A1:D`)
+    ]);
+
+    // Conservar la sede (col D) que ya tuviera cada localidad en la planilla, por defecto 'BA'
+    const existingHqByKey = new Map<string, string>();
+    for (let i = 1; i < existingValues.length; i++) {
+      const row = existingValues[i];
+      const key = normalizeLocalitySheetKey(row?.[0] || '');
+      const hq = (row?.[3] || '').trim();
+      if (key && hq) existingHqByKey.set(key, hq);
+    }
+
+    const sorted = [...rows].sort((a, b) =>
+      a.zoneName.localeCompare(b.zoneName, 'es') || a.name.localeCompare(b.name, 'es')
+    );
+
+    const headerRow: string[] = [
+      existingValues[0]?.[0]?.trim() || 'Localidad',
+      existingValues[0]?.[1]?.trim() || 'Zona',
+      existingValues[0]?.[2]?.trim() || '',
+      existingValues[0]?.[3]?.trim() || 'Sede'
+    ];
+
+    const values: string[][] = [
+      headerRow,
+      ...sorted.map((item) => {
+        const key = normalizeLocalitySheetKey(item.name);
+        const hq = item.headquarters?.trim() || existingHqByKey.get(key) || 'BA';
+        return [item.name.trim(), item.zoneName.trim(), (item.schedule || '').trim(), hq];
+      })
+    ];
+
+    const requiredRows = values.length;
+    if (meta.rowCount < requiredRows) {
+      const growRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${LOCALITIES_SPREADSHEET_ID}:batchUpdate`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              appendDimension: {
+                sheetId: meta.sheetId,
+                dimension: 'ROWS',
+                length: requiredRows - meta.rowCount + 20
+              }
+            }
+          ]
+        })
+      });
+      if (!growRes.ok) {
+        throw new Error(`No se pudo ampliar la planilla de Localidades (${growRes.status}): ${await growRes.text()}`);
+      }
+    }
+
+    const updateRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${LOCALITIES_SPREADSHEET_ID}/values:batchUpdate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: [
+          {
+            range: `'${LOCALITIES_SHEET_TITLE}'!A1:D${requiredRows}`,
+            values
+          }
+        ]
+      })
+    });
+
+    if (!updateRes.ok) {
+      const errorText = await updateRes.text();
+      return {
+        success: false,
+        writtenRows: 0,
+        message: `Google Sheets error (${updateRes.status}): ${errorText}`
+      };
+    }
+
+    const totalClearTo = Math.max(meta.rowCount, existingValues.length);
+    if (totalClearTo > requiredRows) {
+      const clearRange = encodeURIComponent(`'${LOCALITIES_SHEET_TITLE}'!A${requiredRows + 1}:D${totalClearTo}`);
+      const clearRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${LOCALITIES_SPREADSHEET_ID}/values/${clearRange}:clear`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      if (!clearRes.ok) {
+        console.warn(`[GoogleSheets] Advertencia al limpiar filas sobrantes de Localidades: ${clearRes.status} ${await clearRes.text()}`);
+      }
+    }
+
+    return {
+      success: true,
+      writtenRows: sorted.length,
+      message: `Respaldo actualizado en la planilla (${sorted.length} localidades activas).`
+    };
+  } catch (err: any) {
+    console.error('[GoogleSheets] Excepción en syncLocalitiesSnapshotToGoogleSheet:', err);
+    return {
+      success: false,
+      writtenRows: 0,
+      message: err?.message || 'Error al actualizar respaldo en Google Sheets.'
+    };
+  }
+}
 
 export async function appendLocalityToGoogleSheet(
   localityName: string,
@@ -2424,7 +2673,7 @@ export async function appendLocalityToGoogleSheet(
 ): Promise<{ success: boolean; message?: string }> {
   try {
     const token = await getGoogleAccessToken();
-    const range = encodeURIComponent('Localidades!A:C');
+    const range = encodeURIComponent('Localidades!A:D');
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${LOCALITIES_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
 
     const res = await fetch(url, {
@@ -2434,10 +2683,10 @@ export async function appendLocalityToGoogleSheet(
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        range: 'Localidades!A:C',
+        range: 'Localidades!A:D',
         majorDimension: 'ROWS',
         values: [
-          [localityName, zoneName, schedule || '']
+          [localityName, zoneName, schedule || '', 'BA']
         ]
       })
     });
@@ -2467,5 +2716,431 @@ export async function appendLocalityToGoogleSheet(
       success: false,
       message: err.message || 'Error al conectar con Google Sheets'
     };
+  }
+}
+
+export const GAS_SPREADSHEET_ID = '1k112jRkUR6SqMtjHg0rWzFF3iyHNa-VBiVSs3GoEnko';
+
+export interface GasSheetEventPayload {
+  eventDate: string; // YYYY-MM-DD
+  eventTime?: string; // HH:MM (24h)
+  eventType: 'Recarga' | 'Lectura';
+  percentageBefore?: number;
+  chargeLiters?: number;
+  percentageAfter?: number;
+  pricePerLiter?: number;
+  receiptNumber?: string;
+  observations?: string;
+}
+
+export async function appendGasEventToGoogleSheet(
+  payload: GasSheetEventPayload
+): Promise<{ success: boolean; rowNumber?: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const parts = payload.eventDate.split('-');
+    const arDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : payload.eventDate;
+    const range = encodeURIComponent("'Carga'!A:I");
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${GAS_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+
+    const row: Array<string | number> = [
+      arDate,
+      (payload.eventTime || '').trim(),
+      payload.eventType,
+      payload.percentageBefore && payload.percentageBefore > 0 ? payload.percentageBefore : '',
+      payload.chargeLiters && payload.chargeLiters > 0 ? payload.chargeLiters : '',
+      payload.percentageAfter && payload.percentageAfter > 0 ? payload.percentageAfter : '',
+      payload.pricePerLiter && payload.pricePerLiter > 0 ? payload.pricePerLiter : '',
+      (payload.receiptNumber || '').trim(),
+      (payload.observations || '').trim(),
+    ];
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        range: "'Carga'!A:I",
+        majorDimension: 'ROWS',
+        values: [row]
+      })
+    });
+
+    if (!res.ok) {
+      const errorText = await res.text();
+      return {
+        success: false,
+        message: `Google Sheets error (${res.status}): ${errorText}`
+      };
+    }
+
+    const body = await res.json();
+    const updatedRange: string = body?.updates?.updatedRange || '';
+    const rowMatch = updatedRange.match(/![A-Z]+(\d+):/i) || updatedRange.match(/(\d+)$/);
+    const rowNumber = rowMatch ? parseInt(rowMatch[1], 10) : undefined;
+
+    return {
+      success: true,
+      rowNumber,
+      message: 'Evento de gas respaldado automáticamente en Google Sheets (Carga).'
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : 'Error al respaldar evento de gas en Google Sheets.'
+    };
+  }
+}
+
+export const CARRIER_TARIFF_SPREADSHEET_ID = '1_En98ou78s8DL8KWO2qt641PyQ5Y-XtElHOp-Q8iL-g';
+
+export interface CarrierTariffSheetPayload {
+  label: string;
+  baseDay?: number | null;
+  hour?: number | null;
+  extraHour?: number | null;
+  extraKm?: number | null;
+  companion?: number | null;
+  includedKm?: number | null;
+  bonus?: number | null;
+  active?: boolean;
+  includesTolls?: boolean | null;
+}
+
+/**
+ * #6 Respaldo de tarifas de fleteros (ERP -> 🔴Costo por Entregas - Zono -> TarifaVehicular!A:J).
+ * Conserva vivas las fórmulas IMPORTRANGE de Entregas Actual durante la transición.
+ */
+export async function appendCarrierTariffToGoogleSheet(
+  payload: CarrierTariffSheetPayload
+): Promise<{ success: boolean; rowNumber?: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const range = encodeURIComponent("'TarifaVehicular'!A:J");
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${CARRIER_TARIFF_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+    const numOrEmpty = (v?: number | null) => (typeof v === 'number' && Number.isFinite(v) ? v : '');
+    const row: Array<string | number> = [
+      payload.label.trim(),
+      numOrEmpty(payload.baseDay),
+      numOrEmpty(payload.hour),
+      numOrEmpty(payload.extraHour),
+      numOrEmpty(payload.extraKm),
+      numOrEmpty(payload.companion),
+      numOrEmpty(payload.includedKm),
+      numOrEmpty(payload.bonus),
+      payload.active === false ? 'NO' : 'SI',
+      payload.includesTolls === true ? 'SI' : payload.includesTolls === false ? 'NO' : '',
+    ];
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ range: "'TarifaVehicular'!A:J", majorDimension: 'ROWS', values: [row] })
+    });
+    if (!res.ok) {
+      return { success: false, message: `Google Sheets error (${res.status}): ${await res.text()}` };
+    }
+    const body = await res.json();
+    const m = String(body?.updates?.updatedRange || '').match(/(\d+)$/);
+    return { success: true, rowNumber: m ? parseInt(m[1], 10) : undefined, message: 'Tarifa respaldada en TarifaVehicular.' };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Error al respaldar tarifa en Sheets.' };
+  }
+}
+
+export const WHOLESALE_LISTS_SPREADSHEET_ID = '1lTPAMSEhGv7k0QD-N-N3FNdW59V1k31v0GknH0hEskw';
+const WHOLESALE_BACKUP_TAB = 'Respaldo_ERP';
+
+export interface WholesaleListBackupItem {
+  name: string;
+  category?: string;
+  costBaseReal?: number;
+  priceList?: number;
+  priceCorralon?: number;
+  priceDistributor?: number;
+  isCommercialized?: boolean;
+}
+
+/**
+ * #4 Respaldo de lista mayorista publicada desde el ERP hacia 🔵BD Precios - Fábrica -> Respaldo_ERP.
+ * Crea la pestaña Respaldo_ERP si todavía no existe para no alterar la matriz histórica LISTAS.
+ */
+export async function backupWholesaleListToGoogleSheet(
+  listNumber: string,
+  listDate: string,
+  items: WholesaleListBackupItem[]
+): Promise<{ success: boolean; writtenRows: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const metaRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${WHOLESALE_LISTS_SPREADSHEET_ID}?fields=sheets(properties(sheetId,title))`,
+      { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
+    );
+    if (!metaRes.ok) {
+      return { success: false, writtenRows: 0, message: `Sheets meta error (${metaRes.status})` };
+    }
+    const meta = await metaRes.json();
+    const hasTab = (meta.sheets || []).some((s: any) => s.properties?.title === WHOLESALE_BACKUP_TAB);
+    if (!hasTab) {
+      const addRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${WHOLESALE_LISTS_SPREADSHEET_ID}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requests: [{ addSheet: { properties: { title: WHOLESALE_BACKUP_TAB } } }] })
+        }
+      );
+      if (!addRes.ok) {
+        return { success: false, writtenRows: 0, message: `No se pudo crear pestaña ${WHOLESALE_BACKUP_TAB}: ${await addRes.text()}` };
+      }
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${WHOLESALE_LISTS_SPREADSHEET_ID}/values/${encodeURIComponent(`'${WHOLESALE_BACKUP_TAB}'!A1:I1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            values: [['Fecha Respaldo', 'Lista N°', 'Vigencia', 'Producto', 'Categoría', 'Costo Base', 'Precio Lista', 'Precio Corralón', 'Precio Distribuidor']]
+          })
+        }
+      );
+    }
+
+    const nowAr = new Intl.DateTimeFormat('es-AR', {
+      timeZone: 'America/Argentina/Buenos_Aires',
+      day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', hour12: false
+    }).format(new Date());
+
+    const activeItems = items.filter((i) => i.isCommercialized !== false && i.name);
+    const rows = activeItems.map((i) => [
+      nowAr,
+      String(listNumber),
+      String(listDate || ''),
+      i.name,
+      i.category || '',
+      Math.round(Number(i.costBaseReal) || 0),
+      Math.round(Number(i.priceList) || 0),
+      Math.round(Number(i.priceCorralon) || 0),
+      Math.round(Number(i.priceDistributor) || 0),
+    ]);
+    if (rows.length === 0) return { success: true, writtenRows: 0 };
+
+    const range = encodeURIComponent(`'${WHOLESALE_BACKUP_TAB}'!A:I`);
+    const appendRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${WHOLESALE_LISTS_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range: `'${WHOLESALE_BACKUP_TAB}'!A:I`, majorDimension: 'ROWS', values: rows })
+      }
+    );
+    if (!appendRes.ok) {
+      return { success: false, writtenRows: 0, message: `Sheets append error (${appendRes.status}): ${await appendRes.text()}` };
+    }
+    return { success: true, writtenRows: rows.length, message: `Lista ${listNumber} respaldada en ${WHOLESALE_BACKUP_TAB} (${rows.length} productos).` };
+  } catch (err: unknown) {
+    return { success: false, writtenRows: 0, message: err instanceof Error ? err.message : 'Error al respaldar lista mayorista.' };
+  }
+}
+
+export const BD_PRODUCTS_SPREADSHEET_ID = '1FRVREzG1O_m8SENpTv-bOgu7AmnS-Em-cxCy-5_fmGI';
+export const BD_PRICES_SPREADSHEET_ID = '1K3c_6SMScaTkSI3FMDnQPVyj-c7MSqQEoWW4q3mL3Jg';
+
+export interface ProductSheetBackupPayload {
+  name: string;
+  sku?: string | null;
+  category?: string | null;
+  brand?: string | null;
+  supplierName?: string | null;
+}
+
+/**
+ * #3 Respaldo de alta/actualización de producto desde el ERP hacia 🔴Zono - Data Base -> BDProductos!A:L.
+ */
+export async function upsertProductInBdProductosSheet(
+  payload: ProductSheetBackupPayload
+): Promise<{ success: boolean; updated?: boolean; rowNumber?: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const existing = await fetchSpreadsheetValues(BD_PRODUCTS_SPREADSHEET_ID, "'BDProductos'!A1:L");
+    const targetKey = normalizeLocalitySheetKey(payload.name);
+    let existingRowIndex = -1;
+    for (let i = 1; i < existing.length; i++) {
+      if (normalizeLocalitySheetKey(existing[i]?.[0] || '') === targetKey) {
+        existingRowIndex = i + 1;
+        break;
+      }
+    }
+
+    if (existingRowIndex > 0) {
+      const prev = existing[existingRowIndex - 1] || [];
+      const row = [
+        payload.name.trim(),
+        prev[1] || '',
+        payload.supplierName?.trim() || prev[2] || '',
+        payload.category?.trim() || prev[3] || '',
+        prev[4] || '',
+        prev[5] || '',
+        prev[6] || '',
+        prev[7] || '',
+        prev[8] || '',
+        prev[9] || '',
+        payload.brand?.trim() || prev[10] || '',
+        payload.sku?.trim() || prev[11] || '',
+      ];
+      const updRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${BD_PRODUCTS_SPREADSHEET_ID}/values/${encodeURIComponent(`'BDProductos'!A${existingRowIndex}:L${existingRowIndex}`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ values: [row] })
+        }
+      );
+      if (!updRes.ok) return { success: false, message: `Sheets update error (${updRes.status}): ${await updRes.text()}` };
+      return { success: true, updated: true, rowNumber: existingRowIndex, message: 'Producto actualizado en BDProductos.' };
+    }
+
+    const row = [
+      payload.name.trim(),
+      '',
+      payload.supplierName?.trim() || '',
+      payload.category?.trim() || '',
+      '', '', '', '', '', '',
+      payload.brand?.trim() || '',
+      payload.sku?.trim() || '',
+    ];
+    const appendRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${BD_PRODUCTS_SPREADSHEET_ID}/values/${encodeURIComponent("'BDProductos'!A:L")}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range: "'BDProductos'!A:L", majorDimension: 'ROWS', values: [row] })
+      }
+    );
+    if (!appendRes.ok) return { success: false, message: `Sheets append error (${appendRes.status}): ${await appendRes.text()}` };
+    const body = await appendRes.json();
+    const m = String(body?.updates?.updatedRange || '').match(/(\d+)$/);
+    return { success: true, updated: false, rowNumber: m ? parseInt(m[1], 10) : undefined, message: 'Producto agregado a BDProductos.' };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Error al respaldar producto en BDProductos.' };
+  }
+}
+
+/**
+ * #3 Respaldo de precio programado futuro (ERP -> BD PRECIOS -> PVP por Fecha!A:C).
+ * Los precios con vigencia inmediata ya se espejan vía trigger -> zono-price-sync.
+ */
+export async function appendScheduledPriceToGoogleSheet(
+  effectiveDateIso: string,
+  productName: string,
+  price: number
+): Promise<{ success: boolean; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const parts = effectiveDateIso.split('-');
+    const arDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : effectiveDateIso;
+    const range = encodeURIComponent("'PVP por Fecha'!A:C");
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${BD_PRICES_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          range: "'PVP por Fecha'!A:C",
+          majorDimension: 'ROWS',
+          values: [[arDate, productName.trim(), Number(price)]]
+        })
+      }
+    );
+    if (!res.ok) return { success: false, message: `Sheets error (${res.status}): ${await res.text()}` };
+    return { success: true, message: 'Precio programado respaldado en BD PRECIOS.' };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Error al respaldar precio programado.' };
+  }
+}
+
+export const CLAIMS_SPREADSHEET_ID = '1PzbotWVO-iLqV0rPvH2ZlXKkMGYPTIkmBd1owU45OCo';
+
+export interface ClaimSheetBackupPayload {
+  claimCode: string;
+  groupMessage?: string;
+  claimDate?: string | null; // YYYY-MM-DD
+  orderCode?: string | null;
+  deliveryDate?: string | null;
+  orderDate?: string | null;
+  deadlineDate?: string | null;
+  customerName?: string | null;
+  phone?: string | null;
+  phone2?: string | null;
+  email?: string | null;
+  detail?: string | null;
+  saleOrigin?: string | null;
+  sellerName?: string | null;
+  status?: string | null;
+  locality?: string | null;
+  address?: string | null;
+  mapsLink?: string | null;
+  productType?: string | null;
+  paymentMethod?: string | null;
+  dniCuit?: string | null;
+  paymentStatus?: string | null;
+}
+
+/**
+ * #10 Respaldo de reclamo / cambio desde el ERP hacia Reclamos general -> Pendientes!A:Z.
+ */
+export async function appendClaimToGoogleSheet(
+  payload: ClaimSheetBackupPayload
+): Promise<{ success: boolean; rowNumber?: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const toAr = (iso?: string | null) => {
+      if (!iso) return '';
+      const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso);
+    };
+    const row = [
+      payload.claimCode.trim().toUpperCase(),
+      payload.groupMessage || '',
+      toAr(payload.claimDate),
+      (payload.orderCode || '').trim().toUpperCase(),
+      toAr(payload.deliveryDate),
+      toAr(payload.orderDate),
+      toAr(payload.deadlineDate),
+      payload.customerName || '',
+      payload.phone || '',
+      payload.phone2 || '',
+      payload.email || '',
+      '',
+      payload.detail || '',
+      payload.saleOrigin || '',
+      payload.sellerName || '',
+      '', '', '',
+      payload.status || 'Pendiente',
+      payload.locality || '',
+      payload.address || '',
+      payload.mapsLink || '',
+      payload.productType || '',
+      payload.paymentMethod || '',
+      payload.dniCuit || '',
+      payload.paymentStatus || '',
+    ];
+    const range = encodeURIComponent("'Pendientes'!A:Z");
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range: "'Pendientes'!A:Z", majorDimension: 'ROWS', values: [row] })
+      }
+    );
+    if (!res.ok) return { success: false, message: `Sheets error (${res.status}): ${await res.text()}` };
+    const body = await res.json();
+    const m = String(body?.updates?.updatedRange || '').match(/(\d+)$/);
+    return { success: true, rowNumber: m ? parseInt(m[1], 10) : undefined, message: 'Reclamo respaldado en Reclamos general.' };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Error al respaldar reclamo en Sheets.' };
   }
 }

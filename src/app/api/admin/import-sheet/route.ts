@@ -394,68 +394,33 @@ export async function POST(request: Request) {
       if (cachedClaimsMap && (Date.now() - cachedClaimsMap.cachedAt < 15 * 60 * 1000)) {
         claimsMap = cachedClaimsMap.map;
       } else {
-        addLog("Descargando planilla general de reclamos para vinculación de cambios...");
+        addLog("Consultando reclamos en base de datos del ERP para vinculación de cambios...");
         try {
-          const claimsCsv = await fetchSpreadsheetCsv("https://docs.google.com/spreadsheets/d/1PzbotWVO-iLqV0rPvH2ZlXKkMGYPTIkmBd1owU45OCo/gviz/tq?tqx=out:csv&gid=1414092286");
-          if (claimsCsv) {
-            
-            const parseCSV = (csvText: string) => {
-              const result: string[][] = [];
-              let currentWord = '';
-              let inQuotes = false;
-              let currentRow: string[] = [];
-              const text = csvText.replace(/\r\n/g, '\n');
-              const firstLine = text.split('\n')[0] || '';
-              const delimiter = firstLine.includes(';') ? ';' : ',';
-              for (let i = 0; i < text.length; i++) {
-                const char = text[i];
-                const nextChar = text[i + 1];
-                if (inQuotes) {
-                  if (char === '"' && nextChar === '"') {
-                    currentWord += '"';
-                    i++;
-                  } else if (char === '"') {
-                    inQuotes = false;
-                  } else {
-                    currentWord += char;
-                  }
-                } else {
-                  if (char === '"') {
-                    inQuotes = true;
-                  } else if (char === delimiter) {
-                    currentRow.push(currentWord.trim());
-                    currentWord = '';
-                  } else if (char === '\n') {
-                    currentRow.push(currentWord.trim());
-                    if (currentRow.length > 1 || currentRow[0] !== '') {
-                      result.push(currentRow);
-                    }
-                    currentRow = [];
-                    currentWord = '';
-                  } else {
-                    currentWord += char;
-                  }
-                }
-              }
-              currentRow.push(currentWord.trim());
-              if (currentRow.length > 1 || currentRow[0] !== '') {
-                result.push(currentRow);
-              }
-              return result;
-            };
+          const { data: dbClaims, error: claimsErr } = await supabaseAdmin
+            .from('customer_claims')
+            .select('claim_code, group_message, claim_date, order_code, customer_name, status')
+            .order('claim_date', { ascending: false })
+            .limit(5000);
 
-            const claimsRows = parseCSV(claimsCsv);
-            for (let i = 1; i < claimsRows.length; i++) {
-              const crow = claimsRows[i];
-              const claimCode = (crow[0] || "").trim().toUpperCase();
-              const orderCodeRef = (crow[3] || "").trim().toUpperCase();
-              if (claimCode) claimsMap.set(claimCode, crow);
-              if (orderCodeRef) claimsMap.set(orderCodeRef, crow);
-            }
-            cachedClaimsMap = { map: claimsMap, cachedAt: Date.now() };
+          if (claimsErr) throw claimsErr;
+
+          for (const c of dbClaims || []) {
+            const claimCode = String(c.claim_code || '').trim().toUpperCase();
+            const orderCodeRef = String(c.order_code || '').trim().toUpperCase();
+            const syntheticRow = [
+              claimCode,
+              String(c.group_message || ''),
+              String(c.claim_date || ''),
+              orderCodeRef,
+              '', '', '',
+              String(c.customer_name || '')
+            ];
+            if (claimCode) claimsMap.set(claimCode, syntheticRow);
+            if (orderCodeRef) claimsMap.set(orderCodeRef, syntheticRow);
           }
+          cachedClaimsMap = { map: claimsMap, cachedAt: Date.now() };
         } catch (errClaims: any) {
-          addLog(`⚠ Advertencia al descargar planilla de reclamos: ${errClaims.message}`);
+          addLog(`⚠ Advertencia al consultar reclamos en ERP: ${errClaims.message}`);
         }
       }
     }

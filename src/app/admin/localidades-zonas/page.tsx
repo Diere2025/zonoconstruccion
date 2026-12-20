@@ -3,10 +3,9 @@
 import React, { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
 import { 
-  MapPin, 
-  Plus, 
-  Trash2, 
-  Save, 
+  MapPin,
+  Trash2,
+  Save,
   X, 
   Edit3, 
   Loader2, 
@@ -15,7 +14,10 @@ import {
   Map,
   Search,
   Building2,
-  RefreshCw
+  RefreshCw,
+  Lock,
+  ShieldCheck,
+  ExternalLink
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 
@@ -95,7 +97,7 @@ export default function LocalidadesZonasAdminPage() {
   const [zoneColor, setZoneColor] = useState("");
 
   // Delivery times state
-  const [deliveryTimes, setDeliveryTimes] = useState<any[]>([]);
+  const [deliveryTimes, setDeliveryTimes] = useState<Array<{ id: string; name: string; description?: string | null }>>([]);
 
   // Locality Form states
   const [editingLocalityId, setEditingLocalityId] = useState<string | null>(null);
@@ -106,20 +108,65 @@ export default function LocalidadesZonasAdminPage() {
   // Status message
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error', text: string } | null>(null);
 
-  // Google Sheet sync states
+  // Google Sheet backup (ERP -> Sheets) states
   const [syncing, setSyncing] = useState(false);
+  const [protecting, setProtecting] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
-  const [syncData, setSyncData] = useState<{
-    newLocalities: { name: string; zone: string }[];
-    mismatchedZones: { name: string; csvZone: string; dbZone: string; localityId: string; newZoneId: string }[];
-    nameUpdates: { dbName: string; csvName: string; localityId: string }[];
-    onlyInDb: { id: string; name: string; zone: string }[];
-    unmappedZones: string[];
+  const [backupStatus, setBackupStatus] = useState<{
+    spreadsheetId: string;
+    erpCount: number;
+    sheetCount: number;
+    inSync: boolean;
+    isProtected: boolean;
+    missingInSheet: { name: string; zone: string }[];
+    extraInSheet: { name: string; zone: string }[];
+    mismatchedZoneInSheet: { name: string; erpZone: string; sheetZone: string }[];
   } | null>(null);
 
   useEffect(() => {
     loadData();
+    void loadBackupStatus();
   }, []);
+
+  const getAuthHeaders = async (): Promise<Record<string, string>> => {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
+  const loadBackupStatus = async () => {
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/admin/sync-localities', { headers, cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data.error) setBackupStatus(data);
+    } catch {
+      // Silencioso en carga inicial; se puede consultar manualmente
+    }
+  };
+
+  const pushBackupToSheet = async (options?: { protectSheet?: boolean; silent?: boolean }): Promise<{ ok: boolean; message?: string }> => {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(await getAuthHeaders())
+      };
+      const res = await fetch('/api/admin/sync-localities', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ protectSheet: options?.protectSheet === true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        return { ok: false, message: data.error || 'No se pudo actualizar la planilla de respaldo.' };
+      }
+      await loadBackupStatus();
+      return { ok: true, message: data.warning || data.message };
+    } catch (err: unknown) {
+      return { ok: false, message: err instanceof Error ? err.message : 'Error de conexión con la planilla de respaldo.' };
+    }
+  };
 
   const loadData = async () => {
     console.log("loadData: Iniciando carga...");
@@ -171,61 +218,49 @@ export default function LocalidadesZonasAdminPage() {
       sessionStorage.setItem("cached_delivery_times", JSON.stringify(dtData));
       sessionStorage.setItem("cached_zones", JSON.stringify(zonesData));
       sessionStorage.setItem("cached_localities", JSON.stringify(localitiesData));
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("loadData: Error capturado:", err);
-      showStatus('error', `Error al cargar datos: ${err.message || "Asegurate de haber ejecutado las migraciones SQL."}`);
+      showStatus('error', `Error al cargar datos: ${err instanceof Error ? err.message : "Asegurate de haber ejecutado las migraciones SQL."}`);
     } finally {
       console.log("loadData: Finalizando carga, setLoading(false)");
       setLoading(false);
     }
   };
 
-  const handleStartSync = async () => {
+  const handleOpenBackupAudit = async () => {
     setSyncing(true);
     try {
-      const res = await fetch('/api/admin/sync-localities');
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/admin/sync-localities', { headers, cache: 'no-store' });
       const data = await res.json();
-      if (data.error) {
-        showStatus('error', data.error);
+      if (!res.ok || data.error) {
+        showStatus('error', data.error || 'Error al consultar estado del respaldo en planilla.');
         return;
       }
-      setSyncData(data);
+      setBackupStatus(data);
       setShowSyncModal(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showStatus('error', "Error al obtener diferencias de la planilla.");
+      showStatus('error', "Error al consultar la planilla de respaldo.");
     } finally {
       setSyncing(false);
     }
   };
 
-  const handleApplySync = async () => {
-    if (!syncData) return;
-    setSubmitting(true);
+  const handleApplyBackupPush = async (protectSheet = false) => {
+    if (protectSheet) setProtecting(true);
+    else setSubmitting(true);
     try {
-      const res = await fetch('/api/admin/sync-localities', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          newLocalities: syncData.newLocalities,
-          mismatchedZones: syncData.mismatchedZones,
-          nameUpdates: syncData.nameUpdates
-        })
-      });
-      const data = await res.json();
-      if (data.error) {
-        showStatus('error', data.error);
+      const result = await pushBackupToSheet({ protectSheet });
+      if (!result.ok) {
+        showStatus('error', result.message || 'No se pudo actualizar el respaldo.');
         return;
       }
-      showStatus('success', "¡Sincronización finalizada correctamente!");
+      showStatus('success', result.message || 'Respaldo actualizado en Google Sheets (ERP → Planilla).');
       setShowSyncModal(false);
-      setSyncData(null);
-      await loadData();
-    } catch (err: any) {
-      console.error(err);
-      showStatus('error', "Error al aplicar la sincronización.");
     } finally {
       setSubmitting(false);
+      setProtecting(false);
     }
   };
 
@@ -290,7 +325,10 @@ export default function LocalidadesZonasAdminPage() {
           .eq('id', editingZoneId);
 
         if (error) throw error;
-        showStatus('success', "Zona actualizada correctamente.");
+        const backup = await pushBackupToSheet({ silent: true });
+        showStatus('success', backup.ok
+          ? "Zona actualizada correctamente y respaldada en la planilla."
+          : `Zona actualizada en el ERP (respaldo en planilla pendiente: ${backup.message || 'reintentar'}).`);
       } else {
         const { error } = await supabase
           .from('zones')
@@ -307,9 +345,9 @@ export default function LocalidadesZonasAdminPage() {
       }
       handleResetZoneForm();
       await loadData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showStatus('error', err.message || "Error al guardar la zona.");
+      showStatus('error', err instanceof Error ? err.message : "Error al guardar la zona.");
     } finally {
       setSubmitting(false);
     }
@@ -335,7 +373,10 @@ export default function LocalidadesZonasAdminPage() {
           .eq('id', editingLocalityId);
 
         if (error) throw error;
-        showStatus('success', "Localidad actualizada correctamente.");
+        const backup = await pushBackupToSheet({ silent: true });
+        showStatus('success', backup.ok
+          ? "Localidad actualizada y respaldada en la planilla."
+          : `Localidad actualizada en el ERP (respaldo pendiente: ${backup.message || 'reintentar'}).`);
       } else {
         const { data: sessionData } = await supabase.auth.getSession();
         const token = sessionData.session?.access_token;
@@ -354,14 +395,17 @@ export default function LocalidadesZonasAdminPage() {
         if (!res.ok) {
           throw new Error(resData.error || "Error al crear la localidad.");
         }
-        const extraMsg = resData.sheetSync?.success ? " y agregada a la planilla." : ".";
+        const backup = await pushBackupToSheet({ silent: true });
+        const extraMsg = backup.ok || resData.sheetSync?.success
+          ? " y respaldada en la planilla."
+          : " (respaldo en planilla pendiente de reintento).";
         showStatus('success', `Localidad creada correctamente${extraMsg}`);
       }
       handleResetLocalityForm();
       await loadData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showStatus('error', err.message || "Error al guardar la localidad.");
+      showStatus('error', err instanceof Error ? err.message : "Error al guardar la localidad.");
     } finally {
       setSubmitting(false);
     }
@@ -372,11 +416,14 @@ export default function LocalidadesZonasAdminPage() {
     try {
       const { error } = await supabase.from('zones').delete().eq('id', id);
       if (error) throw error;
-      showStatus('success', "Zona eliminada correctamente.");
+      const backup = await pushBackupToSheet({ silent: true });
+      showStatus('success', backup.ok
+        ? "Zona eliminada y respaldo en planilla actualizado."
+        : "Zona eliminada del ERP (reintentar respaldo en planilla).");
       await loadData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showStatus('error', `No se pudo eliminar la zona: ${err.message || "Verificá si tiene relaciones pendientes."}`);
+      showStatus('error', `No se pudo eliminar la zona: ${err instanceof Error ? err.message : "Verificá si tiene relaciones pendientes."}`);
     }
   };
 
@@ -385,9 +432,12 @@ export default function LocalidadesZonasAdminPage() {
     try {
       const { error } = await supabase.from('localities').delete().eq('id', id);
       if (error) throw error;
-      showStatus('success', "Localidad eliminada correctamente.");
+      const backup = await pushBackupToSheet({ silent: true });
+      showStatus('success', backup.ok
+        ? "Localidad eliminada y respaldo en planilla actualizado."
+        : "Localidad eliminada del ERP (reintentar respaldo en planilla).");
       await loadData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       showStatus('error', "Error al eliminar la localidad.");
     }
@@ -422,19 +472,34 @@ export default function LocalidadesZonasAdminPage() {
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-3 self-stretch sm:self-auto shrink-0">
-          {/* Sync Button */}
-          <button
-            onClick={handleStartSync}
-            disabled={syncing}
-            className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 bg-brand-50 hover:bg-brand-100 text-brand-700 font-bold rounded-2xl text-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
-          >
-            {syncing ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <RefreshCw className="w-4 h-4" />
+          {/* Backup & Read-Only Protection Controls (ERP -> Sheets) */}
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {backupStatus && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-[11px] font-black border ${
+                  backupStatus.isProtected
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}
+                title="La carga se realiza únicamente desde el ERP; la planilla queda como respaldo solo lectura."
+              >
+                {backupStatus.isProtected ? <ShieldCheck className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                {backupStatus.isProtected ? 'Planilla protegida' : 'Planilla sin proteger'}
+              </span>
             )}
-            Sincronizar Planilla
-          </button>
+            <button
+              onClick={handleOpenBackupAudit}
+              disabled={syncing}
+              className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 bg-brand-50 hover:bg-brand-100 text-brand-700 font-bold rounded-2xl text-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            >
+              {syncing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              Respaldo en Planilla
+            </button>
+          </div>
 
           {/* Tabs */}
           <div className="flex bg-slate-100 p-1.5 rounded-2xl gap-1 w-full sm:w-auto">
@@ -841,152 +906,149 @@ export default function LocalidadesZonasAdminPage() {
 
       </div>
 
-      {/* Modal de Sincronización */}
-      {showSyncModal && syncData && (
+      {/* Modal de Respaldo ERP -> Planilla (Solo lectura) */}
+      {showSyncModal && backupStatus && (
         <div className="fixed inset-0 bg-slate-950/40 backdrop-blur-md z-[200] flex items-center justify-center p-6 animate-in fade-in duration-200">
           <div className="bg-white rounded-[2rem] w-full max-w-2xl shadow-3xl border border-white/20 p-8 flex flex-col max-h-[85vh] scale-in-center">
             <div className="flex justify-between items-center mb-5 shrink-0">
               <div>
                 <h3 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
-                  <Map className="w-5 h-5 text-brand-600" /> Sincronización de Planilla
+                  <Map className="w-5 h-5 text-brand-600" /> Respaldo en Planilla (ERP → Google Sheets)
                 </h3>
-                <p className="text-xs text-slate-400 font-bold mt-1">
-                  Comparación entre Google Sheets y la Base de Datos
+                <p className="text-xs text-slate-500 font-semibold mt-1">
+                  El ERP es la única fuente de carga. Desde acá actualizás la planilla espejo y la protegés como solo lectura.
                 </p>
               </div>
               <button 
                 onClick={() => setShowSyncModal(false)} 
                 className="p-2 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
-                disabled={submitting}
+                disabled={submitting || protecting}
               >
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-6 pr-2 min-h-0 text-xs text-slate-700">
-              
-              {/* Nuevas Zonas que se crearán */}
-              {syncData.unmappedZones && syncData.unmappedZones.length > 0 && (
-                <div className="p-4 bg-amber-50 border border-amber-100 rounded-2xl space-y-2">
-                  <span className="font-extrabold text-amber-800 text-xs uppercase tracking-wider block">⚠️ Nuevas Zonas a Crear ({syncData.unmappedZones.length})</span>
-                  <p className="text-[10px] text-amber-600 font-bold leading-relaxed">
-                    Las siguientes zonas no existen en la base de datos y se crearán automáticamente:
-                  </p>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {syncData.unmappedZones.map((z, idx) => (
-                      <span key={idx} className="px-2.5 py-1 bg-amber-100 text-amber-800 rounded-lg font-black text-[9px] uppercase">{z}</span>
-                    ))}
-                  </div>
+            <div className="flex-1 overflow-y-auto space-y-5 pr-2 min-h-0 text-xs text-slate-700">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">ERP (Activas)</span>
+                  <span className="text-lg font-black text-slate-900">{backupStatus.erpCount}</span>
                 </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Planilla Espejo</span>
+                  <span className="text-lg font-black text-slate-900">{backupStatus.sheetCount}</span>
+                </div>
+                <div className={`p-3.5 rounded-2xl border ${backupStatus.isProtected ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+                  <span className="text-[10px] font-black uppercase block">Protección</span>
+                  <span className="text-sm font-black flex items-center gap-1 mt-0.5">
+                    {backupStatus.isProtected ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                    {backupStatus.isProtected ? 'Solo lectura activa' : 'Editable a mano'}
+                  </span>
+                </div>
+              </div>
+
+              {backupStatus.inSync ? (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  La planilla de respaldo coincide exactamente con el ERP.
+                </div>
+              ) : (
+                <>
+                  {backupStatus.missingInSheet.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="font-black text-slate-800 text-xs uppercase tracking-wider block">
+                        Faltan en la planilla ({backupStatus.missingInSheet.length})
+                      </span>
+                      <div className="border border-slate-100 rounded-2xl divide-y divide-slate-100 max-h-36 overflow-y-auto bg-slate-50/40">
+                        {backupStatus.missingInSheet.map((loc, idx) => (
+                          <div key={idx} className="flex justify-between items-center px-4 py-2 font-bold">
+                            <span>{loc.name}</span>
+                            <span className="px-2 py-0.5 bg-brand-50 text-brand-700 text-[10px] rounded-lg font-black uppercase">{loc.zone}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {backupStatus.mismatchedZoneInSheet.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="font-black text-slate-800 text-xs uppercase tracking-wider block">
+                        Zona distinta en la planilla ({backupStatus.mismatchedZoneInSheet.length})
+                      </span>
+                      <div className="border border-slate-100 rounded-2xl divide-y divide-slate-100 max-h-36 overflow-y-auto bg-slate-50/40">
+                        {backupStatus.mismatchedZoneInSheet.map((upd, idx) => (
+                          <div key={idx} className="flex justify-between items-center px-4 py-2 font-bold">
+                            <span>{upd.name}</span>
+                            <div className="flex items-center gap-1.5 text-[10px] font-black uppercase">
+                              <span className="px-2 py-0.5 bg-slate-100 text-slate-500 rounded line-through">{upd.sheetZone || 'Sin zona'}</span>
+                              <span>→</span>
+                              <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded">{upd.erpZone}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {backupStatus.extraInSheet.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="font-black text-amber-800 text-xs uppercase tracking-wider block">
+                        Sobrantes / inactivas en la planilla ({backupStatus.extraInSheet.length})
+                      </span>
+                      <div className="border border-amber-100 rounded-2xl divide-y divide-amber-100 max-h-36 overflow-y-auto bg-amber-50/30">
+                        {backupStatus.extraInSheet.map((loc, idx) => (
+                          <div key={idx} className="flex justify-between items-center px-4 py-2 font-bold text-amber-900">
+                            <span>{loc.name}</span>
+                            <span className="text-[10px] uppercase">{loc.zone}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
-              {/* Localidades Nuevas */}
-              <div className="space-y-2.5">
-                <span className="font-black text-slate-800 text-xs uppercase tracking-wider block">
-                  🆕 Localidades a Agregar ({syncData.newLocalities.length})
-                </span>
-                {syncData.newLocalities.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 font-bold italic">Ninguna localidad nueva a agregar.</p>
-                ) : (
-                  <div className="border border-slate-100 rounded-2xl divide-y divide-slate-100 max-h-40 overflow-y-auto bg-slate-50/20">
-                    {syncData.newLocalities.map((loc, idx) => (
-                      <div key={idx} className="flex justify-between items-center px-4 py-2.5 font-bold">
-                        <span className="text-slate-800">{loc.name}</span>
-                        <span className="px-2 py-0.5 bg-brand-50 text-brand-700 text-[10px] rounded-lg font-black uppercase">{loc.zone}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+              <div className="flex items-center justify-between pt-1">
+                <a
+                  href={`https://docs.google.com/spreadsheets/d/${backupStatus.spreadsheetId}/edit`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Abrir planilla de respaldo en Google Sheets
+                </a>
               </div>
-
-              {/* Localidades a Renombrar */}
-              <div className="space-y-2.5">
-                <span className="font-black text-slate-800 text-xs uppercase tracking-wider block">
-                  📝 Nombres a Corregir ({syncData.nameUpdates.length})
-                </span>
-                {syncData.nameUpdates.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 font-bold italic">Ninguna corrección de nombre detectada.</p>
-                ) : (
-                  <div className="border border-slate-100 rounded-2xl divide-y divide-slate-100 max-h-40 overflow-y-auto bg-slate-50/20">
-                    {syncData.nameUpdates.map((upd, idx) => (
-                      <div key={idx} className="flex justify-between items-center px-4 py-2.5 font-bold text-slate-600">
-                        <span className="line-through text-slate-400">{upd.dbName}</span>
-                        <div className="flex items-center gap-2 font-black text-[10px] uppercase">
-                          <span>➡️</span>
-                          <span className="px-2 py-0.5 bg-brand-50 text-brand-700 rounded-lg">{upd.csvName}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Zonas a Actualizar */}
-              <div className="space-y-2.5">
-                <span className="font-black text-slate-800 text-xs uppercase tracking-wider block">
-                  🔄 Cambios de Zona ({syncData.mismatchedZones.length})
-                </span>
-                {syncData.mismatchedZones.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 font-bold italic">Ningún cambio de zona detectado.</p>
-                ) : (
-                  <div className="border border-slate-100 rounded-2xl divide-y divide-slate-100 max-h-40 overflow-y-auto bg-slate-50/20">
-                    {syncData.mismatchedZones.map((upd, idx) => (
-                      <div key={idx} className="flex justify-between items-center px-4 py-2.5 font-bold text-slate-600">
-                        <span>{upd.name}</span>
-                        <div className="flex items-center gap-2 font-black text-[10px] uppercase">
-                          <span className="px-2 py-0.5 bg-slate-100 text-slate-500 rounded">{upd.dbZone || "Sin Zona"}</span>
-                          <span>➡️</span>
-                          <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-lg">{upd.csvZone}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Localidades sólo en DB (Inactivas o eliminadas de la planilla) */}
-              <div className="space-y-2.5">
-                <span className="font-black text-slate-400 text-xs uppercase tracking-wider block">
-                  ℹ️ Localidades en Sistema no Listadas ({syncData.onlyInDb.length})
-                </span>
-                {syncData.onlyInDb.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 font-bold italic">Todas las localidades del sistema están en la planilla.</p>
-                ) : (
-                  <div className="border border-slate-100 rounded-2xl divide-y divide-slate-100 max-h-40 overflow-y-auto bg-slate-50/10">
-                    {syncData.onlyInDb.map((loc, idx) => (
-                      <div key={idx} className="flex justify-between items-center px-4 py-2 text-slate-400 font-bold">
-                        <span>{loc.name}</span>
-                        <span className="text-[10px]">{loc.zone}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
             </div>
 
-            <div className="flex gap-3 justify-end pt-5 border-t border-slate-100 shrink-0">
+            <div className="flex flex-wrap gap-2.5 justify-end pt-5 border-t border-slate-100 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowSyncModal(false)}
                 className="px-4 py-2.5 border border-slate-200 hover:bg-slate-50 text-slate-600 font-black rounded-2xl text-xs uppercase tracking-wider transition-all cursor-pointer"
-                disabled={submitting}
+                disabled={submitting || protecting}
               >
-                Cancelar
+                Cerrar
               </button>
               <button
                 type="button"
-                onClick={handleApplySync}
-                className="px-5 py-2.5 bg-brand-600 hover:bg-brand-700 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all flex items-center gap-2 shadow-lg shadow-brand-600/20 disabled:opacity-50 cursor-pointer"
-                disabled={submitting || (syncData.newLocalities.length === 0 && syncData.mismatchedZones.length === 0 && syncData.nameUpdates.length === 0)}
+                onClick={() => handleApplyBackupPush(false)}
+                className="px-4 py-2.5 bg-slate-900 hover:bg-black text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                disabled={submitting || protecting}
               >
-                {submitting ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4" />
-                )}
-                Aplicar Sincronización
+                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                Actualizar respaldo (ERP → Sheets)
               </button>
+              {!backupStatus.isProtected && (
+                <button
+                  type="button"
+                  onClick={() => handleApplyBackupPush(true)}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all flex items-center gap-2 shadow-lg shadow-emerald-600/20 disabled:opacity-50 cursor-pointer"
+                  disabled={submitting || protecting}
+                >
+                  {protecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+                  Actualizar y Proteger (Solo lectura)
+                </button>
+              )}
             </div>
           </div>
         </div>

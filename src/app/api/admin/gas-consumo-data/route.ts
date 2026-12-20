@@ -1,6 +1,7 @@
 export const runtime = 'edge';
 import { NextResponse } from "next/server";
-import { fetchSpreadsheetCsv, fetchSpreadsheetValues } from '@/lib/googleSheets';
+import { createClient } from "@supabase/supabase-js";
+import { appendGasEventToGoogleSheet, fetchSpreadsheetCsv, fetchSpreadsheetValues } from '@/lib/googleSheets';
 import { measuredGas } from '@/lib/costs/gasConsumption';
 
 export const dynamic = "force-dynamic";
@@ -13,6 +14,7 @@ const TANK_CAPACITY_LITERS = 4000; // Tanque Zeppelin de 4.000 Litros (4 m3)
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.dummy';
+const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 export interface GasEvent {
   id: string;
@@ -28,6 +30,9 @@ export interface GasEvent {
   costoTotal: number;
   remitoFactura: string;
   observaciones: string;
+  sheetSynced?: boolean;
+  sheetSyncError?: string | null;
+  source?: string;
 }
 
 export interface ElectricityRecord {
@@ -324,8 +329,13 @@ export async function GET() {
     const pricesUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_PRICES_ID}/export?format=csv&gid=508601925`;
     const supabaseProductsUrl = `${SUPABASE_URL}/rest/v1/products?is_active=eq.true&select=id,name,sku,price&order=name.asc`;
 
-    const [gasRows, tipoCsv, sueldosCsv, edenorCsv, gastosCsv, fabRows, ensRows, pricesCsv, dbProductsRes] = await Promise.all([
-      fetchSpreadsheetValues(SPREADSHEET_GAS_ID, "'Carga'!A:I"),
+    const [dbGasRes, tipoCsv, sueldosCsv, edenorCsv, gastosCsv, fabRows, ensRows, pricesCsv, dbProductsRes] = await Promise.all([
+      supabaseAdmin
+        .from('plant_gas_events')
+        .select('id,event_date,event_time,event_type,percentage_before,charge_liters,percentage_after,price_per_liter,total_cost,receipt_number,observations,sheet_synced_at,sheet_sync_error,source')
+        .order('event_date', { ascending: true })
+        .order('event_time', { ascending: true })
+        .limit(5000),
       fetchSpreadsheetCsv(gasTipoUrl).catch(() => ""),
       fetchSpreadsheetCsv(gasSueldosUrl).catch(() => ""),
       fetchSpreadsheetCsv(gasEdenorUrl).catch(() => ""),
@@ -343,6 +353,11 @@ export async function GET() {
         cache: "no-store"
       })
     ]);
+
+    if (dbGasRes.error) {
+      throw new Error(`No se pudieron leer los eventos de gas desde el ERP: ${dbGasRes.error.message}`);
+    }
+    const dbGasRows = dbGasRes.data || [];
 
     const dbProducts = dbProductsRes.ok ? await dbProductsRes.json() : [];
 
@@ -371,36 +386,47 @@ export async function GET() {
       });
     }
 
-    // 1. Parse Gas Events (Cargas y Lecturas)
+    // 1. Parse Gas Events (Cargas y Lecturas) desde Postgres (plant_gas_events)
     const gasEvents: GasEvent[] = [];
     let latestPrice = 1051.097625;
 
-    gasRows.slice(1).forEach((c, idx) => {
-      const parsedDate = parseDateToIso(c[0]);
-      if (!parsedDate) return;
+    for (const row of dbGasRows) {
+      const iso = String(row.event_date || '').slice(0, 10);
+      const parts = iso.split('-');
+      if (parts.length !== 3) continue;
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10);
+      const d = parseInt(parts[2], 10);
+      const baseTs = new Date(y, m - 1, d).getTime();
+      const formatted = `${parts[2]}/${parts[1]}/${parts[0]}`;
+      const hora = String(row.event_time || '').trim();
+      const timeParts = hora.split(':');
+      const minutesOffset = ((parseInt(timeParts[0], 10) || 0) * 60 + (parseInt(timeParts[1], 10) || 0)) * 60000;
 
-      const tipo = c[2] || (c[4] && parseNum(c[4]) > 0 ? "Recarga" : "Lectura");
-      const cargaLitros = parseNum(c[4]);
-      let precioLitro = parseNum(c[6]);
+      const cargaLitros = Number(row.charge_liters) || 0;
+      let precioLitro = Number(row.price_per_liter) || 0;
       if (precioLitro > 0) latestPrice = precioLitro;
       else precioLitro = latestPrice;
 
       gasEvents.push({
-        id: `gas-ev-${idx}-${parsedDate.iso}`,
-        fecha: parsedDate.iso,
-        fechaFormatted: parsedDate.formatted,
-        timestamp: parsedDate.timestamp + ((parseInt((c[1] || '').split(':')[0],10)||0)*60 + (parseInt((c[1] || '').split(':')[1],10)||0))*60000,
-        hora: c[1] || '',
-        tipo,
-        porcentajeAntes: parseNum(c[3]),
+        id: String(row.id),
+        fecha: iso,
+        fechaFormatted: formatted,
+        timestamp: baseTs + minutesOffset,
+        hora,
+        tipo: row.event_type === 'Lectura' ? 'Lectura' : 'Recarga',
+        porcentajeAntes: Number(row.percentage_before) || 0,
         cargaLitros,
-        porcentajeDespues: parseNum(c[5]),
+        porcentajeDespues: Number(row.percentage_after) || 0,
         precioLitro,
-        costoTotal: cargaLitros * precioLitro,
-        remitoFactura: c[7] || '',
-        observaciones: c[8] || ''
+        costoTotal: Number(row.total_cost) || cargaLitros * precioLitro,
+        remitoFactura: String(row.receipt_number || ''),
+        observaciones: String(row.observations || ''),
+        sheetSynced: Boolean(row.sheet_synced_at),
+        sheetSyncError: row.sheet_sync_error || null,
+        source: String(row.source || 'erp')
       });
-    });
+    }
 
     gasEvents.sort((a, b) => a.timestamp - b.timestamp);
 
@@ -1366,8 +1392,189 @@ export async function GET() {
       gasEvents: gasEvents.reverse(),
       timestamp: new Date().toISOString()
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error en API /api/admin/gas-consumo-data:", error);
-    return NextResponse.json({ success: false, error: error.message || "Error al consultar los datos" }, { status: 500 });
+    return NextResponse.json({ success: false, error: error instanceof Error ? error.message : "Error al consultar los datos" }, { status: 500 });
+  }
+}
+
+async function authorizePlantAdmin(req: Request): Promise<{ ok: true; userId: string } | { ok: false; response: NextResponse }> {
+  const auth = req.headers.get('authorization') || '';
+  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  if (!token) {
+    return { ok: false, response: NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 }) };
+  }
+  const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+  if (authErr || !authData?.user) {
+    return { ok: false, response: NextResponse.json({ error: 'Sesión inválida o expirada.' }, { status: 401 }) };
+  }
+  const { data: seller } = await supabaseAdmin
+    .from('sellers')
+    .select('id, role, roles, is_active')
+    .eq('id', authData.user.id)
+    .maybeSingle();
+
+  if (!seller || seller.is_active === false) {
+    return { ok: false, response: NextResponse.json({ error: 'Usuario sin acceso autorizado.' }, { status: 403 }) };
+  }
+  const roleSet = new Set<string>([
+    ...(seller.role ? [String(seller.role).toLowerCase()] : []),
+    ...(Array.isArray(seller.roles) ? seller.roles.map((r: unknown) => String(r).toLowerCase()) : [])
+  ]);
+  if (!roleSet.has('admin') && !roleSet.has('compras') && !roleSet.has('logistica')) {
+    return { ok: false, response: NextResponse.json({ error: 'Requiere perfil autorizado para registrar eventos de gas.' }, { status: 403 }) };
+  }
+  return { ok: true, userId: authData.user.id };
+}
+
+/**
+ * POST /api/admin/gas-consumo-data
+ * Registra una nueva lectura o recarga de gas del Zeppelin en Postgres (plant_gas_events)
+ * y la respalda automáticamente en Google Sheets (Costos Operativos Fabricación -> Carga).
+ */
+export async function POST(req: Request) {
+  const auth = await authorizePlantAdmin(req);
+  if (!auth.ok) return auth.response;
+
+  try {
+    const body = await req.json();
+    const eventDate = String(body?.fecha || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
+      return NextResponse.json({ error: 'Fecha inválida. Usá formato DD/MM/YYYY.' }, { status: 400 });
+    }
+    const eventTime = String(body?.hora || '').trim();
+    if (eventTime && !/^\d{2}:\d{2}$/.test(eventTime)) {
+      return NextResponse.json({ error: 'Hora inválida. Usá formato 24h HH:MM.' }, { status: 400 });
+    }
+    const eventType = body?.tipo === 'Recarga' ? 'Recarga' : 'Lectura';
+    const percentageBefore = Math.max(0, Math.min(100, Number(body?.porcentajeAntes) || 0));
+    const chargeLiters = Math.max(0, Number(body?.cargaLitros) || 0);
+    const percentageAfter = Math.max(0, Math.min(100, Number(body?.porcentajeDespues) || 0));
+    const pricePerLiter = Math.max(0, Number(body?.precioLitro) || 0);
+    const receiptNumber = String(body?.remitoFactura || '').trim().slice(0, 120);
+    const observations = String(body?.observaciones || '').trim().slice(0, 500);
+
+    if (eventType === 'Recarga' && chargeLiters <= 0) {
+      return NextResponse.json({ error: 'Para una Recarga debés indicar los litros cargados.' }, { status: 400 });
+    }
+    if (eventType === 'Lectura' && percentageBefore <= 0) {
+      return NextResponse.json({ error: 'Para una Lectura debés indicar el porcentaje actual del tanque.' }, { status: 400 });
+    }
+
+    const totalCost = Math.round(chargeLiters * pricePerLiter * 100) / 100;
+    const eventKey = `erp-${eventDate}-${eventTime || '0000'}-${eventType.toLowerCase()}-${crypto.randomUUID().slice(0, 8)}`;
+
+    const { data: inserted, error: insertError } = await supabaseAdmin
+      .from('plant_gas_events')
+      .insert({
+        event_key: eventKey,
+        event_date: eventDate,
+        event_time: eventTime,
+        event_type: eventType,
+        percentage_before: percentageBefore,
+        charge_liters: chargeLiters,
+        percentage_after: percentageAfter,
+        price_per_liter: pricePerLiter,
+        total_cost: totalCost,
+        receipt_number: receiptNumber,
+        observations,
+        source: 'erp',
+        created_by: auth.userId,
+      })
+      .select('id')
+      .single();
+
+    if (insertError || !inserted) {
+      throw new Error(insertError?.message || 'No se pudo guardar el registro en Postgres.');
+    }
+
+    const sheetSync = await appendGasEventToGoogleSheet({
+      eventDate,
+      eventTime,
+      eventType,
+      percentageBefore,
+      chargeLiters,
+      percentageAfter,
+      pricePerLiter,
+      receiptNumber,
+      observations,
+    });
+
+    await supabaseAdmin
+      .from('plant_gas_events')
+      .update({
+        sheet_row_number: sheetSync.rowNumber ?? null,
+        sheet_synced_at: sheetSync.success ? new Date().toISOString() : null,
+        sheet_sync_error: sheetSync.success ? null : (sheetSync.message || 'Error al respaldar en Sheets'),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', inserted.id);
+
+    return NextResponse.json({
+      success: true,
+      id: inserted.id,
+      sheetSync,
+    });
+  } catch (err: unknown) {
+    console.error('[gas-consumo-data POST] Error:', err);
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Error al registrar evento de gas.' }, { status: 500 });
+  }
+}
+
+/**
+ * PATCH /api/admin/gas-consumo-data
+ * Reintenta respaldar en Google Sheets (Carga) un evento guardado en el ERP que haya quedado pendiente.
+ */
+export async function PATCH(req: Request) {
+  const auth = await authorizePlantAdmin(req);
+  if (!auth.ok) return auth.response;
+
+  try {
+    const body = await req.json();
+    const id = String(body?.id || '').trim();
+    if (!id) return NextResponse.json({ error: 'ID de evento requerido.' }, { status: 400 });
+
+    const { data: ev, error: readErr } = await supabaseAdmin
+      .from('plant_gas_events')
+      .select('*')
+      .eq('id', id)
+      .single();
+
+    if (readErr || !ev) {
+      return NextResponse.json({ error: 'Evento de gas no encontrado.' }, { status: 404 });
+    }
+    if (ev.sheet_synced_at) {
+      return NextResponse.json({ success: true, alreadySynced: true, rowNumber: ev.sheet_row_number });
+    }
+
+    const sheetSync = await appendGasEventToGoogleSheet({
+      eventDate: String(ev.event_date).slice(0, 10),
+      eventTime: String(ev.event_time || ''),
+      eventType: ev.event_type === 'Recarga' ? 'Recarga' : 'Lectura',
+      percentageBefore: Number(ev.percentage_before) || 0,
+      chargeLiters: Number(ev.charge_liters) || 0,
+      percentageAfter: Number(ev.percentage_after) || 0,
+      pricePerLiter: Number(ev.price_per_liter) || 0,
+      receiptNumber: String(ev.receipt_number || ''),
+      observations: String(ev.observations || ''),
+    });
+
+    await supabaseAdmin
+      .from('plant_gas_events')
+      .update({
+        sheet_row_number: sheetSync.rowNumber ?? null,
+        sheet_synced_at: sheetSync.success ? new Date().toISOString() : null,
+        sheet_sync_error: sheetSync.success ? null : (sheetSync.message || 'Error al reintentar respaldo'),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+
+    if (!sheetSync.success) {
+      return NextResponse.json({ error: sheetSync.message || 'No se pudo respaldar en Sheets.' }, { status: 502 });
+    }
+
+    return NextResponse.json({ success: true, sheetSync });
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Error al reintentar respaldo.' }, { status: 500 });
   }
 }

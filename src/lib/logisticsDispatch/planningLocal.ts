@@ -168,7 +168,7 @@ export function localPlanningRequester(remote: (url: string, options?: RequestIn
    state.liquidations.push(fee);state.tasks=mergeTasks(state.tasks||[],paymentTask(row,fee,seed.paymentRecipient));persist(state); return {liquidation:fee,task:state.tasks[state.tasks.length-1]};
   }
   if (body.action === 'save-tariff') {
-   if (!seed.admin) throw new Error('Solo administradores pueden gestionar tarifas.');
+   if (!seed.canWrite) throw new Error('Sin permiso para gestionar tarifas.');
    if (!validDate(body.effectiveFrom) || body.effectiveTo && (!validDate(body.effectiveTo) || body.effectiveTo < body.effectiveFrom)) throw new Error('Revisá descripción y vigencia.');
    const company = ['gyv','gavaplast'].includes(body.companyKey);
    if (company && body.carrierId || !company && !seed.carriers.some((c: Row)=>c.id===body.carrierId) || !['regular','la_plata','lp_zarate'].includes(body.zoneVariant)) throw new Error('Revisá el fletero, empresa y zona.');
