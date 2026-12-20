@@ -98,7 +98,11 @@ export interface OrderSearchResult {
     quantity: number;
     unit_price: number;
   }>;
-  clients?: { id: string; full_name?: string; phone?: string; email?: string; tax_id?: string } | Array<{ id: string; full_name?: string; phone?: string; email?: string; tax_id?: string }> | null;
+  shipping_address_snapshot?: { phone?: string; contact_phone?: string } | null;
+  clients?:
+    | { id: string; business_name?: string; phone_primary?: string; phone_secondary?: string; email?: string; tax_id?: string }
+    | Array<{ id: string; business_name?: string; phone_primary?: string; phone_secondary?: string; email?: string; tax_id?: string }>
+    | null;
   sellers?: { id: string; full_name?: string } | Array<{ id: string; full_name?: string }> | null;
   payment_methods?: { id: string; name?: string } | Array<{ id: string; name?: string }> | null;
 }

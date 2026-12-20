@@ -50,6 +50,7 @@ export default function NewClaimModal({
   const [manualMode, setManualMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [searchFeedback, setSearchFeedback] = useState('');
   const [orderResults, setOrderResults] = useState<OrderSearchResult[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<OrderSearchResult | null>(null);
 
@@ -86,6 +87,7 @@ export default function NewClaimModal({
   function resetAll() {
     setManualMode(false);
     setSearchQuery('');
+    setSearchFeedback('');
     setOrderResults([]);
     setSelectedOrder(null);
     setCustomerName('');
@@ -114,16 +116,17 @@ export default function NewClaimModal({
     const q = searchQuery.trim();
     if (!q) return;
     setSearching(true);
+    setSearchFeedback('');
     setError('');
     try {
       const res = await apiFetch(`/api/admin/claims?action=search-orders&q=${encodeURIComponent(q)}`);
       const orders = (res.orders as OrderSearchResult[]) || [];
       setOrderResults(orders);
       if (!orders.length) {
-        setError('No se encontraron pedidos con esa búsqueda. Podés cargarlo manualmente si es un pedido anterior.');
+        setSearchFeedback('No se encontraron pedidos con esa búsqueda. Podés cargarlo manualmente si es un pedido anterior.');
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Error al buscar pedidos.');
+      setSearchFeedback(err instanceof Error ? err.message : 'Error al buscar pedidos.');
     } finally {
       setSearching(false);
     }
@@ -135,10 +138,16 @@ export default function NewClaimModal({
     setCustomerName(order.customer_name || '');
     setOrderCode(order.legacy_code || '');
     const client = Array.isArray(order.clients) ? order.clients[0] : order.clients;
-    setPhone(client?.phone || '');
+    setPhone(
+      client?.phone_primary ||
+        order.shipping_address_snapshot?.phone ||
+        order.shipping_address_snapshot?.contact_phone ||
+        ''
+    );
     setLocality(order.locality || '');
     setAddress(order.address || '');
     setWhaticketLink(order.whaticket_link || '');
+    setSearchFeedback('');
 
     const items = order.order_items || [];
     const nextMap: Record<string, { selected: boolean; qty: number }> = {};
@@ -415,6 +424,12 @@ export default function NewClaimModal({
                         {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Buscar'}
                       </button>
                     </div>
+
+                    {searchFeedback && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                        {searchFeedback}
+                      </div>
+                    )}
 
                     {orderResults.length > 0 && (
                       <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">

@@ -396,9 +396,9 @@ export async function GET(req: Request) {
           id, legacy_code, customer_name, total_amount, order_date, initial_delivery_date, max_delivery_date,
           status, payment_status, client_id, seller_id, payment_method_id,
           locality, address, google_maps_link, whaticket_link, channel, invoice_cuit, logistics_zone_id,
-          created_at,
+          shipping_address_snapshot, created_at,
           order_items(id, product_id, product_name, quantity, unit_price),
-          clients(id, full_name, phone, email, tax_id),
+          clients(id, business_name, phone_primary, phone_secondary, email, tax_id),
           sellers:seller_id(id, full_name),
           payment_methods:payment_method_id(id, name)
         `)
@@ -539,7 +539,8 @@ export async function POST(req: Request) {
       invoice_cuit?: string | null;
       payment_status?: string | null;
       client_id?: string | null;
-      clients?: { phone?: string; email?: string; tax_id?: string } | Array<{ phone?: string; email?: string; tax_id?: string }> | null;
+      clients?: { business_name?: string; phone_primary?: string; phone_secondary?: string; email?: string; tax_id?: string } | Array<{ business_name?: string; phone_primary?: string; phone_secondary?: string; email?: string; tax_id?: string }> | null;
+      shipping_address_snapshot?: { phone?: string; contact_phone?: string } | null;
       sellers?: { full_name?: string } | Array<{ full_name?: string }> | null;
       payment_methods?: { name?: string } | Array<{ name?: string }> | null;
     }
@@ -551,8 +552,8 @@ export async function POST(req: Request) {
         .select(`
           id, legacy_code, customer_name, order_date, initial_delivery_date, max_delivery_date,
           locality, address, google_maps_link, whaticket_link, channel, invoice_cuit,
-          payment_status, client_id,
-          clients(phone, email, tax_id),
+          payment_status, client_id, shipping_address_snapshot,
+          clients(business_name, phone_primary, phone_secondary, email, tax_id),
           sellers:seller_id(full_name),
           payment_methods:payment_method_id(name)
         `)
@@ -590,7 +591,9 @@ export async function POST(req: Request) {
         .map((i: { product_name?: string; affected_qty?: number; quantity?: number }) => `${i.product_name || 'Producto'}${Number(i.affected_qty || i.quantity) > 1 ? ` x${i.affected_qty || i.quantity}` : ''}`)
         .join(', ');
 
-    const phone = String(body?.phone || clientObj?.phone || '').trim();
+    const snapshotPhone = orderData?.shipping_address_snapshot?.phone || orderData?.shipping_address_snapshot?.contact_phone || '';
+    const phone = String(body?.phone || clientObj?.phone_primary || snapshotPhone || '').trim();
+    const phone2 = String(body?.phone2 || clientObj?.phone_secondary || '').trim();
     const locality = String(body?.locality || orderData?.locality || '').trim();
     const address = String(body?.address || orderData?.address || '').trim();
     const mapsLink = String(body?.mapsLink || orderData?.google_maps_link || '').trim();
@@ -636,7 +639,7 @@ export async function POST(req: Request) {
       deadline_date: deadlineDate,
       customer_name: customerName,
       phone,
-      phone2: String(body?.phone2 || '').trim(),
+      phone2,
       email,
       detail,
       group_message: groupMessage,
