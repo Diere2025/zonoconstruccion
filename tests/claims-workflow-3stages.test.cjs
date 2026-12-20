@@ -31,7 +31,7 @@ test('Claims API enforces 3 stages, evaluator roles (admin/administracion/logist
   assert.match(route, /appendClaimToGoogleSheet/);
   assert.match(route, /updateClaimInGoogleSheet/);
   assert.match(route, /appendValidatedClaimToOperationalSheets/);
-  assert.match(route, /Resuelto - Pasado/);
+  assert.match(route, /🔹 Pasado/);
   assert.match(route, /generateNextCambCode/);
   // Telegram photo group support + config
   assert.match(route, /sendMediaGroup/);

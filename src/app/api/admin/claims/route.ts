@@ -907,7 +907,7 @@ export async function PATCH(req: Request) {
       );
       const sheetStatus =
         existing.workflow_stage === 'resuelto'
-          ? 'Resuelto - Pasado'
+          ? '🔹 Pasado'
           : existing.workflow_stage === 'aceptado'
             ? 'Resuelto - Pasar a planilla'
             : existing.workflow_stage === 'rechazado'
@@ -1503,7 +1503,7 @@ export async function PATCH(req: Request) {
         operationalSheetsSync?.central?.success || operationalSheetsSync?.deliveriesCurrent?.success
       );
       const finalStatus = exchangeOrderCode ? `Resuelto (${exchangeOrderCode})` : 'Resuelto';
-      const reclamosSheetStatus = passedToSheets ? 'Resuelto - Pasado' : 'Resuelto';
+      const reclamosSheetStatus = passedToSheets ? '🔹 Pasado' : 'Resuelto';
       const detailWithResolution = [
         existing.detail,
         `[Resolución ${auth.userName}: ${DECISION_TYPE_LABELS[opType] || opType}${exchangeOrderCode ? ` · ${exchangeOrderCode}` : ''}${resolutionNotes ? ` — ${resolutionNotes}` : ''}]`,
