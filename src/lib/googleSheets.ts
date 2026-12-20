@@ -1706,7 +1706,8 @@ export async function appendValidatedClaimToOperationalSheets(
     'Vendedores',
     DELIVERIES_CURRENT_SHEET.columnOffset,
     [normalizedCode],
-    payload
+    payload,
+    '🔸 Validado'
   );
 
   return { central, deliveriesCurrent };
@@ -3258,6 +3259,39 @@ export async function appendClaimToGoogleSheet(
         );
       } else {
         colsAGtoCB.push('', '', '', `=${qtyCol}${r}*${priceCol}${r}`);
+      }
+    }
+
+    // Heredar formato y validaciones de desplegables desde la fila anterior (r - 1) si es fila >= 4
+    if (r >= 4) {
+      try {
+        const sheetId = await getSheetIdByTitle(CLAIMS_SPREADSHEET_ID, 'Pendientes', token, false);
+        if (sheetId !== null) {
+          await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}:batchUpdate`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              requests: [
+                {
+                  copyPaste: {
+                    source: { sheetId, startRowIndex: r - 2, endRowIndex: r - 1, startColumnIndex: 0, endColumnIndex: 82 },
+                    destination: { sheetId, startRowIndex: r - 1, endRowIndex: r, startColumnIndex: 0, endColumnIndex: 82 },
+                    pasteType: 'PASTE_FORMAT',
+                  },
+                },
+                {
+                  copyPaste: {
+                    source: { sheetId, startRowIndex: r - 2, endRowIndex: r - 1, startColumnIndex: 0, endColumnIndex: 82 },
+                    destination: { sheetId, startRowIndex: r - 1, endRowIndex: r, startColumnIndex: 0, endColumnIndex: 82 },
+                    pasteType: 'PASTE_DATA_VALIDATION',
+                  },
+                },
+              ],
+            }),
+          });
+        }
+      } catch {
+        // No bloquear el guardado de datos si falla la copia de estilos
       }
     }
 
