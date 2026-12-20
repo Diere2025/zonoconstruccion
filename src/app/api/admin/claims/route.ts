@@ -540,6 +540,95 @@ export async function GET(req: Request) {
   }
 }
 
+async function loadOrderSheetEnrichment(
+  orderId?: string | null,
+  affectedItems?: Array<{ product_id?: string | null; product_name?: string }>
+): Promise<{
+  orderCategory: string;
+  adSource: string;
+  orderMedium: string;
+  freightType: string;
+  freightCost: number;
+  depositOrPaidAmount: number;
+  paymentMethod: string;
+  whaticketLink: string;
+  items: Array<{ name: string; sku?: string; quantity: number; unitPrice: number }>;
+}> {
+  if (!orderId || !/^[0-9a-f-]{36}$/i.test(orderId)) {
+    return {
+      orderCategory: '',
+      adSource: '',
+      orderMedium: '',
+      freightType: '',
+      freightCost: 0,
+      depositOrPaidAmount: 0,
+      paymentMethod: '',
+      whaticketLink: '',
+      items: [],
+    };
+  }
+
+  const [{ data: ord }, { data: rawItems }] = await Promise.all([
+    supabaseAdmin
+      .from('orders')
+      .select(`
+        id, category, freight_type, totals, whaticket_link,
+        payment_methods:payment_method_id(name),
+        advertising_sources:advertising_source_id(name),
+        order_mediums:order_medium_id(name)
+      `)
+      .eq('id', orderId)
+      .maybeSingle(),
+    supabaseAdmin
+      .from('order_items')
+      .select('product_id, product_name, quantity, unit_price, products(sku)')
+      .eq('order_id', orderId),
+  ]);
+
+  const pmObj = Array.isArray(ord?.payment_methods) ? ord.payment_methods[0] : ord?.payment_methods;
+  const adObj = Array.isArray(ord?.advertising_sources) ? ord.advertising_sources[0] : ord?.advertising_sources;
+  const medObj = Array.isArray(ord?.order_mediums) ? ord.order_mediums[0] : ord?.order_mediums;
+  const totals = (ord?.totals || {}) as { freight?: number; deposit_amount?: number };
+
+  const affectedIds = new Set((affectedItems || []).map(a => a.product_id).filter(Boolean));
+  const affectedNames = new Set((affectedItems || []).map(a => String(a.product_name || '').trim().toLowerCase()).filter(Boolean));
+
+  const mapped = (rawItems || []).map((it: {
+    product_id?: string | null;
+    product_name?: string | null;
+    quantity?: number | null;
+    unit_price?: number | null;
+    products?: { sku?: string | null } | Array<{ sku?: string | null }> | null;
+  }) => {
+    const prodObj = Array.isArray(it.products) ? it.products[0] : it.products;
+    const isAffected =
+      (it.product_id && affectedIds.has(it.product_id)) ||
+      affectedNames.has(String(it.product_name || '').trim().toLowerCase());
+    return {
+      name: String(it.product_name || 'Producto'),
+      sku: prodObj?.sku || undefined,
+      quantity: Number(it.quantity || 1),
+      unitPrice: Number(it.unit_price || 0),
+      isAffected,
+    };
+  });
+
+  // Ordenar colocando primero el/los producto(s) afectados para que la fórmula en col B (&AG) muestre el artículo del reclamo
+  mapped.sort((a, b) => (a.isAffected === b.isAffected ? 0 : a.isAffected ? -1 : 1));
+
+  return {
+    orderCategory: String(ord?.category || ''),
+    adSource: String((adObj as { name?: string } | null)?.name || ''),
+    orderMedium: String((medObj as { name?: string } | null)?.name || ''),
+    freightType: String(ord?.freight_type || ''),
+    freightCost: Number(totals.freight || 0),
+    depositOrPaidAmount: Number(totals.deposit_amount || 0),
+    paymentMethod: String((pmObj as { name?: string } | null)?.name || ''),
+    whaticketLink: String(ord?.whaticket_link || ''),
+    items: mapped.map(({ name, sku, quantity, unitPrice }) => ({ name, sku, quantity, unitPrice })),
+  };
+}
+
 export async function POST(req: Request) {
   const auth = await authorizeClaimsUser(req);
   if (!auth.ok) return auth.response;
@@ -695,7 +784,8 @@ export async function POST(req: Request) {
       throw new Error(insErr?.message || 'No se pudo registrar el reclamo en el ERP.');
     }
 
-    // 1. Respaldo automático en Google Sheets (Reclamos general -> Pendientes)
+    // 1. Respaldo completo (reclamo + pedido original con categoría, flete, fórmulas e ítems) en Reclamos general -> Pendientes
+    const orderSheetData = await loadOrderSheetEnrichment(inserted.order_id, affectedItems);
     const sheetSync = await appendClaimToGoogleSheet({
       claimCode: inserted.claim_code,
       groupMessage: inserted.group_message,
@@ -708,17 +798,24 @@ export async function POST(req: Request) {
       phone: inserted.phone,
       phone2: inserted.phone2,
       email: inserted.email,
+      whaticketLink: inserted.whaticket_link || orderSheetData.whaticketLink,
+      adSource: orderSheetData.adSource,
       detail: inserted.detail,
-      saleOrigin: inserted.sale_origin,
+      saleOrigin: orderSheetData.orderMedium || inserted.sale_origin,
       sellerName: inserted.seller_name,
       status: 'En revisión',
       locality: inserted.locality,
       address: inserted.address,
       mapsLink: inserted.maps_link,
+      orderCategory: orderSheetData.orderCategory,
       productType: inserted.product_type,
-      paymentMethod: inserted.payment_method,
+      paymentMethod: inserted.payment_method || orderSheetData.paymentMethod,
       dniCuit: inserted.dni_cuit,
       paymentStatus: inserted.payment_status,
+      depositOrPaidAmount: orderSheetData.depositOrPaidAmount,
+      freightType: orderSheetData.freightType,
+      freightCost: orderSheetData.freightCost,
+      items: orderSheetData.items,
     });
 
     // 2. Envío automático a Telegram con fotos (si está activado y el grupo está configurado)
@@ -802,42 +899,53 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: 'Reclamo no encontrado.' }, { status: 404 });
     }
 
-    // B. Reintentar respaldo en Google Sheets
+    // B. Reintentar respaldo completo en Google Sheets (siempre replica toda la fila del pedido + estado actual)
     if (action === 'retry-sheet' || body?.retrySheetSync === true) {
-      let sheetSync;
-      if (existing.sheet_synced_at || existing.sheet_row_number) {
-        sheetSync = await updateClaimInGoogleSheet({
-          claimCode: existing.claim_code,
-          rowNumber: existing.sheet_row_number,
-          status: existing.status,
-          detail: existing.detail,
-        });
-      } else {
-        sheetSync = await appendClaimToGoogleSheet({
-          claimCode: existing.claim_code,
-          groupMessage: existing.group_message,
-          claimDate: existing.claim_date,
-          orderCode: existing.order_code,
-          deliveryDate: existing.delivery_date,
-          orderDate: existing.order_date,
-          deadlineDate: existing.deadline_date,
-          customerName: existing.customer_name,
-          phone: existing.phone,
-          phone2: existing.phone2,
-          email: existing.email,
-          detail: existing.detail,
-          saleOrigin: existing.sale_origin,
-          sellerName: existing.seller_name,
-          status: existing.status,
-          locality: existing.locality,
-          address: existing.address,
-          mapsLink: existing.maps_link,
-          productType: existing.product_type,
-          paymentMethod: existing.payment_method,
-          dniCuit: existing.dni_cuit,
-          paymentStatus: existing.payment_status,
-        });
-      }
+      const orderSheetData = await loadOrderSheetEnrichment(
+        existing.order_id,
+        Array.isArray(existing.affected_items) ? existing.affected_items : []
+      );
+      const sheetStatus =
+        existing.workflow_stage === 'resuelto'
+          ? 'Resuelto - Pasado'
+          : existing.workflow_stage === 'aceptado'
+            ? 'Resuelto - Pasar a planilla'
+            : existing.workflow_stage === 'rechazado'
+              ? 'Rechazado'
+              : 'En revisión';
+
+      const sheetSync = await appendClaimToGoogleSheet({
+        claimCode: existing.claim_code,
+        rowNumber: existing.sheet_row_number,
+        groupMessage: existing.group_message,
+        claimDate: existing.claim_date,
+        orderCode: existing.order_code,
+        deliveryDate: existing.delivery_date,
+        orderDate: existing.order_date,
+        deadlineDate: existing.deadline_date,
+        customerName: existing.customer_name,
+        phone: existing.phone,
+        phone2: existing.phone2,
+        email: existing.email,
+        whaticketLink: existing.whaticket_link || orderSheetData.whaticketLink,
+        adSource: orderSheetData.adSource,
+        detail: existing.detail,
+        saleOrigin: orderSheetData.orderMedium || existing.sale_origin,
+        sellerName: existing.seller_name,
+        status: sheetStatus,
+        locality: existing.locality,
+        address: existing.address,
+        mapsLink: existing.maps_link,
+        orderCategory: orderSheetData.orderCategory,
+        productType: existing.product_type,
+        paymentMethod: existing.payment_method || orderSheetData.paymentMethod,
+        dniCuit: existing.dni_cuit,
+        paymentStatus: existing.payment_status,
+        depositOrPaidAmount: orderSheetData.depositOrPaidAmount,
+        freightType: orderSheetData.freightType,
+        freightCost: orderSheetData.freightCost,
+        items: orderSheetData.items,
+      });
 
       await supabaseAdmin
         .from('customer_claims')

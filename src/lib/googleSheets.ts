@@ -3097,6 +3097,7 @@ export const CLAIMS_SPREADSHEET_ID = '1PzbotWVO-iLqV0rPvH2ZlXKkMGYPTIkmBd1owU45O
 
 export interface ClaimSheetBackupPayload {
   claimCode: string;
+  rowNumber?: number | null;
   groupMessage?: string;
   claimDate?: string | null; // YYYY-MM-DD
   orderCode?: string | null;
@@ -3107,6 +3108,8 @@ export interface ClaimSheetBackupPayload {
   phone?: string | null;
   phone2?: string | null;
   email?: string | null;
+  whaticketLink?: string | null;
+  adSource?: string | null;
   detail?: string | null;
   saleOrigin?: string | null;
   sellerName?: string | null;
@@ -3114,14 +3117,36 @@ export interface ClaimSheetBackupPayload {
   locality?: string | null;
   address?: string | null;
   mapsLink?: string | null;
+  orderCategory?: string | null;
   productType?: string | null;
   paymentMethod?: string | null;
   dniCuit?: string | null;
   paymentStatus?: string | null;
+  depositOrPaidAmount?: number | null;
+  freightType?: string | null;
+  freightCost?: number | null;
+  items?: SheetOrderItem[];
 }
 
+const CLAIM_PRODUCT_SLOTS: Array<[string, string, string, string]> = [
+  ['AG', 'AH', 'AI', 'AJ'],
+  ['AK', 'AL', 'AM', 'AN'],
+  ['AO', 'AP', 'AQ', 'AR'],
+  ['AS', 'AT', 'AU', 'AV'],
+  ['AW', 'AX', 'AY', 'AZ'],
+  ['BA', 'BB', 'BC', 'BD'],
+  ['BE', 'BF', 'BG', 'BH'],
+  ['BI', 'BJ', 'BK', 'BL'],
+  ['BM', 'BN', 'BO', 'BP'],
+  ['BQ', 'BR', 'BS', 'BT'],
+  ['BU', 'BV', 'BW', 'BX'],
+  ['BY', 'BZ', 'CA', 'CB'],
+];
+
 /**
- * #10 Respaldo de reclamo / cambio desde el ERP hacia Reclamos general -> Pendientes!A:Z.
+ * #10 Respaldo completo de reclamo + pedido original desde el ERP hacia Reclamos general -> Pendientes!A:CB.
+ * Preserva la fórmula del mensaje en columna B y replica categoría (W), pago (X..Z), abono/flete (AA..AD),
+ * fórmulas de recargo/totales (AB, AE, AF) y hasta 12 productos del pedido (AG..CB).
  */
 export async function appendClaimToGoogleSheet(
   payload: ClaimSheetBackupPayload
@@ -3134,7 +3159,60 @@ export async function appendClaimToGoogleSheet(
       return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso);
     };
     const targetCode = payload.claimCode.trim().toUpperCase();
-    const dataColsCtoZ = [
+
+    const sheetItems: SheetOrderItem[] =
+      Array.isArray(payload.items) && payload.items.length > 0
+        ? payload.items.slice(0, CLAIM_PRODUCT_SLOTS.length)
+        : payload.productType
+          ? [{ name: payload.productType, quantity: 1, unitPrice: 0 }]
+          : [];
+
+    const normalizedCategory = normalizeCategoryForSheet(payload.orderCategory, sheetItems);
+    const normalizedPayment = payload.paymentMethod ? normalizePaymentMethodForSheet(payload.paymentMethod) : '';
+    const normalizedFreight = payload.freightType ? normalizeFreightForSheet(payload.freightType) : '⚪ Flete Regular';
+    const normalizedLocality = payload.locality ? normalizeLocalityForSheet(payload.locality) : '';
+    const normalizedSeller = payload.sellerName ? normalizeSellerNameForSheet(payload.sellerName) : '';
+
+    // Buscar fila específica (si ya existe por claimCode) o primera fila libre en Pendientes!A3:N2000
+    let targetRow: number | null = payload.rowNumber && payload.rowNumber >= 3 ? payload.rowNumber : null;
+    if (!targetRow) {
+      const scanRange = encodeURIComponent("'Pendientes'!A3:N2000");
+      const scanRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${scanRange}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (scanRes.ok) {
+        const scanJson = await scanRes.json();
+        const rows: string[][] = scanJson?.values || [];
+        let firstFreeRow: number | null = null;
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i] || [];
+          const codeA = String(r[0] || '').trim().toUpperCase();
+          const isRowEmpty =
+            !String(r[2] || '').trim() &&
+            !String(r[3] || '').trim() &&
+            !String(r[7] || '').trim() &&
+            !String(r[12] || '').trim();
+          if (codeA === targetCode) {
+            targetRow = i + 3;
+            break;
+          }
+          if (isRowEmpty && firstFreeRow === null) {
+            firstFreeRow = i + 3;
+          }
+        }
+        if (!targetRow && firstFreeRow !== null) {
+          targetRow = firstFreeRow;
+        }
+      }
+    }
+
+    if (targetRow === null) {
+      return { success: false, message: 'No se encontró una fila disponible en Reclamos general -> Pendientes.' };
+    }
+
+    const r = targetRow;
+    const colsCtoO = [
       toAr(payload.claimDate),
       (payload.orderCode || '').trim().toUpperCase(),
       toAr(payload.deliveryDate),
@@ -3143,89 +3221,64 @@ export async function appendClaimToGoogleSheet(
       payload.customerName || '',
       payload.phone || '',
       payload.phone2 || '',
-      payload.email || '',
-      '',
+      payload.whaticketLink || payload.email || '',
+      payload.adSource || '',
       payload.detail || '',
       payload.saleOrigin || '',
-      payload.sellerName || '',
-      '', '', '',
-      payload.status || 'En evaluación',
-      payload.locality || '',
-      payload.address || '',
-      payload.mapsLink || '',
-      payload.productType || '',
-      payload.paymentMethod || '',
-      payload.dniCuit || '',
-      payload.paymentStatus || '',
+      normalizedSeller,
     ];
 
-    // Buscar fila ya pre-numerada con este claimCode (vacía) o primera fila libre en Pendientes!A3:N2000
-    const scanRange = encodeURIComponent("'Pendientes'!A3:N2000");
-    const scanRes = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${scanRange}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-    let targetRow: number | null = null;
-    if (scanRes.ok) {
-      const scanJson = await scanRes.json();
-      const rows: string[][] = scanJson?.values || [];
-      let firstFreeRow: number | null = null;
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i] || [];
-        const codeA = String(r[0] || '').trim().toUpperCase();
-        const isRowEmpty =
-          !String(r[2] || '').trim() &&
-          !String(r[3] || '').trim() &&
-          !String(r[7] || '').trim() &&
-          !String(r[12] || '').trim();
-        if (codeA === targetCode && isRowEmpty) {
-          targetRow = i + 3;
-          break;
-        }
-        if (isRowEmpty && firstFreeRow === null) {
-          firstFreeRow = i + 3;
-        }
-      }
-      if (!targetRow && firstFreeRow !== null) {
-        targetRow = firstFreeRow;
+    const colsStoAF = [
+      payload.status || 'En revisión',
+      normalizedLocality,
+      payload.address || '',
+      payload.mapsLink || '',
+      normalizedCategory,
+      normalizedPayment,
+      payload.dniCuit || '',
+      payload.paymentStatus || 'No Abonado',
+      payload.depositOrPaidAmount ?? 0,
+      `=IF(X${r}="",0,AE${r}*VLOOKUP(X${r},'BD Recargos'!$A:$B,2,FALSE))`,
+      normalizedFreight,
+      payload.freightCost ?? 0,
+      `=AJ${r}+AN${r}+AR${r}+AV${r}+AZ${r}+BD${r}+BH${r}+BL${r}+BP${r}+BT${r}+BX${r}+CB${r}`,
+      `=AE${r}+AB${r}-AA${r}+AD${r}`,
+    ];
+
+    const colsAGtoCB: Array<string | number> = [];
+    for (let i = 0; i < CLAIM_PRODUCT_SLOTS.length; i++) {
+      const [, qtyCol, priceCol] = CLAIM_PRODUCT_SLOTS[i];
+      const item = sheetItems[i];
+      if (item) {
+        colsAGtoCB.push(
+          normalizeProductNameForSheet(item.name, item.sku),
+          Number(item.quantity || 1),
+          Number(item.unitPrice || 0),
+          `=${qtyCol}${r}*${priceCol}${r}`
+        );
+      } else {
+        colsAGtoCB.push('', '', '', `=${qtyCol}${r}*${priceCol}${r}`);
       }
     }
 
-    if (targetRow !== null) {
-      // Escribir A{row} y C{row}:Z{row} sin pisar la fórmula de la columna B ni las cabeceras protegidas
-      const batchRes = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values:batchUpdate`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            valueInputOption: 'USER_ENTERED',
-            data: [
-              { range: `'Pendientes'!A${targetRow}`, values: [[targetCode]] },
-              { range: `'Pendientes'!C${targetRow}:Z${targetRow}`, values: [dataColsCtoZ] },
-            ],
-          }),
-        }
-      );
-      if (!batchRes.ok) return { success: false, message: `Sheets error (${batchRes.status}): ${await batchRes.text()}` };
-      return { success: true, rowNumber: targetRow, message: `Reclamo respaldado en fila ${targetRow} de Reclamos general.` };
-    }
-
-    // Fallback: agregar al final si no hay filas pre-numeradas libres
-    const fullRow = [targetCode, payload.groupMessage || '', ...dataColsCtoZ];
-    const range = encodeURIComponent("'Pendientes'!A3:Z");
-    const res = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`,
+    const batchRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values:batchUpdate`,
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ range: "'Pendientes'!A3:Z", majorDimension: 'ROWS', values: [fullRow] })
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: [
+            { range: `'Pendientes'!A${r}`, values: [[targetCode]] },
+            { range: `'Pendientes'!C${r}:O${r}`, values: [colsCtoO] },
+            { range: `'Pendientes'!S${r}:AF${r}`, values: [colsStoAF] },
+            { range: `'Pendientes'!AG${r}:CB${r}`, values: [colsAGtoCB] },
+          ],
+        }),
       }
     );
-    if (!res.ok) return { success: false, message: `Sheets error (${res.status}): ${await res.text()}` };
-    const body = await res.json();
-    const m = String(body?.updates?.updatedRange || '').match(/(\d+)$/);
-    return { success: true, rowNumber: m ? parseInt(m[1], 10) : undefined, message: 'Reclamo respaldado en Reclamos general.' };
+    if (!batchRes.ok) return { success: false, message: `Sheets error (${batchRes.status}): ${await batchRes.text()}` };
+    return { success: true, rowNumber: r, message: `Pedido completo y reclamo respaldados en fila ${r} de Reclamos general.` };
   } catch (err: unknown) {
     return { success: false, message: err instanceof Error ? err.message : 'Error al respaldar reclamo en Sheets.' };
   }
