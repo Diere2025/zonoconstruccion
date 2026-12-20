@@ -47,7 +47,10 @@ interface Props {
   paymentMethods: Array<{ id: string; name: string }>;
   apiFetch: (path: string, init?: RequestInit) => Promise<Record<string, unknown>>;
   onClose: () => void;
-  onResolved: (claim: CustomerClaimRecord, meta: { exchangeOrderCode?: string }) => void;
+  onResolved: (
+    claim: CustomerClaimRecord,
+    meta: { exchangeOrderCode?: string; deliveriesSheetSync?: { success?: boolean; rowNumbers?: number[]; message?: string } }
+  ) => void;
 }
 
 export default function ResolveClaimModal({
@@ -213,6 +216,7 @@ export default function ResolveClaimModal({
       });
       onResolved(res.claim as CustomerClaimRecord, {
         exchangeOrderCode: typeof res.exchangeOrderCode === 'string' ? res.exchangeOrderCode : undefined,
+        deliveriesSheetSync: (res.deliveriesSheetSync as { success?: boolean; rowNumbers?: number[]; message?: string } | undefined),
       });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'No se pudo cargar la resolución.');
@@ -526,10 +530,10 @@ export default function ResolveClaimModal({
                 <div>
                   <div className="flex items-center gap-1.5 font-bold text-indigo-950">
                     <Truck className="h-3.5 w-3.5" />
-                    Generar pedido logístico CAMB-... listo para ruteo
+                    Generar pedido logístico CAMBxxxx + cargar en Entregas Actual (Vendedores)
                   </div>
                   <p className="text-indigo-900/75">
-                    Queda en estado &ldquo;Listo para Entregar&rdquo; con el detalle de retiro/entrega para incluirlo en la hoja de ruta.
+                    Crea el pedido en estado &ldquo;Listo para Entregar&rdquo; para ruteo y lo respalda automáticamente en la planilla <strong>Entregas Actual → Vendedores</strong>.
                   </p>
                 </div>
               </label>

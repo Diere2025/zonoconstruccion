@@ -1680,6 +1680,22 @@ export async function appendNewOrderToOperationalSheets(
   return { central, deliveriesCurrent };
 }
 
+/**
+ * Registra un reclamo ya validado / aprobado (pedido CAMBxxxx) en Entregas Actual -> Vendedores.
+ */
+export async function appendValidatedClaimToDeliveriesSheet(
+  code: string,
+  order: SheetOrderPayload
+): Promise<NewOperationalSheetSyncResult> {
+  return appendOrderToOperationalSheet(
+    DELIVERIES_CURRENT_SHEET.spreadsheetId,
+    'Vendedores',
+    DELIVERIES_CURRENT_SHEET.columnOffset,
+    [code.trim().toUpperCase()],
+    { ...order, status: 'Listo para Entregar' }
+  );
+}
+
 export async function upsertEmployeeWithdrawalInOperationalSheets(code: string, order: SheetOrderPayload, deliveryStatus: string) {
   const central = CENTRAL_ORDERS_SHEET;
   const deliveries = DELIVERIES_CURRENT_SHEET;

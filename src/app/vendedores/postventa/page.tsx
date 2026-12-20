@@ -614,9 +614,14 @@ export default function PostventaPage() {
           setResolvingClaim(null);
           loadClaims(activeTab, searchQuery, true);
           loadAuxData();
+          const entregasNote = meta.deliveriesSheetSync
+            ? meta.deliveriesSheetSync.success
+              ? ' y cargado en Entregas Actual → Vendedores'
+              : ` (aviso Entregas Actual: ${meta.deliveriesSheetSync.message || 'revisar'})`
+            : '';
           showToastMessage(
             `Resolución de ${updated.claim_code} cargada con éxito${
-              meta.exchangeOrderCode ? ` (${meta.exchangeOrderCode} generado para ruteo)` : ''
+              meta.exchangeOrderCode ? ` (${meta.exchangeOrderCode} generado para ruteo${entregasNote})` : ''
             }.`
           );
         }}

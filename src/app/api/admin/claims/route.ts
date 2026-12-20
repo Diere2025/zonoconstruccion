@@ -3,7 +3,11 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { appendClaimToGoogleSheet, updateClaimInGoogleSheet } from '@/lib/googleSheets';
+import {
+  appendClaimToGoogleSheet,
+  appendValidatedClaimToDeliveriesSheet,
+  updateClaimInGoogleSheet,
+} from '@/lib/googleSheets';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -342,6 +346,25 @@ async function generateNextClaimCode(): Promise<string> {
     }
   }
   return `REC${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+async function generateNextCambCode(): Promise<string> {
+  const { data } = await supabaseAdmin
+    .from('orders')
+    .select('legacy_code')
+    .ilike('legacy_code', 'CAMB%')
+    .order('created_at', { ascending: false })
+    .limit(500);
+
+  let maxNum = 1554;
+  for (const row of data || []) {
+    const m = String(row.legacy_code || '').toUpperCase().match(/^CAMB(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `CAMB${maxNum + 1}`;
 }
 
 export async function GET(req: Request) {
@@ -1217,21 +1240,21 @@ export async function PATCH(req: Request) {
         }
       }
 
-      // 3. Generar pedido logístico CAMB-... si hay retiro o entrega
+      // 3. Generar pedido logístico CAMBxxxx si hay retiro o entrega + registrar en Entregas Actual -> Vendedores
       let exchangeOrderId: string | null = null;
       let exchangeOrderCode = '';
+      let deliveriesSheetSync: { success: boolean; sheetName?: string; rowNumbers?: number[]; message?: string } | null = null;
       if (createLogisticsOrder && (exchangeItems.length > 0 || returnedItems.length > 0)) {
         const sellerId = orderRow?.seller_id || auth.userId;
         const returnSummary = returnedItems
           .map(i => `${i.quantity}x ${i.product_name || 'Producto'} (${i.restock_action === 'reingreso_stock' ? 'Reingresar a stock' : 'Descarte defectuoso'})`)
           .join('\n- ');
         const deliveryNotes =
-          `🔄 RECLAMO APROBADO ${existing.claim_code} (${DECISION_TYPE_LABELS[opType] || opType})\n` +
+          `🔄 RECLAMO APROBADO ${existing.claim_code}${existing.order_code ? ` (Ped. Orig: ${existing.order_code})` : ''} (${DECISION_TYPE_LABELS[opType] || opType})\n` +
           (returnedItems.length > 0 ? `➡️ RETIRAR DEL CLIENTE:\n- ${returnSummary}\n` : '') +
           `➡️ DETALLE: ${resolutionNotes || existing.detail || ''}`;
 
-        const baseRef = existing.order_code || orderRow?.legacy_code || existing.claim_code;
-        exchangeOrderCode = `CAMB-${baseRef}`;
+        exchangeOrderCode = await generateNextCambCode();
         const todayIso = argentinaTodayISO();
 
         const { data: newOrder, error: orderErr } = await supabaseAdmin
@@ -1278,6 +1301,51 @@ export async function PATCH(req: Request) {
           );
           if (oiErr) throw oiErr;
         }
+
+        // Respaldar el reclamo validado en Entregas Actual -> pestaña Vendedores
+        const sheetItems =
+          exchangeItems.length > 0
+            ? exchangeItems.map(i => ({
+                name: i.product_name || 'Producto',
+                quantity: Number(i.quantity || 1),
+                unitPrice: differenceAmount > 0 ? Number(i.unit_price || 0) : 0,
+              }))
+            : returnedItems.map(i => ({
+                name: `Retirar: ${i.product_name || 'Producto'}`,
+                quantity: Number(i.quantity || 1),
+                unitPrice: 0,
+              }));
+
+        deliveriesSheetSync = await appendValidatedClaimToDeliveriesSheet(exchangeOrderCode, {
+          deliveryDate: todayIso,
+          orderDate: todayIso,
+          maxDeliveryDate: todayIso,
+          clientName: existing.customer_name || orderRow?.customer_name || 'Cliente',
+          phonePrimary: existing.phone || '',
+          phoneSecondary: existing.phone2 || '',
+          whaticketLink: existing.whaticket_link || '',
+          source: existing.sale_origin || 'Reclamo ERP',
+          deliveryNotes,
+          medium: 'Postventa ERP',
+          sellerName: existing.seller_name || auth.userName,
+          status: 'Listo para Entregar',
+          locality: existing.locality || orderRow?.locality || '',
+          address: existing.address || orderRow?.address || '',
+          mapsLink: existing.maps_link || orderRow?.google_maps_link || '',
+          category: 'Reclamo / Cambio',
+          paymentMethod: paymentMethodName || existing.payment_method || 'Efectivo',
+          identification: existing.dni_cuit || '',
+          paymentStatus: differenceAmount <= 0 ? 'Abonado' : 'No Abonado',
+          depositOrPaidAmount: 0,
+          freightType: 'Envío Gratis',
+          freightCost: 0,
+          withoutCollection: differenceAmount <= 0,
+          items: sheetItems,
+        }).catch((err: unknown) => ({
+          success: false,
+          sheetName: 'Vendedores',
+          message: err instanceof Error ? err.message : 'No se pudo cargar en Entregas Actual (Vendedores).',
+        }));
       }
 
       // 4. Actualizar customer_claims a Resuelto
@@ -1330,6 +1398,7 @@ export async function PATCH(req: Request) {
         returnExchangeId,
         exchangeOrderCode,
         sheetSync,
+        deliveriesSheetSync,
       });
     }
 
