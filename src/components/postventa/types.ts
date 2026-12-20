@@ -1,4 +1,4 @@
-export type WorkflowStage = 'en_evaluacion' | 'aceptado' | 'rechazado' | 'resuelto';
+export type WorkflowStage = 'en_evaluacion' | 'aceptado' | 'rechazado' | 'resuelto' | 'anulado';
 export type DecisionType = 'cambio' | 'devolucion' | 'garantia' | 'despacho' | 'bonificacion';
 export type ClaimCategory =
   | 'falla_producto'
@@ -61,6 +61,10 @@ export interface CustomerClaimRecord {
   resolved_by?: string | null;
   resolved_by_name?: string;
   resolved_at?: string | null;
+  annulment_reason?: string;
+  annulled_by?: string | null;
+  annulled_by_name?: string;
+  annulled_at?: string | null;
   sheet_row_number?: number | null;
   sheet_synced_at?: string | null;
   sheet_sync_error?: string | null;
@@ -112,6 +116,7 @@ export interface ClaimsCounts {
   aceptado_erp: number;
   resuelto_erp: number;
   rechazado_erp: number;
+  anulado_erp: number;
   erp_total: number;
   historico_total: number;
 }

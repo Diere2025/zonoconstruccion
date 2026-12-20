@@ -399,6 +399,7 @@ export async function POST(request: Request) {
           const { data: dbClaims, error: claimsErr } = await supabaseAdmin
             .from('customer_claims')
             .select('claim_code, group_message, claim_date, order_code, customer_name, status')
+            .neq('workflow_stage', 'anulado')
             .order('claim_date', { ascending: false })
             .limit(5000);
 

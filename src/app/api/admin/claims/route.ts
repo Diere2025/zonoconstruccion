@@ -8,6 +8,10 @@ import {
   appendValidatedClaimToOperationalSheets,
   updateClaimInGoogleSheet,
 } from '@/lib/googleSheets';
+import {
+  evaluateClaimAnnulmentPermission,
+  validateAnnulmentReason,
+} from '@/lib/postventa/claimAnnulment';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -482,6 +486,7 @@ export async function GET(req: Request) {
       aceptado_erp: 0,
       resuelto_erp: 0,
       rechazado_erp: 0,
+      anulado_erp: 0,
       erp_total: 0,
       historico_total: 0,
     };
@@ -492,6 +497,7 @@ export async function GET(req: Request) {
         else if (row.workflow_stage === 'aceptado') counts.aceptado_erp += 1;
         else if (row.workflow_stage === 'resuelto') counts.resuelto_erp += 1;
         else if (row.workflow_stage === 'rechazado') counts.rechazado_erp += 1;
+        else if (row.workflow_stage === 'anulado') counts.anulado_erp += 1;
       } else {
         counts.historico_total += 1;
       }
@@ -906,13 +912,15 @@ export async function PATCH(req: Request) {
         Array.isArray(existing.affected_items) ? existing.affected_items : []
       );
       const sheetStatus =
-        existing.workflow_stage === 'resuelto'
-          ? '🔹 Pasado'
-          : existing.workflow_stage === 'aceptado'
-            ? 'Resuelto - Pasar a planilla'
-            : existing.workflow_stage === 'rechazado'
-              ? 'Rechazado'
-              : 'En revisión';
+        existing.workflow_stage === 'anulado'
+          ? '❌ Anulado'
+          : existing.workflow_stage === 'resuelto'
+            ? '🔹 Pasado'
+            : existing.workflow_stage === 'aceptado'
+              ? 'Resuelto - Pasar a planilla'
+              : existing.workflow_stage === 'rechazado'
+                ? 'Rechazado'
+                : 'En revisión';
 
       const sheetSync = await appendClaimToGoogleSheet({
         claimCode: existing.claim_code,
@@ -962,6 +970,9 @@ export async function PATCH(req: Request) {
 
     // C. Enviar o reenviar a Telegram
     if (action === 'send-telegram') {
+      if (existing.workflow_stage === 'anulado') {
+        return NextResponse.json({ error: 'No se puede enviar a Telegram un reclamo anulado.' }, { status: 400 });
+      }
       const attachments: string[] = Array.isArray(existing.attachments) ? existing.attachments : [];
       const telegramSync = await sendClaimToTelegramGroup(existing, attachments);
       await supabaseAdmin
@@ -983,6 +994,9 @@ export async function PATCH(req: Request) {
           { error: 'Solo Administradores, Administración o Logística pueden aceptar o rechazar reclamos.' },
           { status: 403 }
         );
+      }
+      if (existing.workflow_stage === 'anulado') {
+        return NextResponse.json({ error: 'Este reclamo fue anulado y no se puede evaluar.' }, { status: 400 });
       }
       if (existing.workflow_stage === 'resuelto') {
         return NextResponse.json({ error: 'Este reclamo ya fue resuelto y no se puede cambiar su decisión.' }, { status: 400 });
@@ -1065,10 +1079,13 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ success: true, claim: updated, sheetSync });
     }
 
-    // E. Reabrir un reclamo (volver a evaluación si aún no está resuelto)
+    // E. Reabrir un reclamo (volver a evaluación si aún no está resuelto ni anulado)
     if (action === 'reopen') {
       if (!auth.canEvaluate) {
         return NextResponse.json({ error: 'Sin permiso para reabrir reclamos.' }, { status: 403 });
+      }
+      if (existing.workflow_stage === 'anulado') {
+        return NextResponse.json({ error: 'No se puede reabrir un reclamo anulado.' }, { status: 400 });
       }
       if (existing.workflow_stage === 'resuelto') {
         return NextResponse.json({ error: 'No se puede reabrir un reclamo ya resuelto.' }, { status: 400 });
@@ -1094,6 +1111,75 @@ export async function PATCH(req: Request) {
       });
 
       return NextResponse.json({ success: true, claim: updated });
+    }
+
+    // E2. Anular un reclamo (solo quien lo creó o un administrador, dejando motivo lógico obligatorio)
+    if (action === 'annul') {
+      const permCheck = evaluateClaimAnnulmentPermission(existing, {
+        userId: auth.userId,
+        isAdmin: auth.isAdmin,
+      });
+      if (!permCheck.allowed) {
+        return NextResponse.json({ error: permCheck.error }, { status: permCheck.status });
+      }
+
+      const reasonCheck = validateAnnulmentReason(body?.reason ?? body?.annulmentReason);
+      if (!reasonCheck.valid) {
+        return NextResponse.json({ error: reasonCheck.error }, { status: 400 });
+      }
+
+      const nowIso = new Date().toISOString();
+      const detailWithAnnulment = [
+        existing.detail,
+        `[Anulado por ${auth.userName}: ${reasonCheck.reason}]`,
+      ].filter(Boolean).join('\n');
+
+      const { data: updated, error: updErr } = await supabaseAdmin
+        .from('customer_claims')
+        .update({
+          workflow_stage: 'anulado',
+          status: 'Anulado',
+          annulment_reason: reasonCheck.reason,
+          annulled_by: auth.userId,
+          annulled_by_name: auth.userName,
+          annulled_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+
+      if (updErr || !updated) throw updErr || new Error('No se pudo anular el reclamo.');
+
+      const sheetSync = await updateClaimInGoogleSheet({
+        claimCode: updated.claim_code,
+        rowNumber: updated.sheet_row_number,
+        status: '❌ Anulado',
+        detail: detailWithAnnulment,
+      });
+
+      const { data: syncedClaim } = await supabaseAdmin
+        .from('customer_claims')
+        .update({
+          sheet_row_number: sheetSync.rowNumber ?? updated.sheet_row_number ?? null,
+          sheet_synced_at: sheetSync.success ? new Date().toISOString() : updated.sheet_synced_at,
+          sheet_sync_error: sheetSync.success ? null : (sheetSync.message || updated.sheet_sync_error),
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+
+      if (body?.notifyTelegram !== false) {
+        const tgLines = [
+          `🚫 <b>RECLAMO ${escapeHtml(updated.claim_code)} · ANULADO</b>`,
+          `👤 <b>Cliente:</b> ${escapeHtml(updated.customer_name || 'S/D')}${updated.order_code ? ` · 📦 <code>${escapeHtml(updated.order_code)}</code>` : ''}`,
+          `🙋 <b>Anuló:</b> ${escapeHtml(auth.userName)}`,
+          `💬 <b>Motivo:</b> ${escapeHtml(reasonCheck.reason)}`,
+        ];
+        await sendDecisionNoticeToTelegram(tgLines.join('\n'));
+      }
+
+      return NextResponse.json({ success: true, claim: syncedClaim || updated, sheetSync });
     }
 
     // F. ETAPA 3: Ejecutar resolución (Cambio / Devolución / Garantía / Despacho / Bonificación) SOLO si está Aceptado

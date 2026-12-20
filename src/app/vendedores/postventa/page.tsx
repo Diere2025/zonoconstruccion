@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Ban,
   Camera,
   CheckCircle2,
   Clock,
@@ -30,8 +31,9 @@ import {
   formatDateCalendar,
   isImageAttachment,
 } from '@/components/postventa/types';
+import { canAnnulClaim } from '@/lib/postventa/claimAnnulment';
 
-type TabKey = 'en_evaluacion' | 'aceptado' | 'resuelto' | 'rechazado' | 'garantias' | 'historico';
+type TabKey = 'en_evaluacion' | 'aceptado' | 'resuelto' | 'rechazado' | 'anulado' | 'garantias' | 'historico';
 
 export default function PostventaPage() {
   const [activeTab, setActiveTab] = useState<TabKey>('en_evaluacion');
@@ -47,6 +49,7 @@ export default function PostventaPage() {
     aceptado_erp: 0,
     resuelto_erp: 0,
     rechazado_erp: 0,
+    anulado_erp: 0,
     erp_total: 0,
     historico_total: 0,
   });
@@ -81,6 +84,7 @@ export default function PostventaPage() {
   const [showNewModal, setShowNewModal] = useState(false);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [selectedClaim, setSelectedClaim] = useState<CustomerClaimRecord | null>(null);
+  const [selectedClaimAnnulMode, setSelectedClaimAnnulMode] = useState(false);
   const [resolvingClaim, setResolvingClaim] = useState<CustomerClaimRecord | null>(null);
 
   // Leer ?tab=... inicial si viene desde navegación
@@ -92,6 +96,7 @@ export default function PostventaPage() {
       param === 'aceptado' ||
       param === 'resuelto' ||
       param === 'rechazado' ||
+      param === 'anulado' ||
       param === 'garantias' ||
       param === 'historico'
     ) {
@@ -215,6 +220,7 @@ export default function PostventaPage() {
     { key: 'aceptado', label: '2. Aceptados · Por cargar', count: counts.aceptado_erp, tone: 'blue' },
     { key: 'resuelto', label: '3. Resueltos', count: counts.resuelto_erp, tone: 'emerald' },
     { key: 'rechazado', label: 'Rechazados', count: counts.rechazado_erp, tone: 'red' },
+    { key: 'anulado', label: 'Anulados', count: counts.anulado_erp, tone: 'slate' },
     { key: 'garantias', label: 'Garantías fábrica', count: warrantyClaims.length, tone: 'slate' },
     { key: 'historico', label: 'Histórico planilla', count: counts.historico_total, tone: 'slate' },
   ];
@@ -412,6 +418,14 @@ export default function PostventaPage() {
                     <XCircle className="mx-auto h-9 w-9 text-slate-300" />
                     <h3 className="text-sm font-bold text-slate-800">Sin reclamos rechazados</h3>
                   </>
+                ) : activeTab === 'anulado' ? (
+                  <>
+                    <Ban className="mx-auto h-9 w-9 text-slate-300" />
+                    <h3 className="text-sm font-bold text-slate-800">Sin reclamos anulados</h3>
+                    <p className="text-xs text-slate-500">
+                      Los reclamos anulados por quien los cargó (o por un administrador) aparecen aquí con su motivo registrado.
+                    </p>
+                  </>
                 ) : (
                   <>
                     <History className="mx-auto h-9 w-9 text-slate-300" />
@@ -483,6 +497,14 @@ export default function PostventaPage() {
                           {claim.workflow_stage === 'rechazado' && claim.decision_notes && (
                             <span className="text-red-700 font-medium">Motivo: {claim.decision_notes}</span>
                           )}
+                          {claim.workflow_stage === 'anulado' && claim.annulled_by_name && (
+                            <span>
+                              <strong>Anuló:</strong> {claim.annulled_by_name}
+                            </span>
+                          )}
+                          {claim.workflow_stage === 'anulado' && claim.annulment_reason && (
+                            <span className="text-slate-700 font-medium">Motivo anulación: {claim.annulment_reason}</span>
+                          )}
                         </div>
                       </div>
 
@@ -491,7 +513,10 @@ export default function PostventaPage() {
                         {photos.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => setSelectedClaim(claim)}
+                            onClick={() => {
+                              setSelectedClaimAnnulMode(false);
+                              setSelectedClaim(claim);
+                            }}
                             className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 hover:border-blue-300"
                             title={`Ver ${photos.length} foto(s)`}
                           >
@@ -528,9 +553,26 @@ export default function PostventaPage() {
                             </button>
                           )}
 
+                          {canAnnulClaim(claim, permissions) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedClaimAnnulMode(true);
+                                setSelectedClaim(claim);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              Anular
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            onClick={() => setSelectedClaim(claim)}
+                            onClick={() => {
+                              setSelectedClaimAnnulMode(false);
+                              setSelectedClaim(claim);
+                            }}
                             className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                               claim.workflow_stage === 'en_evaluacion' && permissions.canEvaluate
                                 ? 'bg-amber-500 text-white hover:bg-amber-600 shadow-sm'
@@ -591,15 +633,26 @@ export default function PostventaPage() {
       <ClaimDetailModal
         claim={selectedClaim}
         canEvaluate={permissions.canEvaluate}
+        currentUserId={permissions.userId}
+        isAdmin={permissions.isAdmin}
+        initialShowAnnul={selectedClaimAnnulMode}
         telegramConfigured={telegramState.configured}
         apiFetch={apiFetch}
-        onClose={() => setSelectedClaim(null)}
+        onClose={() => {
+          setSelectedClaim(null);
+          setSelectedClaimAnnulMode(false);
+        }}
         onUpdated={updated => {
           setSelectedClaim(updated);
+          setSelectedClaimAnnulMode(false);
           loadClaims(activeTab, searchQuery, true);
+          if (updated.workflow_stage === 'anulado') {
+            showToastMessage(`Reclamo ${updated.claim_code} anulado correctamente.`);
+          }
         }}
         onOpenResolve={claim => {
           setSelectedClaim(null);
+          setSelectedClaimAnnulMode(false);
           setResolvingClaim(claim);
         }}
       />

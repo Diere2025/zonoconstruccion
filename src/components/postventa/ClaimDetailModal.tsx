@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   Check,
   CheckCircle2,
   Copy,
@@ -30,10 +31,19 @@ import {
   formatDateTimeAR,
   isImageAttachment,
 } from './types';
+import {
+  ANNULMENT_REASON_MIN_LENGTH,
+  ANNULMENT_REASON_SUGGESTIONS,
+  canAnnulClaim,
+  validateAnnulmentReason,
+} from '@/lib/postventa/claimAnnulment';
 
 interface Props {
   claim: CustomerClaimRecord | null;
   canEvaluate: boolean;
+  currentUserId: string;
+  isAdmin: boolean;
+  initialShowAnnul?: boolean;
   telegramConfigured: boolean;
   apiFetch: (path: string, init?: RequestInit) => Promise<Record<string, unknown>>;
   onClose: () => void;
@@ -44,6 +54,9 @@ interface Props {
 export default function ClaimDetailModal({
   claim,
   canEvaluate,
+  currentUserId,
+  isAdmin,
+  initialShowAnnul = false,
   telegramConfigured,
   apiFetch,
   onClose,
@@ -53,16 +66,36 @@ export default function ClaimDetailModal({
   const [decisionMode, setDecisionMode] = useState<'none' | 'aceptado' | 'rechazado'>('none');
   const [decisionType, setDecisionType] = useState<DecisionType>('cambio');
   const [decisionNotes, setDecisionNotes] = useState('');
+  const [showAnnulForm, setShowAnnulForm] = useState(initialShowAnnul);
+  const [annulReason, setAnnulReason] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
+  useEffect(() => {
+    setDecisionMode('none');
+    setDecisionNotes('');
+    setAnnulReason('');
+    setError('');
+    setNotice('');
+    setShowAnnulForm(false);
+  }, [claim?.id]);
+
+  useEffect(() => {
+    if (claim?.id && initialShowAnnul) {
+      setShowAnnulForm(true);
+      setDecisionMode('none');
+    }
+  }, [claim?.id, initialShowAnnul]);
+
   if (!claim) return null;
 
   const attachments = Array.isArray(claim.attachments) ? claim.attachments : [];
   const affectedItems = Array.isArray(claim.affected_items) ? claim.affected_items : [];
+  const allowAnnul = canAnnulClaim(claim, { userId: currentUserId, isAdmin });
+  const annulValidation = validateAnnulmentReason(annulReason);
 
   const stageStep =
     claim.workflow_stage === 'en_evaluacion'
@@ -105,6 +138,38 @@ export default function ClaimDetailModal({
       onUpdated(res.claim as CustomerClaimRecord);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la decisión.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleConfirmAnnul(e: React.FormEvent) {
+    e.preventDefault();
+    if (!claim) return;
+    const check = validateAnnulmentReason(annulReason);
+    if (!check.valid) {
+      setError(check.error);
+      return;
+    }
+    setBusyAction('annul');
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch('/api/admin/claims', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id: claim.id,
+          action: 'annul',
+          reason: check.reason,
+          notifyTelegram: telegramConfigured,
+        }),
+      });
+      setShowAnnulForm(false);
+      setAnnulReason('');
+      setNotice('Reclamo anulado correctamente y actualizado en el respaldo.');
+      onUpdated(res.claim as CustomerClaimRecord);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'No se pudo anular el reclamo.');
     } finally {
       setBusyAction(null);
     }
@@ -247,25 +312,33 @@ export default function ClaimDetailModal({
           <div className="flex items-center gap-2">
             <span
               className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                claim.workflow_stage === 'rechazado'
-                  ? 'bg-red-600 text-white'
-                  : stageStep >= 2
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-amber-500 text-white'
+                claim.workflow_stage === 'anulado'
+                  ? 'bg-slate-500 text-white'
+                  : claim.workflow_stage === 'rechazado'
+                    ? 'bg-red-600 text-white'
+                    : stageStep >= 2
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-amber-500 text-white'
               }`}
             >
               2
             </span>
             <div>
               <div className="font-semibold text-slate-800">
-                {claim.workflow_stage === 'rechazado'
-                  ? 'Rechazado'
-                  : stageStep >= 2
-                    ? 'Aceptado'
-                    : 'En evaluación'}
+                {claim.workflow_stage === 'anulado'
+                  ? 'Anulado'
+                  : claim.workflow_stage === 'rechazado'
+                    ? 'Rechazado'
+                    : stageStep >= 2
+                      ? 'Aceptado'
+                      : 'En evaluación'}
               </div>
               <div className="text-[11px] text-slate-500">
-                {claim.decided_by_name ? claim.decided_by_name : 'Pendiente decisión'}
+                {claim.workflow_stage === 'anulado'
+                  ? claim.annulled_by_name || 'Anulado'
+                  : claim.decided_by_name
+                    ? claim.decided_by_name
+                    : 'Pendiente decisión'}
               </div>
             </div>
           </div>
@@ -284,14 +357,18 @@ export default function ClaimDetailModal({
             </span>
             <div>
               <div className="font-semibold text-slate-800">
-                {claim.workflow_stage === 'resuelto'
-                  ? 'Resolución cargada'
-                  : claim.workflow_stage === 'aceptado'
-                    ? 'Listo para cargar'
-                    : 'Cambio / Devolución'}
+                {claim.workflow_stage === 'anulado'
+                  ? 'Sin resolución'
+                  : claim.workflow_stage === 'resuelto'
+                    ? 'Resolución cargada'
+                    : claim.workflow_stage === 'aceptado'
+                      ? 'Listo para cargar'
+                      : 'Cambio / Devolución'}
               </div>
               <div className="text-[11px] text-slate-500">
-                {claim.exchange_order_code || (claim.workflow_stage === 'resuelto' ? 'Finalizado' : 'Requiere aceptación')}
+                {claim.workflow_stage === 'anulado'
+                  ? 'Reclamo anulado'
+                  : claim.exchange_order_code || (claim.workflow_stage === 'resuelto' ? 'Finalizado' : 'Requiere aceptación')}
               </div>
             </div>
           </div>
@@ -333,6 +410,23 @@ export default function ClaimDetailModal({
                 Cargar Cambio / Devolución
                 <ArrowRight className="h-4 w-4" />
               </button>
+            </div>
+          )}
+
+          {/* Callout cuando fue Anulado */}
+          {claim.workflow_stage === 'anulado' && (
+            <div className="rounded-2xl border border-slate-300 bg-slate-100/80 p-4 space-y-1">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                <Ban className="h-4 w-4 text-slate-600" />
+                Reclamo anulado
+              </div>
+              <p className="text-xs text-slate-800">
+                <strong>Motivo de anulación:</strong> {claim.annulment_reason || 'Sin motivo registrado.'}
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Anulado por {claim.annulled_by_name || 'Usuario'}
+                {claim.annulled_at ? ` · ${formatDateTimeAR(claim.annulled_at)}` : ''}
+              </p>
             </div>
           )}
 
@@ -615,6 +709,127 @@ export default function ClaimDetailModal({
             </div>
           )}
 
+          {/* Anulación del reclamo por quien lo creó o administrador */}
+          {allowAnnul && (
+            <div className="rounded-2xl border border-rose-200/80 bg-rose-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-rose-900">
+                    Anular reclamo
+                  </h4>
+                  <p className="text-xs text-rose-800/80">
+                    Si el reclamo fue cargado por error, de prueba o el cliente desistió, podés anularlo dejando un motivo lógico.
+                  </p>
+                </div>
+                {!showAnnulForm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAnnulForm(true);
+                      setDecisionMode('none');
+                      setError('');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    <Ban className="h-3.5 w-3.5" /> Anular reclamo
+                  </button>
+                )}
+              </div>
+
+              {showAnnulForm && (
+                <form onSubmit={handleConfirmAnnul} className="space-y-3 rounded-xl border border-rose-200 bg-white p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-rose-800">
+                      <Ban className="h-4 w-4" /> Confirmar anulación de {claim.claim_code}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAnnulForm(false);
+                        setError('');
+                      }}
+                      className="text-xs text-slate-500 hover:text-slate-700"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+
+                  <div>
+                    <span className="mb-1.5 block text-[11px] font-semibold text-slate-500">
+                      Motivos rápidos (opcionales, podés editarlos):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ANNULMENT_REASON_SUGGESTIONS.map(suggestion => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          onClick={() => {
+                            setAnnulReason(suggestion);
+                            setError('');
+                          }}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            annulReason.trim() === suggestion
+                              ? 'border-rose-400 bg-rose-50 text-rose-800'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {suggestion}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Motivo de anulación (obligatorio — mínimo {ANNULMENT_REASON_MIN_LENGTH} caracteres y al menos dos palabras)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={annulReason}
+                      onChange={e => {
+                        setAnnulReason(e.target.value);
+                        if (error) setError('');
+                      }}
+                      placeholder="Ej: Reclamo cargado de prueba / Se cargó en el pedido equivocado / El cliente desistió..."
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-rose-500 focus:outline-none"
+                    />
+                    <div className="mt-1 flex items-center justify-between text-[11px]">
+                      <span className={annulReason.trim() && !annulValidation.valid ? 'text-rose-600 font-medium' : 'text-slate-400'}>
+                        {annulReason.trim() && !annulValidation.valid
+                          ? annulValidation.error
+                          : 'Quedará registrado en el historial del reclamo y en la planilla.'}
+                      </span>
+                      <span className="shrink-0 font-mono text-slate-400">
+                        {annulReason.trim().length}/{ANNULMENT_REASON_MIN_LENGTH}+
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAnnulForm(false);
+                        setError('');
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyAction === 'annul' || !annulValidation.valid}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      {busyAction === 'annul' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Confirmar anulación
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Barra de Respaldo Sheets + Telegram */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
             <div className="space-y-0.5">
@@ -645,7 +860,7 @@ export default function ClaimDetailModal({
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied ? 'Copiado' : 'Copiar para Telegram'}
               </button>
-              {telegramConfigured && (
+              {telegramConfigured && claim.workflow_stage !== 'anulado' && (
                 <button
                   type="button"
                   onClick={handleSendTelegram}
@@ -714,6 +929,13 @@ export function StageBadge({ stage, statusText }: { stage: string; statusText?: 
     return (
       <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold text-red-700">
         Rechazado
+      </span>
+    );
+  }
+  if (stage === 'anulado') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+        Anulado
       </span>
     );
   }
