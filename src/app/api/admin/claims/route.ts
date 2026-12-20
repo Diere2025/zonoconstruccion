@@ -1369,6 +1369,23 @@ export async function PATCH(req: Request) {
         exchangeOrderCode = await generateNextCambCode();
         const todayIso = argentinaTodayISO();
 
+        const orderTotalValue = totalExchange > 0 ? totalExchange : 0;
+        const paidCreditAmount =
+          differenceAmount <= 0 ? orderTotalValue : Math.min(orderTotalValue, totalReturned);
+        const pendingDeliveryBalance = Math.max(0, orderTotalValue - paidCreditAmount);
+        const cambPaymentStatus =
+          pendingDeliveryBalance <= 0
+            ? 'Abonado'
+            : paidCreditAmount > 0
+              ? 'Señado'
+              : 'Pendiente';
+        const sheetPaymentStatus =
+          pendingDeliveryBalance <= 0
+            ? 'Abonado'
+            : paidCreditAmount > 0
+              ? 'Señado'
+              : 'No Abonado';
+
         const { data: newOrder, error: orderErr } = await supabaseAdmin
           .from('orders')
           .insert({
@@ -1383,8 +1400,16 @@ export async function PATCH(req: Request) {
             payment_method_id: paymentMethodId || orderRow?.payment_method_id || 'a3a890a8-b677-4b7b-8ffb-d36c2e7b5ad3',
             freight_type: 'Flete Propio',
             status: 'Listo para Entregar',
-            payment_status: differenceAmount <= 0 ? 'Abonado' : 'Pendiente',
-            total_amount: differenceAmount > 0 ? differenceAmount : 0,
+            payment_status: cambPaymentStatus,
+            total_amount: orderTotalValue,
+            totals: {
+              subtotal: orderTotalValue,
+              items_subtotal: orderTotalValue,
+              total: orderTotalValue,
+              freight: 0,
+              deposit_amount: paidCreditAmount,
+              pending_balance: pendingDeliveryBalance,
+            },
             legacy_code: exchangeOrderCode,
             delivery_notes: deliveryNotes,
             delivery_detail: deliveryNotes,
@@ -1414,19 +1439,25 @@ export async function PATCH(req: Request) {
           if (oiErr) throw oiErr;
         }
 
-        // Respaldar el reclamo validado en Entregas Actual -> pestaña Vendedores
+        // Respaldar el reclamo validado en Central pedidos (🔹 Pasado) + Entregas Actual -> Vendedores (🔸 Validado)
+        // En cambios mano a mano: Precio = valor real del producto, Estado = "Abonado", Monto Abonado = mismo valor => Total a Abonar = 0
         const sheetItems =
           exchangeItems.length > 0
             ? exchangeItems.map(i => ({
                 name: i.product_name || 'Producto',
                 quantity: Number(i.quantity || 1),
-                unitPrice: differenceAmount > 0 ? Number(i.unit_price || 0) : 0,
+                unitPrice: Number(i.unit_price || 0),
               }))
             : returnedItems.map(i => ({
                 name: `Retirar: ${i.product_name || 'Producto'}`,
                 quantity: Number(i.quantity || 1),
                 unitPrice: 0,
               }));
+
+        const targetLocality = existing.locality || orderRow?.locality || '';
+        const sheetFreightHint = /la\s+plata|villa\s+elvira|ensenada|berisso|caba|z[aá]rate|cañuelas|canuelas|pilar/i.test(targetLocality)
+          ? 'Flete Zonal'
+          : 'Flete Regular';
 
         operationalSheetsSync = await appendValidatedClaimToOperationalSheets(exchangeOrderCode, {
           deliveryDate: todayIso,
@@ -1441,17 +1472,17 @@ export async function PATCH(req: Request) {
           medium: 'Postventa ERP',
           sellerName: existing.seller_name || auth.userName,
           status: 'Listo para Entregar',
-          locality: existing.locality || orderRow?.locality || '',
+          locality: targetLocality,
           address: existing.address || orderRow?.address || '',
           mapsLink: existing.maps_link || orderRow?.google_maps_link || '',
           category: 'Reclamo / Cambio',
-          paymentMethod: paymentMethodName || existing.payment_method || 'Efectivo',
+          paymentMethod: paymentMethodName || existing.payment_method || '',
           identification: existing.dni_cuit || '',
-          paymentStatus: differenceAmount <= 0 ? 'Abonado' : 'No Abonado',
-          depositOrPaidAmount: 0,
-          freightType: 'Envío Gratis',
+          paymentStatus: sheetPaymentStatus,
+          depositOrPaidAmount: paidCreditAmount,
+          freightType: sheetFreightHint,
           freightCost: 0,
-          withoutCollection: differenceAmount <= 0,
+          withoutCollection: false,
           items: sheetItems,
         }).catch((err: unknown) => ({
           central: {
