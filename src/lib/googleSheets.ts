@@ -3101,9 +3101,8 @@ export async function appendClaimToGoogleSheet(
       const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
       return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso);
     };
-    const row = [
-      payload.claimCode.trim().toUpperCase(),
-      payload.groupMessage || '',
+    const targetCode = payload.claimCode.trim().toUpperCase();
+    const dataColsCtoZ = [
       toAr(payload.claimDate),
       (payload.orderCode || '').trim().toUpperCase(),
       toAr(payload.deliveryDate),
@@ -3118,7 +3117,7 @@ export async function appendClaimToGoogleSheet(
       payload.saleOrigin || '',
       payload.sellerName || '',
       '', '', '',
-      payload.status || 'Pendiente',
+      payload.status || 'En evaluación',
       payload.locality || '',
       payload.address || '',
       payload.mapsLink || '',
@@ -3127,13 +3126,68 @@ export async function appendClaimToGoogleSheet(
       payload.dniCuit || '',
       payload.paymentStatus || '',
     ];
-    const range = encodeURIComponent("'Pendientes'!A:Z");
+
+    // Buscar fila ya pre-numerada con este claimCode (vacía) o primera fila libre en Pendientes!A3:N2000
+    const scanRange = encodeURIComponent("'Pendientes'!A3:N2000");
+    const scanRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${scanRange}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    let targetRow: number | null = null;
+    if (scanRes.ok) {
+      const scanJson = await scanRes.json();
+      const rows: string[][] = scanJson?.values || [];
+      let firstFreeRow: number | null = null;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i] || [];
+        const codeA = String(r[0] || '').trim().toUpperCase();
+        const isRowEmpty =
+          !String(r[2] || '').trim() &&
+          !String(r[3] || '').trim() &&
+          !String(r[7] || '').trim() &&
+          !String(r[12] || '').trim();
+        if (codeA === targetCode && isRowEmpty) {
+          targetRow = i + 3;
+          break;
+        }
+        if (isRowEmpty && firstFreeRow === null) {
+          firstFreeRow = i + 3;
+        }
+      }
+      if (!targetRow && firstFreeRow !== null) {
+        targetRow = firstFreeRow;
+      }
+    }
+
+    if (targetRow !== null) {
+      // Escribir A{row} y C{row}:Z{row} sin pisar la fórmula de la columna B ni las cabeceras protegidas
+      const batchRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values:batchUpdate`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            valueInputOption: 'USER_ENTERED',
+            data: [
+              { range: `'Pendientes'!A${targetRow}`, values: [[targetCode]] },
+              { range: `'Pendientes'!C${targetRow}:Z${targetRow}`, values: [dataColsCtoZ] },
+            ],
+          }),
+        }
+      );
+      if (!batchRes.ok) return { success: false, message: `Sheets error (${batchRes.status}): ${await batchRes.text()}` };
+      return { success: true, rowNumber: targetRow, message: `Reclamo respaldado en fila ${targetRow} de Reclamos general.` };
+    }
+
+    // Fallback: agregar al final si no hay filas pre-numeradas libres
+    const fullRow = [targetCode, payload.groupMessage || '', ...dataColsCtoZ];
+    const range = encodeURIComponent("'Pendientes'!A3:Z");
     const res = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`,
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ range: "'Pendientes'!A:Z", majorDimension: 'ROWS', values: [row] })
+        body: JSON.stringify({ range: "'Pendientes'!A3:Z", majorDimension: 'ROWS', values: [fullRow] })
       }
     );
     if (!res.ok) return { success: false, message: `Sheets error (${res.status}): ${await res.text()}` };
