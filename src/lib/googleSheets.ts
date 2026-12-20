@@ -3238,7 +3238,7 @@ export async function appendClaimToGoogleSheet(
       payload.dniCuit || '',
       payload.paymentStatus || 'No Abonado',
       payload.depositOrPaidAmount ?? 0,
-      `=IF(X${r}="",0,AE${r}*VLOOKUP(X${r},'BD Recargos'!$A:$B,2,FALSE))`,
+      `=IF(X${r}="";0;AE${r}*VLOOKUP(X${r};'BD Recargos'!$A:$B;2;FALSE))`,
       normalizedFreight,
       payload.freightCost ?? 0,
       `=AJ${r}+AN${r}+AR${r}+AV${r}+AZ${r}+BD${r}+BH${r}+BL${r}+BP${r}+BT${r}+BX${r}+CB${r}`,
