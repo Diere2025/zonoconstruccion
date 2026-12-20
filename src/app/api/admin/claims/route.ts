@@ -5,7 +5,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import {
   appendClaimToGoogleSheet,
-  appendValidatedClaimToDeliveriesSheet,
+  appendValidatedClaimToOperationalSheets,
   updateClaimInGoogleSheet,
 } from '@/lib/googleSheets';
 
@@ -711,7 +711,7 @@ export async function POST(req: Request) {
       detail: inserted.detail,
       saleOrigin: inserted.sale_origin,
       sellerName: inserted.seller_name,
-      status: inserted.status,
+      status: 'En revisión',
       locality: inserted.locality,
       address: inserted.address,
       mapsLink: inserted.maps_link,
@@ -922,11 +922,12 @@ export async function PATCH(req: Request) {
 
       if (updErr || !updated) throw updErr || new Error('No se pudo guardar la decisión.');
 
-      // Sincronizar cambio de estado en Google Sheets
+      // En Reclamos general -> Pendientes usamos los estados exactos de la pestaña Validacion reclamos
+      const sheetStatus = decision === 'aceptado' ? 'Resuelto - Pasar a planilla' : 'Rechazado';
       const sheetSync = await updateClaimInGoogleSheet({
         claimCode: updated.claim_code,
         rowNumber: updated.sheet_row_number,
-        status: nextStatus,
+        status: sheetStatus,
         detail: detailWithDecision,
       });
 
@@ -1240,10 +1241,13 @@ export async function PATCH(req: Request) {
         }
       }
 
-      // 3. Generar pedido logístico CAMBxxxx si hay retiro o entrega + registrar en Entregas Actual -> Vendedores
+      // 3. Generar pedido logístico CAMBxxxx si hay retiro o entrega + registrar en Central pedidos (🔹 Pasado) y Entregas Actual -> Vendedores (🔸 Validado)
       let exchangeOrderId: string | null = null;
       let exchangeOrderCode = '';
-      let deliveriesSheetSync: { success: boolean; sheetName?: string; rowNumbers?: number[]; message?: string } | null = null;
+      let operationalSheetsSync: {
+        central?: { success: boolean; sheetName?: string; rowNumbers?: number[]; message?: string };
+        deliveriesCurrent?: { success: boolean; sheetName?: string; rowNumbers?: number[]; message?: string };
+      } | null = null;
       if (createLogisticsOrder && (exchangeItems.length > 0 || returnedItems.length > 0)) {
         const sellerId = orderRow?.seller_id || auth.userId;
         const returnSummary = returnedItems
@@ -1316,7 +1320,7 @@ export async function PATCH(req: Request) {
                 unitPrice: 0,
               }));
 
-        deliveriesSheetSync = await appendValidatedClaimToDeliveriesSheet(exchangeOrderCode, {
+        operationalSheetsSync = await appendValidatedClaimToOperationalSheets(exchangeOrderCode, {
           deliveryDate: todayIso,
           orderDate: todayIso,
           maxDeliveryDate: todayIso,
@@ -1342,14 +1346,25 @@ export async function PATCH(req: Request) {
           withoutCollection: differenceAmount <= 0,
           items: sheetItems,
         }).catch((err: unknown) => ({
-          success: false,
-          sheetName: 'Vendedores',
-          message: err instanceof Error ? err.message : 'No se pudo cargar en Entregas Actual (Vendedores).',
+          central: {
+            success: false,
+            sheetName: 'Central pedidos',
+            message: err instanceof Error ? err.message : 'No se pudo cargar en Central pedidos.',
+          },
+          deliveriesCurrent: {
+            success: false,
+            sheetName: 'Vendedores',
+            message: err instanceof Error ? err.message : 'No se pudo cargar en Entregas Actual (Vendedores).',
+          },
         }));
       }
 
       // 4. Actualizar customer_claims a Resuelto
+      const passedToSheets = Boolean(
+        operationalSheetsSync?.central?.success || operationalSheetsSync?.deliveriesCurrent?.success
+      );
       const finalStatus = exchangeOrderCode ? `Resuelto (${exchangeOrderCode})` : 'Resuelto';
+      const reclamosSheetStatus = passedToSheets ? 'Resuelto - Pasado' : 'Resuelto';
       const detailWithResolution = [
         existing.detail,
         `[Resolución ${auth.userName}: ${DECISION_TYPE_LABELS[opType] || opType}${exchangeOrderCode ? ` · ${exchangeOrderCode}` : ''}${resolutionNotes ? ` — ${resolutionNotes}` : ''}]`,
@@ -1375,11 +1390,11 @@ export async function PATCH(req: Request) {
 
       if (updErr || !updated) throw updErr || new Error('No se pudo cerrar el reclamo.');
 
-      // 5. Respaldar actualización en Google Sheets
+      // 5. Respaldar actualización en Google Sheets (Reclamos general -> Pendientes = "Resuelto - Pasado")
       const sheetSync = await updateClaimInGoogleSheet({
         claimCode: updated.claim_code,
         rowNumber: updated.sheet_row_number,
-        status: finalStatus,
+        status: reclamosSheetStatus,
         detail: detailWithResolution,
       });
 
@@ -1398,7 +1413,8 @@ export async function PATCH(req: Request) {
         returnExchangeId,
         exchangeOrderCode,
         sheetSync,
-        deliveriesSheetSync,
+        operationalSheetsSync,
+        deliveriesSheetSync: operationalSheetsSync?.deliveriesCurrent || null,
       });
     }
 

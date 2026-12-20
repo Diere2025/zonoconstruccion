@@ -27,10 +27,11 @@ test('Claims API enforces 3 stages, evaluator roles (admin/administracion/logist
   // Stage 3 guard: only accepted claims can be resolved
   assert.match(route, /if \(action === 'execute-resolution'\)/);
   assert.match(route, /if \(existing\.workflow_stage !== 'aceptado'\)/);
-  // Sheets append & update + Entregas Actual -> Vendedores on Stage 3
+  // Sheets append & update + Central pedidos & Entregas Actual -> Vendedores on Stage 3
   assert.match(route, /appendClaimToGoogleSheet/);
   assert.match(route, /updateClaimInGoogleSheet/);
-  assert.match(route, /appendValidatedClaimToDeliveriesSheet/);
+  assert.match(route, /appendValidatedClaimToOperationalSheets/);
+  assert.match(route, /Resuelto - Pasado/);
   assert.match(route, /generateNextCambCode/);
   // Telegram photo group support + config
   assert.match(route, /sendMediaGroup/);

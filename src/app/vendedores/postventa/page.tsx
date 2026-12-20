@@ -614,14 +614,18 @@ export default function PostventaPage() {
           setResolvingClaim(null);
           loadClaims(activeTab, searchQuery, true);
           loadAuxData();
-          const entregasNote = meta.deliveriesSheetSync
-            ? meta.deliveriesSheetSync.success
-              ? ' y cargado en Entregas Actual → Vendedores'
-              : ` (aviso Entregas Actual: ${meta.deliveriesSheetSync.message || 'revisar'})`
-            : '';
+          const opSync = meta.operationalSheetsSync;
+          const syncedTargets: string[] = [];
+          if (opSync?.central?.success) syncedTargets.push('Central pedidos');
+          if (opSync?.deliveriesCurrent?.success) syncedTargets.push('Entregas Actual → Vendedores');
+          const sheetsNote = syncedTargets.length
+            ? ` y pasado a ${syncedTargets.join(' + ')}`
+            : opSync
+              ? ` (revisar respaldo planillas: ${opSync.central?.message || opSync.deliveriesCurrent?.message || 'error'})`
+              : '';
           showToastMessage(
             `Resolución de ${updated.claim_code} cargada con éxito${
-              meta.exchangeOrderCode ? ` (${meta.exchangeOrderCode} generado para ruteo${entregasNote})` : ''
+              meta.exchangeOrderCode ? ` (${meta.exchangeOrderCode} generado${sheetsNote})` : ''
             }.`
           );
         }}
