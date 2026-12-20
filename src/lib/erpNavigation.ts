@@ -127,8 +127,8 @@ export const erpModules: ErpModule[] = [
     { id: "inventario-4", name: "Vinculación de Productos Mayoristas", href: "/admin/dashboard-mayorista?tab=mapping", icon: Link2, adminOnly: true },
   ] },
   { id: 'postventa', title: 'Postventa', description: 'Cambios, garantías y atención posterior a la venta.', icon: RefreshCw, links: [
-    { id: "postventa-1", name: "Postventa y Garantías", href: "/vendedores/postventa", icon: RefreshCw },
-    { id: "postventa-2", name: "Gestión de Reclamos y Cambios", href: "/admin/compras?tab=claims_exchanges", icon: RefreshCw, adminOnly: true },
+    { id: "postventa-1", name: "Reclamos y Postventa", href: "/vendedores/postventa", icon: RefreshCw },
+    { id: "postventa-2", name: "Evaluar Reclamos Pendientes", href: "/vendedores/postventa?tab=en_evaluacion", icon: RefreshCw, allowedRoles: ['admin', 'administracion', 'logistica'] },
   ] },
   { id: 'soporte', title: 'Soporte y Sistema', description: 'Incidencias, recursos, usuarios y configuración.', icon: Settings, links: [
     { id: "soporte-1", name: "Incidencias y Tickets", href: "/incidencias", icon: ClipboardList },

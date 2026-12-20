@@ -3144,3 +3144,87 @@ export async function appendClaimToGoogleSheet(
     return { success: false, message: err instanceof Error ? err.message : 'Error al respaldar reclamo en Sheets.' };
   }
 }
+
+/**
+ * #10b Actualiza estado y detalle de un reclamo existente en Reclamos general -> Pendientes.
+ * Si no se pasa rowNumber (o no coincide con claimCode), busca el código en la columna A.
+ */
+export async function updateClaimInGoogleSheet(payload: {
+  claimCode: string;
+  rowNumber?: number | null;
+  status?: string;
+  detail?: string;
+}): Promise<{ success: boolean; rowNumber?: number; message?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    const targetCode = payload.claimCode.trim().toUpperCase();
+    if (!targetCode) return { success: false, message: 'Código de reclamo vacío.' };
+
+    let resolvedRow: number | null = null;
+    if (payload.rowNumber && payload.rowNumber >= 2) {
+      const checkRange = encodeURIComponent(`'Pendientes'!A${payload.rowNumber}`);
+      const checkRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${checkRange}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (checkRes.ok) {
+        const checkJson = await checkRes.json();
+        const cellCode = String(checkJson?.values?.[0]?.[0] || '').trim().toUpperCase();
+        if (cellCode === targetCode) resolvedRow = payload.rowNumber;
+      }
+    }
+
+    if (!resolvedRow) {
+      const scanRange = encodeURIComponent("'Pendientes'!A2:A5000");
+      const scanRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values/${scanRange}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (scanRes.ok) {
+        const scanJson = await scanRes.json();
+        const values: string[][] = scanJson?.values || [];
+        for (let i = values.length - 1; i >= 0; i--) {
+          if (String(values[i]?.[0] || '').trim().toUpperCase() === targetCode) {
+            resolvedRow = i + 2;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!resolvedRow) {
+      return { success: false, message: `No se encontró ${targetCode} en Reclamos general.` };
+    }
+
+    const dataUpdates: Array<{ range: string; values: string[][] }> = [];
+    if (typeof payload.status === 'string' && payload.status.trim()) {
+      dataUpdates.push({
+        range: `'Pendientes'!S${resolvedRow}`,
+        values: [[payload.status.trim()]],
+      });
+    }
+    if (typeof payload.detail === 'string' && payload.detail.trim()) {
+      dataUpdates.push({
+        range: `'Pendientes'!M${resolvedRow}`,
+        values: [[payload.detail.trim()]],
+      });
+    }
+
+    if (dataUpdates.length === 0) {
+      return { success: true, rowNumber: resolvedRow, message: 'Sin cambios para actualizar en Sheets.' };
+    }
+
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${CLAIMS_SPREADSHEET_ID}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: dataUpdates }),
+      }
+    );
+    if (!res.ok) return { success: false, rowNumber: resolvedRow, message: `Sheets error (${res.status}): ${await res.text()}` };
+    return { success: true, rowNumber: resolvedRow, message: `Fila ${resolvedRow} actualizada en Reclamos general.` };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Error al actualizar reclamo en Sheets.' };
+  }
+}

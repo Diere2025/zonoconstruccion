@@ -411,140 +411,113 @@ HTML_RECLAMOS = f"""<!doctype html>
   <div class="header">
     <div>
       <div class="brand">Zono Construcción · ERP · Ventas y Postventa</div>
-      <h1 class="title">Reclamos, Cambios y Garantías para Vendedoras</h1>
-      <p class="subtitle">Instructivo operativo de carga en el ERP, impacto automático y seguimiento</p>
+      <h1 class="title">Reclamos, Evaluación y Cambios (Flujo en 3 Etapas)</h1>
+      <p class="subtitle">Instructivo operativo para Vendedoras, Administración y Logística</p>
     </div>
     <div class="meta-pill">Vigencia: 20/12/2026</div>
   </div>
 
-  <h2>1. Dónde se cargan los reclamos y qué perfiles tienen acceso</h2>
-  <p>Todas las vendedoras cargan los reclamos directamente desde el menú lateral del ERP en <strong>Postventa → Postventa y Garantías</strong> (<code>/vendedores/postventa</code>). <strong>Ya no es necesario completar a mano la planilla “Reclamos general”</strong>: el ERP asigna el código <code>RECxxxx</code> y respalda la fila automáticamente.</p>
+  <h2>1. Acceso unificado y nuevo procedimiento en 3 etapas</h2>
+  <p>Todo el circuito se gestiona desde una sola pantalla en el menú lateral: <strong>Postventa → Reclamos y Postventa</strong> (<code>/vendedores/postventa</code>). Ya no se carga un cambio ni se mueve stock antes de evaluar el caso: primero se abre el reclamo con sus fotos, luego se decide si se acepta o rechaza, y recién ahí se carga el cambio o devolución.</p>
 
-  <div class="grid-2">
-    <div class="card">
-      <div class="card-title">Pestaña 1 · Registrar Postventa</div>
-      <p>Formulario principal para buscar el pedido del cliente, cargar devoluciones, cambios, errores de despacho o fallas en garantía con fotos y link de Whaticket.</p>
-    </div>
-    <div class="card">
-      <div class="card-title">Pestañas 2 y 3 · Historial y Garantías</div>
-      <p><strong>Historial de Postventa</strong> muestra el estado en vivo de cada reclamo (<code>Abierto</code>, <code>Resuelto</code> o <code>Rechazado</code>). <strong>Garantías de Fábrica</strong> sigue los casos derivados al proveedor.</p>
-    </div>
+  <div class="flow">
+    <div class="flow-box"><strong>Etapa 1 · Abrir Reclamo</strong>Vendedora carga pedido, detalle y fotos. Genera <code>RECxxxx</code> en <b>En evaluación</b>.</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box"><strong>Etapa 2 · Evaluación</strong>Admin / Administración / Logística revisan fotos y deciden <b>Aceptar</b> o <b>Rechazar</b>.</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box"><strong>Etapa 3 · Cargar Resolución</strong>Sólo en reclamos <b>Aceptados</b>: carga Cambio / Devolución / Garantía y crea el <code>CAMB</code>.</div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-box"><strong>Respaldo y Avisos</strong>Replica en <code>Reclamos general</code> (Sheets) y envía aviso + fotos a Telegram.</div>
   </div>
 
-  <h2>2. Qué tipo de operación elegir según el caso</h2>
-  <table>
-    <thead>
-      <tr>
-        <th style="width:20%">Tipo en el ERP</th>
-        <th style="width:48%">Cuándo usarlo</th>
-        <th style="width:32%">Qué requiere cargar</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><span class="badge b-blue">Cambio</span></td>
-        <td>El cliente devuelve un producto (por tamaño, color, modelo o falla) y recibe otro producto en reemplazo.</td>
-        <td>Producto(s) devueltos + producto(s) nuevos de cambio + motivo y explicación.</td>
-      </tr>
-      <tr>
-        <td><span class="badge b-amber">Devolución</span></td>
-        <td>El cliente devuelve mercadería sin llevar otro producto a cambio (genera crédito o devolución de dinero).</td>
-        <td>Producto(s) devueltos + motivo + datos para reintegro/crédito en explicación.</td>
-      </tr>
-      <tr>
-        <td><span class="badge b-red">Error Despacho</span></td>
-        <td>Logística entregó un artículo equivocado, faltante o trocado respecto a lo que pidió el cliente.</td>
-        <td>Producto entregado mal (devuelto) + producto correcto a enviar + detalle.</td>
-      </tr>
-      <tr>
-        <td><span class="badge b-green">Garantía</span></td>
-        <td>Defecto técnico o de fabricación (ej. porosidad en tanque, pérdida en brida, flotante roto, termotanque con falla).</td>
-        <td>Producto defectuoso + tildar <strong>Derivar a Garantía</strong> + N° de serie (si tiene) + fotos de la falla.</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <h2>3. Paso a paso para cargar un reclamo en el ERP</h2>
+  <h2>2. Etapa 1 · Cómo abrir un reclamo (Vendedoras)</h2>
   <div class="steps">
     <div class="step">
       <div class="step-num">1</div>
-      <div class="step-body"><strong>Buscar el pedido original:</strong> en <strong>Postventa → Postventa y Garantías → Registrar Postventa</strong>, escribir el código del pedido (ej. <code>JS25715</code>), nombre del cliente, teléfono o dirección y hacer clic en el pedido correcto.</div>
+      <div class="step-body"><strong>Abrir el formulario:</strong> en <strong>Postventa → Reclamos y Postventa</strong> tocar el botón azul <strong>+ Nuevo reclamo</strong>.</div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
-      <div class="step-body"><strong>Seleccionar el tipo de operación:</strong> elegir <strong>Cambio</strong>, <strong>Devolución</strong>, <strong>Error Despacho</strong> o <strong>Garantía</strong>.</div>
+      <div class="step-body"><strong>Buscar el pedido original:</strong> escribir código (ej. <code>ZON...</code>, <code>M...</code>) o nombre del cliente. Al elegirlo, el ERP completa automáticamente cliente, teléfono, localidad, fechas (<code>DD/MM/YYYY</code>) y productos. Si es un pedido antiguo que no figura, tocar <em>cargar a mano</em>.</div>
     </div>
     <div class="step">
       <div class="step-num">3</div>
-      <div class="step-body"><strong>Marcar los productos afectados (devueltos):</strong> indicar la cantidad que vuelve y su destino en depósito. Si el producto tiene falla de fábrica, activar <strong>Derivar a Reclamo de Garantía</strong> y describir la falla puntual (y N° de serie si corresponde).</div>
+      <div class="step-body"><strong>Tildar los productos afectados:</strong> marcar qué artículo(s) del pedido presentan el inconveniente y la cantidad afectada. <strong>En este paso todavía no se carga reposición ni caja.</strong></div>
     </div>
     <div class="step">
       <div class="step-num">4</div>
-      <div class="step-body"><strong>Agregar productos de cambio (si corresponde):</strong> en <em>Cambio</em>, <em>Error Despacho</em> o <em>Garantía con reposición</em>, buscar el producto nuevo y confirmar la cantidad. El ERP calcula automáticamente la <strong>diferencia de precio</strong> (a cobrar o a favor del cliente).</div>
+      <div class="step-body"><strong>Motivo, descripción y fotos:</strong> elegir la categoría (<em>Falla de producto</em>, <em>Error de despacho</em>, <em>Faltante</em>, <em>Daño transporte</em>, <em>Cambio cliente</em>, <em>Devolución</em>), redactar claramente qué pasó, pegar el <strong>Link de Whaticket</strong> y <strong>adjuntar las fotos</strong>.</div>
     </div>
     <div class="step">
       <div class="step-num">5</div>
-      <div class="step-body"><strong>Completar evidencia y detalle (obligatorio):</strong> elegir el <strong>Motivo de Postventa</strong>, pegar el <strong>Link de Whaticket</strong> del chat, redactar una <strong>Explicación clara del reclamo</strong> (qué ocurrió y qué se coordinó) y <strong>adjuntar fotos</strong> de la falla o del producto.</div>
+      <div class="step-body"><strong>Confirmar en “Abrir reclamo para evaluación”:</strong> el ERP asigna el código <code>RECxxxx</code>, respalda la fila en <em>Reclamos general</em> y envía automáticamente el resumen con las fotos al grupo de Telegram (además ofrece el botón <strong>Copiar texto</strong>).</div>
     </div>
-    <div class="step">
-      <div class="step-num">6</div>
-      <div class="step-body"><strong>Confirmar en “Procesar Postventa”:</strong> el ERP guarda el caso, asigna automáticamente el código correlativo <strong><code>RECxxxx</code></strong>, lo respalda en la planilla y muestra la confirmación en pantalla.</div>
-    </div>
+  </div>
+
+  <div class="callout callout-info">
+    <strong>Sin doble carga ni bloqueos de caja:</strong> en la Etapa 1 no se exige caja abierta ni elegir productos de reemplazo. El reclamo entra limpio a la pestaña <strong>1. En evaluación</strong> en menos de 1 minuto.
   </div>
 
   <div class="page-break"></div>
   <div class="top-bar"></div>
 
-  <h2>4. Dónde impacta un reclamo al crearlo (circuito completo)</h2>
-
-  <div class="flow">
-    <div class="flow-box"><strong>1. Vendedora carga</strong>Guarda en ERP en estado <code>Abierto</code> con código <code>RECxxxx</code>.</div>
-    <div class="flow-arrow">→</div>
-    <div class="flow-box"><strong>2. Respaldo Sheets</strong>Se escribe fila automática en <code>Reclamos general → Pendientes</code>.</div>
-    <div class="flow-arrow">→</div>
-    <div class="flow-box"><strong>3. Bandeja Admin</strong>Aparece en <em>Gestión de Reclamos y Cambios</em> para evaluación.</div>
-    <div class="flow-arrow">→</div>
-    <div class="flow-box"><strong>4. Aprobación Admin</strong>Actualiza stock, ajusta caja/CC y crea el pedido <code>CAMB</code> para Logística.</div>
-  </div>
+  <h2>3. Etapa 2 · Evaluación y decisión (Administración, Logística y Admin)</h2>
+  <p>Los usuarios con rol <strong>Administrador</strong>, <strong>Administración</strong> o <strong>Logística</strong> revisan la pestaña <strong>1. En evaluación</strong> y tocan <strong>Evaluar</strong> en el reclamo para ver las fotos ampliadas, los datos del pedido y tomar la decisión:</p>
 
   <div class="grid-2">
     <div class="card">
-      <div class="card-title">Impacto 1 · Historial y Bandeja de Administración</div>
-      <p>Al instante queda visible en <strong>Historial de Postventa</strong> (para seguimiento de la vendedora) y entra en estado <strong>Abierto</strong> en la bandeja de Administración (<code>/admin/compras?tab=claims_exchanges</code>) para su revisión y aprobación.</p>
+      <div class="card-title"><span class="badge b-green">Aceptar reclamo</span></div>
+      <p>Se elige el tipo de resolución autorizada: <strong>Cambio de mercadería</strong>, <strong>Error de despacho / Faltante</strong>, <strong>Garantía de fábrica</strong>, <strong>Devolución</strong> o <strong>Bonificación / Nota de crédito</strong>, más indicaciones opcionales. El caso pasa a la pestaña <strong>2. Aceptados · Por cargar</strong>, actualiza su fila en Sheets y avisa en Telegram.</p>
     </div>
     <div class="card">
-      <div class="card-title">Impacto 2 · Código RECxxxx y Respaldo en Planilla</div>
-      <p>El ERP genera el siguiente código correlativo <strong><code>RECxxxx</code></strong> en la base de datos (<code>customer_claims</code>) y <strong>agrega automáticamente la fila espejo</strong> en la planilla <em>Reclamos general → Pendientes</em> con los datos del cliente, pedido original y detalle.</p>
-    </div>
-    <div class="card">
-      <div class="card-title">Impacto 3 · Garantías de Fábrica</div>
-      <p>Si se tildó <strong>Derivar a Reclamo de Garantía</strong>, el sistema crea automáticamente el expediente en la pestaña <strong>Garantías de Fábrica</strong> vinculado al proveedor del artículo para gestionar reposición o nota de crédito.</p>
-    </div>
-    <div class="card">
-      <div class="card-title">Impacto 4 · Vinculación Logística (CAMB)</div>
-      <p>Una vez aprobado por Administración, el ERP crea el pedido de cambio logístico <strong><code>CAMB</code></strong> ya vinculado al pedido original y al reclamo, evitando pedidos huérfanos en la hoja de ruta y en la conciliación.</p>
+      <div class="card-title"><span class="badge b-red">Rechazar reclamo</span></div>
+      <p>Se carga obligatoriamente el <strong>motivo del rechazo</strong> para que la vendedora sepa exactamente qué responder al cliente (ej. mala instalación o fuera de garantía). El reclamo pasa a <strong>Rechazados</strong>, actualiza su estado en Sheets y no permite cargar cambios.</p>
     </div>
   </div>
 
+  <h2>4. Etapa 3 · Cargar Cambio, Devolución o Garantía (sólo Aceptados)</h2>
+  <p>Recién cuando un reclamo está en <strong>2. Aceptados · Por cargar</strong>, se habilita el botón <strong>Cargar Cambio / Dev.</strong> con los datos del pedido y los productos afectados ya pre-cargados:</p>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:24%">Bloque en Etapa 3</th>
+        <th style="width:46%">Qué se completa</th>
+        <th style="width:30%">Impacto automático en el ERP</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Mercadería que vuelve</strong></td>
+        <td>Cantidad devuelta y destino físico: <code>Reingresar a stock</code> o <code>Descarte / Merma</code> (con casilla de <em>Garantía de fábrica</em> si corresponde).</td>
+        <td>Registra el retorno y, si se marca garantía, crea el expediente en la pestaña <strong>Garantías fábrica</strong>.</td>
+      </tr>
+      <tr>
+        <td><strong>Mercadería de reemplazo</strong></td>
+        <td>En Cambios, Errores de despacho o Garantías con reposición: agregar el producto nuevo y confirmar cantidad/precio.</td>
+        <td>Calcula automáticamente si hay diferencia de importe (en cambios mano a mano queda <strong>$0</strong>).</td>
+      </tr>
+      <tr>
+        <td><strong>Pedido logístico CAMB</strong></td>
+        <td>Casilla <em>Generar pedido logístico CAMB-... listo para ruteo</em> (activada por defecto si hay retiro o entrega).</td>
+        <td>Crea el pedido <code>CAMB-...</code> en estado <strong>Listo para Entregar</strong> con instrucciones de retiro/entrega para hoja de ruta.</td>
+      </tr>
+      <tr>
+        <td><strong>Diferencia económica</strong></td>
+        <td>Si la diferencia es <strong>$0</strong> no pide nada de caja. Si hay saldo a cobrar o reintegrar, se elige <em>Sin movimiento automático</em>, <em>Cuenta Corriente</em> o <em>Caja diaria</em>.</td>
+        <td>Imputa el movimiento sólo cuando corresponde y actualiza el estado del reclamo a <strong>3. Resueltos</strong> + respaldo en Sheets.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>5. Dónde impacta y buenas prácticas</h2>
   <div class="callout callout-warn">
-    <strong>Importante — Qué NO ocurre hasta que Administración aprueba:</strong><br/>
-    • Mientras el reclamo está en estado <strong>Abierto</strong>, <strong>todavía NO modifica el stock</strong> ni genera el retiro/envío logístico <code>CAMB</code>.<br/>
-    • <strong>NO registra movimientos en Caja ni en Cuenta Corriente</strong> hasta que Administración valide la diferencia económica.<br/>
-    • Por eso, <strong>no confirmar fecha cerrada de entrega del cambio</strong> al cliente sin antes verificar que el reclamo pasó a estado <strong>Resuelto / Aprobado</strong> (o coordinar previamente con Logística/Administración).
+    <strong>Regla clave para Vendedoras:</strong> mientras un reclamo está en <strong>1. En evaluación</strong> todavía NO existe pedido logístico <code>CAMB</code> ni movimiento de stock/caja. Esperar a que figure en <strong>2. Aceptados</strong> (o <strong>3. Resueltos</strong> con su código <code>CAMB-...</code>) antes de confirmar fecha de retiro/cambio al cliente.
   </div>
-
-  <h2>5. Checklist rápido para Vendedoras (evita demoras)</h2>
   <ul>
-    <li><strong>No cargar el reclamo dos veces:</strong> cargarlo únicamente en <code>/vendedores/postventa</code>; la copia en Google Sheets (<em>Reclamos general</em>) se genera sola.</li>
-    <li><strong>Link de Whaticket siempre incluido:</strong> permite que Administración y Logística revisen audios/mensajes sin tener que volver a pedir contexto.</li>
-    <li><strong>Fotos obligatorias en fallas y garantías:</strong> foto general del producto + foto cercana del defecto + etiqueta/código si tiene.</li>
-    <li><strong>Aclarar dirección y horarios</strong> en <em>Detalles y Explicación</em> si el retiro/cambio se hace en un domicilio distinto al del pedido original.</li>
-    <li><strong>Anotar el código <code>RECxxxx</code></strong> que devuelve el cartel de confirmación para hacer seguimiento rápido en <em>Historial de Postventa</em> o al consultar a Logística.</li>
+    <li><strong>Todo histórico accesible:</strong> los 758 reclamos previos de la planilla están disponibles para consulta en la pestaña <strong>Histórico planilla</strong> sin ensuciar la bandeja diaria.</li>
+    <li><strong>Fotos claras desde el inicio:</strong> adjuntar foto general + detalle de la falla + link de Whaticket acelera la aprobación en Etapa 2.</li>
+    <li><strong>Cero carga manual en planillas:</strong> crear, aceptar, rechazar y resolver actualizan automáticamente la fila correspondiente en <em>Reclamos general → Pendientes</em>.</li>
   </ul>
-
-  <div class="callout callout-ok">
-    <strong>Resumen:</strong> Vendedora registra en ERP → se asigna <code>RECxxxx</code> y se respalda en Sheets → Administración aprueba → el ERP actualiza stock, caja y crea el <code>CAMB</code> para Logística.
-  </div>
 
   <div class="footer">
     <span>Zono Construcción · ERP Modular · Manual Operativo Ventas / Postventa</span>
