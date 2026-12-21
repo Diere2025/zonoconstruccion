@@ -39,6 +39,26 @@ export type LinkedReturnedItem = {
   responsibleName: string;
 };
 
+export type ExchangeDetailHintKind =
+  | 'return_only_restock'
+  | 'restock'
+  | 'missing_item_delivery'
+  | 'no_return'
+  | 'defective_own'
+  | 'defective_supplier'
+  | 'transport_damage'
+  | 'opened_damaged'
+  | 'other';
+
+export type ExchangeDetailHint = {
+  kind: ExchangeDetailHintKind;
+  conditionLabel: string;
+  summary: string;
+  suggestedStatus: ExchangeStatus;
+  suggestedSupplier: string;
+  suggestFullRestoredCost: boolean;
+};
+
 export type LinkedExchangeContext = {
   claimId: string | null;
   claimCode: string;
@@ -58,6 +78,8 @@ export type LinkedExchangeContext = {
   suggestedSupplier: string;
   suggestedResponsibility: FaultResponsibility | null;
   detail: string;
+  orderDetail?: string;
+  detailHint?: ExchangeDetailHint | null;
 };
 
 export type PureReturnImpact = {
@@ -148,3 +170,174 @@ export function validateExchangeReview(value: unknown): ExchangeReview {
     version,
   };
 }
+
+const KNOWN_SUPPLIER_BRANDS: Array<[RegExp, string]> = [
+  [/\bcooper\b/i, 'Cooper'],
+  [/\bgarden\s*life\b/i, 'GardenLife'],
+  [/\bkonan\b/i, 'Konan'],
+  [/\bdaewoo\b/i, 'Daewoo'],
+  [/\bequilibrio\b/i, 'Equilibrio'],
+  [/\brotoplas\b/i, 'Rotoplas'],
+  [/\beternit\b/i, 'Eternit'],
+  [/\bwaterplast\b/i, 'Waterplast'],
+  [/\bmotorarg\b/i, 'Motorarg'],
+  [/\browa\b/i, 'Rowa'],
+  [/\bshimura\b/i, 'Shimura'],
+  [/\blusqtoff\b/i, 'Lusqtoff'],
+  [/\bseñorial|senorial\b/i, 'Señorial'],
+  [/\bsherman\b/i, 'Sherman'],
+  [/\bsaiar\b/i, 'Saiar'],
+  [/\bescorial\b/i, 'Escorial'],
+];
+
+export function analyzeExchangeDetail(params: {
+  orderDetail?: string | null;
+  claimDetail?: string | null;
+  productNames?: string[];
+  linkedSupplier?: string;
+}): ExchangeDetailHint | null {
+  const orderText = String(params.orderDetail || '').trim();
+  const claimText = String(params.claimDetail || '').trim();
+  const combined = [orderText, claimText].filter(Boolean).join(' · ');
+  if (!combined) return null;
+
+  const fullText = [combined, ...(params.productNames || [])].join(' ');
+  const isOwnBrand = /\b(aquafort|biofort)\b/i.test(fullText);
+  let detectedSupplier = (params.linkedSupplier || '').trim();
+  if (!detectedSupplier) {
+    for (const [rx, label] of KNOWN_SUPPLIER_BRANDS) {
+      if (rx.test(fullText)) {
+        detectedSupplier = label;
+        break;
+      }
+    }
+  }
+
+  const cleanSummary = orderText || claimText;
+
+  // 1. Devolución sin entrega ("NO LLEVEN NADA" / "solo retirar" / "hacer la devolucion")
+  const isReturnOnly =
+    /\b(no\s+lleven\s+nada|no\s+llevar\s+nada|solo\s+retirar|s[oó]lo\s+retiro|hacer\s+el\s+reintegro|hacer\s+la\s+devoluci[oó]n)\b/i.test(
+      combined
+    );
+  const isGoodCondition =
+    /\b(perfecto\s+estado|buen\s+estado|sin\s+uso|sin\s+abrir|cerrad[oa]|sellad[oa]|impecable|nuevo)\b/i.test(
+      combined
+    );
+  if (isReturnOnly && isGoodCondition) {
+    return {
+      kind: 'return_only_restock',
+      conditionLabel: 'Devolución en perfecto estado (solo retiro)',
+      summary: cleanSummary,
+      suggestedStatus: 'restocked',
+      suggestedSupplier: '',
+      suggestFullRestoredCost: true,
+    };
+  }
+
+  // 2. Entrega de faltante del pedido anterior ("03 -" / "no dejada en el pedido anterior")
+  if (
+    /^\s*03\s*-/.test(orderText) ||
+    /\b(no\s+dejad[oa]|faltante|no\s+se\s+entreg[oó]|falt[oó]\s+entregar|no\s+llev[oó]\s+en\s+el\s+pedido)\b/i.test(
+      combined
+    )
+  ) {
+    return {
+      kind: 'missing_item_delivery',
+      conditionLabel: 'Entrega de faltante (pedido anterior)',
+      summary: cleanSummary,
+      suggestedStatus: 'other_reviewed',
+      suggestedSupplier: '',
+      suggestFullRestoredCost: true,
+    };
+  }
+
+  // 3. Sin retiro explícito ("NO RETIRAR NADA")
+  if (/\b(no\s+retirar\s+nada|sin\s+retiro|no\s+se\s+retira)\b/i.test(combined)) {
+    return {
+      kind: 'no_return',
+      conditionLabel: 'Sin retiro de mercadería',
+      summary: cleanSummary,
+      suggestedStatus: 'other_reviewed',
+      suggestedSupplier: '',
+      suggestFullRestoredCost: false,
+    };
+  }
+
+  // 4. Daño en transporte / fletero
+  if (/\b(da[nñ][oó]\s+en\s+(?:el\s+)?(?:transporte|env[ií]o|flete)|golpe[oó]\s+(?:el\s+)?fletero|rompi[oó]\s+(?:el\s+)?fletero)\b/i.test(combined)) {
+    return {
+      kind: 'transport_damage',
+      conditionLabel: 'Daño en transporte / fletero',
+      summary: cleanSummary,
+      suggestedStatus: 'carrier_charged',
+      suggestedSupplier: '',
+      suggestFullRestoredCost: false,
+    };
+  }
+
+  // 5. En buen / perfecto estado (cambio por otro producto o devolución vendible)
+  if (isGoodCondition) {
+    return {
+      kind: 'restock',
+      conditionLabel: 'En perfecto estado · reingresa a stock',
+      summary: cleanSummary,
+      suggestedStatus: 'restocked',
+      suggestedSupplier: '',
+      suggestFullRestoredCost: true,
+    };
+  }
+
+  // 6. Producto abierto / usado (no vendible como nuevo)
+  if (/\b(abiert[oa]|usad[oa]|sin\s+caja|sin\s+embalaje)\b/i.test(combined)) {
+    return {
+      kind: 'opened_damaged',
+      conditionLabel: 'Producto abierto / usado',
+      summary: cleanSummary,
+      suggestedStatus: 'other_reviewed',
+      suggestedSupplier: '',
+      suggestFullRestoredCost: false,
+    };
+  }
+
+  // 7. Falla / defectuoso (diferencia fábrica propia AquaFort/BioFort vs proveedor externo)
+  const isDefective =
+    /\b(con\s+falla|falla|fallad[oa]|defectuos[oa]|rot[oa]|fisur|pinchad[oa]|pierde|p[eé]rdida|no\s+funciona|no\s+calienta|no\s+prende|sin\s+orificios|abollad[oa]|rajad[oa]|mal\s+estado)\b/i.test(
+      combined
+    );
+  if (isDefective) {
+    if (isOwnBrand) {
+      const seemsRepairable = /\b(sin\s+orificios|reparar|reparable|outlet|tapa|brida)\b/i.test(combined);
+      return {
+        kind: 'defective_own',
+        conditionLabel: seemsRepairable
+          ? 'Con falla · Fábrica propia (revisar si es reparable)'
+          : 'Con falla · Fábrica propia',
+        summary: cleanSummary,
+        suggestedStatus: seemsRepairable ? 'own_repairable' : 'own_unusable',
+        suggestedSupplier: '',
+        suggestFullRestoredCost: false,
+      };
+    }
+    return {
+      kind: 'defective_supplier',
+      conditionLabel: detectedSupplier
+        ? `Con falla · Proveedor (${detectedSupplier})`
+        : 'Con falla · Proveedor externo',
+      summary: cleanSummary,
+      suggestedStatus: 'supplier_requested',
+      suggestedSupplier: detectedSupplier,
+      suggestFullRestoredCost: false,
+    };
+  }
+
+  return {
+    kind: 'other',
+    conditionLabel: 'Ver detalle de entrega / reclamo',
+    summary: cleanSummary,
+    suggestedStatus: 'pending',
+    suggestedSupplier: detectedSupplier,
+    suggestFullRestoredCost: false,
+  };
+}
+

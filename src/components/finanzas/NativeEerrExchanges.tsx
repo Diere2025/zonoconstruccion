@@ -59,19 +59,34 @@ export default function NativeEerrExchanges({
 
   function edit(exchange: Exchange) {
     const existing = exchange.review;
+    const hint = exchange.context?.detailHint ?? null;
+    const suggestedStatus: ExchangeStatus =
+      exchange.effectiveStatus !== 'pending'
+        ? exchange.effectiveStatus
+        : hint?.suggestedStatus ?? 'pending';
+    const suggestedRestoredCost =
+      restoredCostStatuses.has(suggestedStatus)
+        ? exchange.restoredCost > 0
+          ? exchange.restoredCost
+          : hint?.suggestFullRestoredCost && exchange.cost > 0
+            ? exchange.cost
+            : null
+        : null;
+    const defaultNoteParts = [
+      exchange.context?.claimCode || '',
+      exchange.context?.orderDetail || exchange.context?.detail || '',
+    ].filter(Boolean);
     const baseReview: ExchangeReview = existing
       ? { ...existing, restored_cost: existing.restored_cost ?? null }
       : {
-          status: exchange.effectiveStatus,
-          supplier: exchange.context?.suggestedSupplier || '',
+          status: suggestedStatus,
+          supplier:
+            suggestedStatus.startsWith('supplier_') || suggestedStatus === 'carrier_charged'
+              ? exchange.context?.suggestedSupplier || hint?.suggestedSupplier || ''
+              : '',
           recognized_amount: null,
-          restored_cost:
-            restoredCostStatuses.has(exchange.effectiveStatus) && exchange.restoredCost > 0
-              ? exchange.restoredCost
-              : null,
-          note: exchange.context?.claimCode
-            ? `${exchange.context.claimCode}${exchange.context.detail ? ` — ${exchange.context.detail.slice(0, 180)}` : ''}`
-            : '',
+          restored_cost: suggestedRestoredCost,
+          note: defaultNoteParts.join(' — ').slice(0, 400),
           version: 0,
         };
     setSelected(exchange);
@@ -184,7 +199,7 @@ export default function NativeEerrExchanges({
               <tr className="border-b text-xs text-slate-600">
                 <th className="p-2">Fecha</th>
                 <th className="p-2">Cambio y reposición</th>
-                <th className="p-2">Devuelto por cliente</th>
+                <th className="p-2">Devuelto por cliente / Detalle</th>
                 <th className="p-2 text-right">Impacto EERR</th>
                 <th className="p-2">Estado / Responsable</th>
                 <th className="p-2"><span className="sr-only">Acciones</span></th>
@@ -216,7 +231,7 @@ export default function NativeEerrExchanges({
                         </span>
                       ))}
                     </td>
-                    <td className="min-w-48 p-2">
+                    <td className="min-w-56 max-w-sm p-2">
                       {exchange.context && exchange.context.returnedItems.length > 0 ? (
                         <div className="space-y-1">
                           {exchange.context.returnedItems.map((item, idx) => (
@@ -249,9 +264,44 @@ export default function NativeEerrExchanges({
                               </div>
                             </div>
                           ))}
+                          {exchange.context.orderDetail && (
+                            <p className="whitespace-pre-wrap break-words text-[11px] text-slate-500">
+                              {exchange.context.orderDetail}
+                            </p>
+                          )}
+                        </div>
+                      ) : exchange.context && (exchange.context.orderDetail || exchange.context.detail) ? (
+                        <div className="space-y-1">
+                          {exchange.context.detailHint && (
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                exchange.context.detailHint.kind === 'restock' ||
+                                exchange.context.detailHint.kind === 'return_only_restock'
+                                  ? 'bg-emerald-50 text-emerald-800'
+                                  : exchange.context.detailHint.kind === 'missing_item_delivery'
+                                    ? 'bg-sky-50 text-sky-800'
+                                    : exchange.context.detailHint.kind === 'no_return'
+                                      ? 'bg-slate-100 text-slate-700'
+                                      : 'bg-amber-50 text-amber-900'
+                              }`}
+                            >
+                              {exchange.context.detailHint.conditionLabel}
+                            </span>
+                          )}
+                          {exchange.context.orderDetail && (
+                            <p className="whitespace-pre-wrap break-words text-xs text-slate-800">
+                              {exchange.context.orderDetail}
+                            </p>
+                          )}
+                          {exchange.context.detail &&
+                            exchange.context.detail !== exchange.context.orderDetail && (
+                              <p className="whitespace-pre-wrap break-words text-[11px] text-slate-500">
+                                Reclamo: {exchange.context.detail}
+                              </p>
+                            )}
                         </div>
                       ) : (
-                        <span className="text-xs text-slate-400">Sin ítems devueltos vinculados</span>
+                        <span className="text-xs text-slate-400">Sin detalle de devolución registrado</span>
                       )}
                     </td>
                     <td className="whitespace-nowrap p-2 text-right tabular-nums">
@@ -348,6 +398,16 @@ export default function NativeEerrExchanges({
                   </>
                 )}
               </p>
+              {selected.context?.orderDetail && (
+                <p className="mt-1 rounded bg-white/80 px-2 py-1 text-xs text-slate-700">
+                  <strong>Detalle del pedido:</strong> {selected.context.orderDetail}
+                </p>
+              )}
+              {selected.context?.detailHint && !selected.review && (
+                <p className="mt-1 text-xs text-indigo-800">
+                  Sugerencia detectada del detalle: <strong>{selected.context.detailHint.conditionLabel}</strong>
+                </p>
+              )}
             </div>
             <div className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs">
               Impacto neto CMV estimado:{' '}

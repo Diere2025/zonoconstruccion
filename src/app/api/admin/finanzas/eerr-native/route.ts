@@ -5,7 +5,7 @@ import {GET as marginReport} from '../../rentabilidad-diaria/route';
 import {partnerAssignments} from '@/lib/financialOperations/partnerReporting';
 import {readBatches} from '@/lib/financialOperations/readBatches';
 import {buildReport,displayDate,localToday,localYesterday,period,validateProvisions,type CurrencyExchangeResult,type Movement,type Sale} from '@/lib/eerrNative/model';
-import {validateExchangeReview,type ExchangeReview,type FactoryDisposition,type FaultResponsibility,type LinkedExchangeContext,type LinkedReturnedItem,type PureReturnImpact} from '@/lib/eerrNative/exchanges';
+import {analyzeExchangeDetail,validateExchangeReview,type ExchangeReview,type FactoryDisposition,type FaultResponsibility,type LinkedExchangeContext,type LinkedReturnedItem,type PureReturnImpact} from '@/lib/eerrNative/exchanges';
 import {metaCostStart} from '@/lib/eerrNative/advertising';
 import {readAdvertising} from '@/lib/eerrNative/advertisingServer';
 export const runtime='edge';
@@ -82,6 +82,11 @@ type PureOrderRow = {
   id: string;
   legacy_code?: string | null;
   customer_name?: string | null;
+};
+type ExchangeOrderDetailRow = {
+  id: string;
+  delivery_detail?: string | null;
+  delivery_notes?: string | null;
 };
 
   const fetchPeriodTransactions=async()=>{
@@ -177,6 +182,7 @@ type PureOrderRow = {
   const payrollLinkById=new Map<string,{month:string;target:string|null;payroll:boolean|null}>();
   const reviews=new Map<string,ExchangeReview>();
   const claimsByExchangeOrder=new Map<string,ClaimLinkRow>();
+  const exchangeOrderDetails=new Map<string,ExchangeOrderDetailRow>();
   const pureReturnRows:ReturnExchangeRow[]=[];
   let canReviewExchanges=true;
 
@@ -213,6 +219,16 @@ type PureOrderRow = {
         if(claim.exchange_order_id&&!claimsByExchangeOrder.has(claim.exchange_order_id)){
           claimsByExchangeOrder.set(claim.exchange_order_id,claim);
         }
+      }
+    }):Promise.resolve(),
+    exchangeSaleIds.length?readBatches(exchangeSaleIds,async ids=>{
+      const {data,error}=await db.from('orders').select('id,delivery_detail,delivery_notes').in('id',ids);
+      if(error){
+        if(['42P01','PGRST205','42703'].includes(error.code))return;
+        throw error;
+      }
+      for(const ord of (data||[]) as ExchangeOrderDetailRow[]){
+        exchangeOrderDetails.set(ord.id,ord);
       }
     }):Promise.resolve(),
     (async()=>{
@@ -276,7 +292,7 @@ type PureOrderRow = {
   });
 
   const allReturnIds=[...new Set([...claimReturnIds,...effectivePureReturns.map(r=>r.id)])];
-  if(allReturnIds.length||claimsByExchangeOrder.size){
+  if(allReturnIds.length||claimsByExchangeOrder.size||exchangeOrderDetails.size){
     const returnItemsByReturnId=new Map<string,ReturnItemRow[]>();
     const warrantiesByReturnId=new Map<string,WarrantyClaimRow[]>();
 
@@ -429,24 +445,45 @@ type PureOrderRow = {
       };
     };
 
-    for(const [exchangeOrderId,claim] of claimsByExchangeOrder.entries()){
-      const ret=claim.return_exchange_id?returnsById.get(claim.return_exchange_id):null;
+    const exchangeSalesById=new Map<string,Sale>(sales.filter(s=>s.exchange).map(s=>[s.id,s]));
+    const contextExchangeIds=new Set<string>([...claimsByExchangeOrder.keys(),...exchangeOrderDetails.keys()]);
+    for(const exchangeOrderId of contextExchangeIds){
+      const claim=claimsByExchangeOrder.get(exchangeOrderId)||null;
+      const ordDetailRow=exchangeOrderDetails.get(exchangeOrderId)||null;
+      const orderDetailText=[ordDetailRow?.delivery_detail,ordDetailRow?.delivery_notes]
+        .map(v=>String(v||'').trim())
+        .filter((v,idx,arr)=>Boolean(v)&&arr.indexOf(v)===idx)
+        .join('\n');
+      const claimDetailText=String(claim?.detail||'').trim();
+      if(!claim&&!orderDetailText)continue;
+
+      const ret=claim?.return_exchange_id?returnsById.get(claim.return_exchange_id):null;
       const rawItems=ret?returnItemsByReturnId.get(ret.id)||[]:[];
       const warranties=ret?warrantiesByReturnId.get(ret.id)||[]:[];
       const mapped=mapReturnItems(rawItems);
       const warrantyStatus=warranties.length?String(warranties[0].supplier_claim_status||''):null;
       const warrantySupplierName=warranties.length&&warranties[0].supplier_id?suppliersById.get(warranties[0].supplier_id)||'':'';
       const firstDamaged=mapped.items.find(i=>i.restockAction==='descarte_defectuoso');
-      const suggestedSupplier=firstDamaged?.responsibleName||warrantySupplierName||mapped.items.find(i=>i.responsibleName)?.responsibleName||'';
+      const linkedSupplier=firstDamaged?.responsibleName||warrantySupplierName||mapped.items.find(i=>i.responsibleName)?.responsibleName||'';
+      const saleLines=exchangeSalesById.get(exchangeOrderId)?.lines?.filter(l=>!l.discount).map(l=>l.name)||[];
+      const detailHint=analyzeExchangeDetail({
+        orderDetail:orderDetailText,
+        claimDetail:claimDetailText,
+        productNames:saleLines,
+        linkedSupplier,
+      });
+      const extractedClaimCode=String(claim?.claim_code||'').trim()||(orderDetailText.match(/\bREC\d+\b/i)?.[0]?.toUpperCase()||'');
+      const extractedOrigOrder=String(claim?.order_code||'').trim()||(orderDetailText.match(/\b(?:JS|LK|PJ|DB|MV|ML)\d+\b/i)?.[0]?.toUpperCase()||'');
+      const suggestedSupplier=linkedSupplier||detailHint?.suggestedSupplier||'';
       const suggestedResponsibility=firstDamaged?.faultResponsibility||(warranties.length?'proveedor':mapped.items[0]?.faultResponsibility??null);
       exchangeContexts.set(exchangeOrderId,{
-        claimId:claim.id||null,
-        claimCode:String(claim.claim_code||''),
-        claimCategory:String(claim.claim_category||''),
-        decisionType:String(claim.decision_type||''),
-        originalOrderCode:String(claim.order_code||''),
-        returnExchangeId:ret?.id||claim.return_exchange_id||null,
-        returnType:String(ret?.type||claim.decision_type||'cambio'),
+        claimId:claim?.id||null,
+        claimCode:extractedClaimCode,
+        claimCategory:String(claim?.claim_category||''),
+        decisionType:String(claim?.decision_type||''),
+        originalOrderCode:extractedOrigOrder,
+        returnExchangeId:ret?.id||claim?.return_exchange_id||null,
+        returnType:String(ret?.type||claim?.decision_type||'cambio'),
         refundAmount:Number(ret?.refund_amount||0),
         exchangeAmount:Number(ret?.exchange_amount||0),
         differenceAmount:Number(ret?.difference_amount||0),
@@ -457,7 +494,9 @@ type PureOrderRow = {
         warrantyStatus,
         suggestedSupplier,
         suggestedResponsibility,
-        detail:String(claim.detail||'').trim(),
+        detail:claimDetailText,
+        orderDetail:orderDetailText,
+        detailHint,
       });
     }
 

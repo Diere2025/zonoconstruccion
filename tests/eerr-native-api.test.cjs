@@ -92,3 +92,33 @@ test('linked Postventa exchange restores restocked product cost and reflects pri
  assert.equal(body.exchanges[0].restoredCost,110000);
  assert.equal(body.exchanges[0].context.claimCode,'REC0877');
 });
+test('historical CAMB without return_items surfaces delivery_detail, condition hint and supplier/brand suggestion',async()=>{
+ const a=api({
+  orders:[
+   {id:'ex-cooper',code:'CAMB1542',day:'2026-10-10',sales:0,freightCharged:0,surchargesCharged:0,cost:160000,knownCost:160000,exchange:true,status:'Cambio',lines:[{name:'Cooper - Termotanque ELÉCTRICO 50L (TCE50) Sup/Inf',quantity:1}]},
+   {id:'ex-aqua',code:'CAMB1540',day:'2026-10-11',sales:0,freightCharged:0,surchargesCharged:0,cost:120000,knownCost:120000,exchange:true,status:'Cambio',lines:[{name:'AquaFort - TRIC 600L Gris',quantity:1}]},
+   {id:'ex-ret',code:'CAMB1547',day:'2026-10-14',sales:0,freightCharged:0,surchargesCharged:0,cost:90000,knownCost:90000,exchange:true,status:'Cambio',lines:[{name:'TF - Llave paso 20 mm',quantity:6}]},
+  ],
+  fixtures:{
+   orders:[
+    {id:'ex-cooper',delivery_detail:'01 - REC0868 - Retirar un Cooper - Termotanque ELÉCTRICO 50L (TCE50) Sup/Inf con falla',delivery_notes:null},
+    {id:'ex-aqua',delivery_detail:'01 - REC0866 - Retirar un AquaFort - TRIC 600L Gris con falla',delivery_notes:null},
+    {id:'ex-ret',delivery_detail:'01 - REC0871 - Retirar productos termofusion en perfecto estado y hacer la devolucion .LOS PRODUCTOS CARGADOS SON LOS QUE DEBE DEVOLVER EN PERFECTO ESTADO, NO LLEVEN NADA!',delivery_notes:null},
+   ],
+  },
+ });
+ const res=await a.GET(request());
+ assert.equal(res.status,200);
+ const body=await res.json();
+ const cooper=body.exchanges.find(e=>e.code==='CAMB1542');
+ assert.equal(cooper.context.claimCode,'REC0868');
+ assert.equal(cooper.context.detailHint.kind,'defective_supplier');
+ assert.equal(cooper.context.detailHint.suggestedSupplier,'Cooper');
+ const aqua=body.exchanges.find(e=>e.code==='CAMB1540');
+ assert.equal(aqua.context.detailHint.kind,'defective_own');
+ assert.equal(aqua.context.detailHint.suggestedStatus,'own_unusable');
+ const ret=body.exchanges.find(e=>e.code==='CAMB1547');
+ assert.equal(ret.context.detailHint.kind,'return_only_restock');
+ assert.equal(ret.context.detailHint.suggestedStatus,'restocked');
+ assert.equal(ret.context.detailHint.suggestFullRestoredCost,true);
+});
