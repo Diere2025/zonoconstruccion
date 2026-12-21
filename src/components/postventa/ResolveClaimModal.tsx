@@ -19,6 +19,9 @@ import {
   DecisionType,
 } from './types';
 
+type FaultResponsibility = 'cliente' | 'proveedor' | 'fabrica' | 'fletero' | 'zono';
+type FactoryDisposition = 'inutilizable' | 'para_reparar' | 'recuperable';
+
 interface ReturnLine {
   id: string;
   product_id: string;
@@ -27,9 +30,68 @@ interface ReturnLine {
   unit_price: number;
   returned_qty: number;
   restock_action: 'reingreso_stock' | 'descarte_defectuoso';
+  fault_responsibility: FaultResponsibility;
+  factory_disposition: FactoryDisposition | null;
+  responsible_name: string;
   mark_warranty: boolean;
   serial_number: string;
   warranty_issue: string;
+}
+
+const RESPONSIBILITY_OPTIONS: Array<{ value: FaultResponsibility; label: string; hint: string }> = [
+  { value: 'proveedor', label: 'Proveedor externo (Garantía)', hint: 'Se reclama reposición o nota de crédito al proveedor' },
+  { value: 'fabrica', label: 'Fábrica propia (AquaFort / BioFort)', hint: 'Definir si es inutilizable, para reparar o recuperable' },
+  { value: 'fletero', label: 'Transporte / Fletero', hint: 'Daño en envío imputable al fletero' },
+  { value: 'zono', label: 'Asumido por Zono', hint: 'Pérdida absorbida directamente en el CMV' },
+];
+
+const FACTORY_DISPOSITIONS: Array<{ value: FactoryDisposition; label: string }> = [
+  { value: 'inutilizable', label: 'Inutilizable (pérdida CMV)' },
+  { value: 'para_reparar', label: 'Para reparar / outlet' },
+  { value: 'recuperable', label: 'Recuperable (restituye costo)' },
+];
+
+function inferDefaultLineAccounting(
+  productName: string,
+  opType: DecisionType,
+  claimCategory?: string | null
+): {
+  restock_action: 'reingreso_stock' | 'descarte_defectuoso';
+  fault_responsibility: FaultResponsibility;
+  factory_disposition: FactoryDisposition | null;
+  mark_warranty: boolean;
+} {
+  const isOwnBrand = /\b(aquafort|biofort)\b/i.test(productName || '');
+  if (claimCategory === 'danio_transporte') {
+    return {
+      restock_action: 'descarte_defectuoso',
+      fault_responsibility: 'fletero',
+      factory_disposition: null,
+      mark_warranty: false,
+    };
+  }
+  if (opType === 'garantia' || claimCategory === 'falla_producto') {
+    if (isOwnBrand) {
+      return {
+        restock_action: 'descarte_defectuoso',
+        fault_responsibility: 'fabrica',
+        factory_disposition: 'inutilizable',
+        mark_warranty: false,
+      };
+    }
+    return {
+      restock_action: 'descarte_defectuoso',
+      fault_responsibility: 'proveedor',
+      factory_disposition: null,
+      mark_warranty: true,
+    };
+  }
+  return {
+    restock_action: 'reingreso_stock',
+    fault_responsibility: claimCategory === 'error_despacho' ? 'zono' : 'cliente',
+    factory_disposition: null,
+    mark_warranty: false,
+  };
 }
 
 interface ExchangeLine {
@@ -115,6 +177,7 @@ export default function ResolveClaimModal({
           const matched = affectedList.find(
             a => (a.product_id && a.product_id === item.product_id) || a.product_name === item.product_name
           );
+          const defaults = inferDefaultLineAccounting(item.product_name, initialType, claim.claim_category);
           return {
             id: item.id,
             product_id: item.product_id,
@@ -122,8 +185,11 @@ export default function ResolveClaimModal({
             max_qty: Number(item.quantity || 1),
             unit_price: Number(item.unit_price || 0),
             returned_qty: matched ? Math.min(Number(item.quantity || 1), Number(matched.affected_qty || 1)) : 0,
-            restock_action: initialType === 'garantia' ? 'descarte_defectuoso' : 'reingreso_stock',
-            mark_warranty: initialType === 'garantia',
+            restock_action: defaults.restock_action,
+            fault_responsibility: defaults.fault_responsibility,
+            factory_disposition: defaults.factory_disposition,
+            responsible_name: '',
+            mark_warranty: defaults.mark_warranty,
             serial_number: '',
             warranty_issue: claim.detail || '',
           };
@@ -193,7 +259,16 @@ export default function ResolveClaimModal({
         quantity: l.returned_qty,
         unit_price: l.unit_price,
         restock_action: l.restock_action,
-        mark_warranty: l.mark_warranty || opType === 'garantia',
+        fault_responsibility: l.restock_action === 'reingreso_stock' ? 'cliente' : l.fault_responsibility,
+        factory_disposition:
+          l.restock_action === 'descarte_defectuoso' && l.fault_responsibility === 'fabrica'
+            ? l.factory_disposition || 'inutilizable'
+            : null,
+        responsible_name:
+          l.restock_action === 'descarte_defectuoso' && (l.fault_responsibility === 'proveedor' || l.fault_responsibility === 'fletero')
+            ? l.responsible_name.trim()
+            : '',
+        mark_warranty: l.restock_action === 'descarte_defectuoso' && (l.mark_warranty || l.fault_responsibility === 'proveedor'),
         serial_number: l.serial_number,
         warranty_issue: l.warranty_issue,
       }));
@@ -279,7 +354,16 @@ export default function ResolveClaimModal({
                       if (dt.value === 'bonificacion') setCreateLogisticsOrder(false);
                       if (dt.value === 'garantia') {
                         setReturnLines(prev =>
-                          prev.map(l => ({ ...l, restock_action: 'descarte_defectuoso', mark_warranty: true }))
+                          prev.map(l => {
+                            const defaults = inferDefaultLineAccounting(l.product_name, 'garantia', claim.claim_category);
+                            return {
+                              ...l,
+                              restock_action: 'descarte_defectuoso',
+                              fault_responsibility: defaults.fault_responsibility,
+                              factory_disposition: defaults.factory_disposition,
+                              mark_warranty: defaults.mark_warranty,
+                            };
+                          })
                         );
                       }
                     }}
@@ -343,13 +427,23 @@ export default function ResolveClaimModal({
                         </div>
 
                         {line.returned_qty > 0 && (
-                          <div className="grid grid-cols-1 gap-2 border-t border-dashed border-slate-100 pt-2.5 sm:grid-cols-2">
-                            <div className="flex gap-1.5">
+                          <div className="space-y-2.5 border-t border-dashed border-slate-100 pt-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setReturnLines(prev =>
-                                    prev.map((x, i) => (i === idx ? { ...x, restock_action: 'reingreso_stock' } : x))
+                                    prev.map((x, i) =>
+                                      i === idx
+                                        ? {
+                                            ...x,
+                                            restock_action: 'reingreso_stock',
+                                            fault_responsibility: 'cliente',
+                                            factory_disposition: null,
+                                            mark_warranty: false,
+                                          }
+                                        : x
+                                    )
                                   )
                                 }
                                 className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
@@ -358,13 +452,27 @@ export default function ResolveClaimModal({
                                     : 'border-slate-200 bg-white text-slate-500'
                                 }`}
                               >
-                                Reingresar a stock
+                                Reingresar a stock (buen estado)
                               </button>
                               <button
                                 type="button"
                                 onClick={() =>
                                   setReturnLines(prev =>
-                                    prev.map((x, i) => (i === idx ? { ...x, restock_action: 'descarte_defectuoso' } : x))
+                                    prev.map((x, i) => {
+                                      if (i !== idx) return x;
+                                      const defaults = inferDefaultLineAccounting(x.product_name, 'garantia', claim.claim_category);
+                                      return {
+                                        ...x,
+                                        restock_action: 'descarte_defectuoso',
+                                        fault_responsibility: x.fault_responsibility === 'cliente' ? defaults.fault_responsibility : x.fault_responsibility,
+                                        factory_disposition:
+                                          (x.fault_responsibility === 'cliente' ? defaults.fault_responsibility : x.fault_responsibility) === 'fabrica'
+                                            ? x.factory_disposition || 'inutilizable'
+                                            : null,
+                                        mark_warranty:
+                                          (x.fault_responsibility === 'cliente' ? defaults.fault_responsibility : x.fault_responsibility) === 'proveedor',
+                                      };
+                                    })
                                   )
                                 }
                                 className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
@@ -373,37 +481,125 @@ export default function ResolveClaimModal({
                                     : 'border-slate-200 bg-white text-slate-500'
                                 }`}
                               >
-                                Descarte / Merma
+                                Defectuoso / En mal estado
                               </button>
                             </div>
 
-                            {line.restock_action === 'descarte_defectuoso' && (
-                              <div className="flex flex-col gap-1.5">
-                                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={line.mark_warranty}
-                                    onChange={e =>
-                                      setReturnLines(prev =>
-                                        prev.map((x, i) => (i === idx ? { ...x, mark_warranty: e.target.checked } : x))
-                                      )
-                                    }
-                                    className="rounded border-slate-300 text-amber-600"
-                                  />
-                                  Registrar garantía de fábrica
-                                </label>
-                                {line.mark_warranty && (
-                                  <input
-                                    type="text"
-                                    value={line.serial_number}
-                                    onChange={e =>
-                                      setReturnLines(prev =>
-                                        prev.map((x, i) => (i === idx ? { ...x, serial_number: e.target.value } : x))
-                                      )
-                                    }
-                                    placeholder="N° de serie / lote (opcional)"
-                                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                                  />
+                            {line.restock_action === 'reingreso_stock' ? (
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
+                                Impacto EERR: el producto vuelve a stock vendible y su costo se restituye automáticamente en el CMV.
+                              </div>
+                            ) : (
+                              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5">
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                                      ¿A quién corresponde el costo / cambio?
+                                    </label>
+                                    <select
+                                      value={line.fault_responsibility === 'cliente' ? 'zono' : line.fault_responsibility}
+                                      onChange={e => {
+                                        const nextResp = e.target.value as FaultResponsibility;
+                                        setReturnLines(prev =>
+                                          prev.map((x, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...x,
+                                                  fault_responsibility: nextResp,
+                                                  factory_disposition: nextResp === 'fabrica' ? x.factory_disposition || 'inutilizable' : null,
+                                                  mark_warranty: nextResp === 'proveedor',
+                                                }
+                                              : x
+                                          )
+                                        );
+                                      }}
+                                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                                    >
+                                      {RESPONSIBILITY_OPTIONS.map(opt => (
+                                        <option key={opt.value} value={opt.value}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+
+                                  {line.fault_responsibility === 'fabrica' && (
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                                        Destino en fábrica
+                                      </label>
+                                      <select
+                                        value={line.factory_disposition || 'inutilizable'}
+                                        onChange={e =>
+                                          setReturnLines(prev =>
+                                            prev.map((x, i) =>
+                                              i === idx
+                                                ? { ...x, factory_disposition: e.target.value as FactoryDisposition }
+                                                : x
+                                            )
+                                          )
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                                      >
+                                        {FACTORY_DISPOSITIONS.map(opt => (
+                                          <option key={opt.value} value={opt.value}>
+                                            {opt.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+
+                                  {(line.fault_responsibility === 'proveedor' || line.fault_responsibility === 'fletero') && (
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                                        {line.fault_responsibility === 'proveedor' ? 'Proveedor (opcional)' : 'Fletero / transporte (opcional)'}
+                                      </label>
+                                      <input
+                                        type="text"
+                                        maxLength={160}
+                                        value={line.responsible_name}
+                                        onChange={e =>
+                                          setReturnLines(prev =>
+                                            prev.map((x, i) => (i === idx ? { ...x, responsible_name: e.target.value } : x))
+                                          )
+                                        }
+                                        placeholder={line.fault_responsibility === 'proveedor' ? 'Ej: Cooper, Daewoo...' : 'Ej: Fletero / chofer'}
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+
+                                {line.fault_responsibility === 'proveedor' && (
+                                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                                    <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={line.mark_warranty}
+                                        onChange={e =>
+                                          setReturnLines(prev =>
+                                            prev.map((x, i) => (i === idx ? { ...x, mark_warranty: e.target.checked } : x))
+                                          )
+                                        }
+                                        className="rounded border-slate-300 text-amber-600"
+                                      />
+                                      Registrar reclamo de garantía al proveedor
+                                    </label>
+                                    {line.mark_warranty && (
+                                      <input
+                                        type="text"
+                                        value={line.serial_number}
+                                        onChange={e =>
+                                          setReturnLines(prev =>
+                                            prev.map((x, i) => (i === idx ? { ...x, serial_number: e.target.value } : x))
+                                          )
+                                        }
+                                        placeholder="N° de serie / lote (opcional)"
+                                        className="flex-1 min-w-[160px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs"
+                                      />
+                                    )}
+                                  </div>
                                 )}
                               </div>
                             )}

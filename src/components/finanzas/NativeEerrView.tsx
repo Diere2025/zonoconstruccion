@@ -19,7 +19,7 @@ const sections = [
   ['daily', 'Resultado diario'],
   ['included', 'Importes incluidos'],
   ['pending', 'Pendientes y exclusiones'],
-  ['exchanges', 'Cambios'],
+  ['exchanges', 'Cambios y devoluciones'],
   ['excluded', 'Movimientos no sumados'],
   ['provisions', 'Precarga mensual'],
 ] as const;
@@ -186,7 +186,7 @@ export default function NativeEerrView(){
     {sections.map(([id, label], index) => {
       const count = id === 'included' ? data.entries.length
         : id === 'pending' ? data.issues.length
-        : id === 'exchanges' ? data.exchanges.length
+        : id === 'exchanges' ? data.exchanges.length + (data.returns?.length ?? 0)
         : id === 'excluded' ? data.excludedMovements.length
         : undefined;
       return (
@@ -221,7 +221,7 @@ export default function NativeEerrView(){
    </div>
 
    <section {...panelProps('exchanges')}>
-    <NativeEerrExchanges exchanges={data.exchanges} canReview={data.canReviewExchanges} onSave={saveExchange}/>
+    <NativeEerrExchanges exchanges={data.exchanges} returns={data.returns} canReview={data.canReviewExchanges} onSave={saveExchange}/>
    </section>
 
    <section {...panelProps('advertising')}>

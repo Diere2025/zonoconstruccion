@@ -1202,6 +1202,9 @@ export async function PATCH(req: Request) {
         quantity: number;
         unit_price: number;
         restock_action: 'reingreso_stock' | 'descarte_defectuoso';
+        fault_responsibility?: 'cliente' | 'proveedor' | 'fabrica' | 'fletero' | 'zono';
+        factory_disposition?: 'inutilizable' | 'para_reparar' | 'recuperable' | null;
+        responsible_name?: string;
         mark_warranty?: boolean;
         serial_number?: string;
         warranty_issue?: string;
@@ -1321,14 +1324,32 @@ export async function PATCH(req: Request) {
         returnExchangeId = retEx.id;
 
         if (returnedItems.length > 0) {
+          const allowedResponsibilities = new Set(['cliente', 'proveedor', 'fabrica', 'fletero', 'zono']);
+          const allowedFactoryDispositions = new Set(['inutilizable', 'para_reparar', 'recuperable']);
           const { error: riErr } = await supabaseAdmin.from('return_items').insert(
-            returnedItems.map(i => ({
-              return_id: returnExchangeId,
-              product_id: i.product_id,
-              quantity: Number(i.quantity),
-              unit_price: Number(i.unit_price || 0),
-              restock_action: i.restock_action === 'descarte_defectuoso' ? 'descarte_defectuoso' : 'reingreso_stock',
-            }))
+            returnedItems.map(i => {
+              const restockAction = i.restock_action === 'descarte_defectuoso' ? 'descarte_defectuoso' : 'reingreso_stock';
+              const rawResp = String(i.fault_responsibility || '').trim().toLowerCase();
+              const faultResponsibility =
+                restockAction === 'reingreso_stock'
+                  ? (allowedResponsibilities.has(rawResp) ? rawResp : 'cliente')
+                  : (allowedResponsibilities.has(rawResp) ? rawResp : (i.mark_warranty || opType === 'garantia' ? 'proveedor' : 'zono'));
+              const rawDisp = String(i.factory_disposition || '').trim().toLowerCase();
+              const factoryDisposition =
+                restockAction === 'descarte_defectuoso' && faultResponsibility === 'fabrica'
+                  ? (allowedFactoryDispositions.has(rawDisp) ? rawDisp : 'inutilizable')
+                  : null;
+              return {
+                return_id: returnExchangeId,
+                product_id: i.product_id,
+                quantity: Number(i.quantity),
+                unit_price: Number(i.unit_price || 0),
+                restock_action: restockAction,
+                fault_responsibility: faultResponsibility,
+                factory_disposition: factoryDisposition,
+                responsible_name: String(i.responsible_name || '').trim().slice(0, 160),
+              };
+            })
           );
           if (riErr) throw riErr;
         }
@@ -1345,8 +1366,12 @@ export async function PATCH(req: Request) {
           if (eiErr) throw eiErr;
         }
 
-        // Garantías de fábrica si corresponde
-        const warrantyTargets = returnedItems.filter(i => i.mark_warranty || opType === 'garantia');
+        // Garantías al proveedor externo si corresponde
+        const warrantyTargets = returnedItems.filter(
+          i =>
+            i.restock_action === 'descarte_defectuoso' &&
+            (i.mark_warranty || i.fault_responsibility === 'proveedor' || (opType === 'garantia' && i.fault_responsibility !== 'fabrica' && i.fault_responsibility !== 'fletero' && i.fault_responsibility !== 'zono'))
+        );
         if (warrantyTargets.length > 0) {
           const { data: fallbackSuppliers } = await supabaseAdmin.from('suppliers').select('id').limit(1);
           const fallbackSupplierId = fallbackSuppliers?.[0]?.id || null;

@@ -2,7 +2,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 function load(file,require){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require,Request,Response,URL,Intl,Date,Set,Map,Number,Object,Array,Error});return exports;}
 const model=load('src/lib/eerrNative/model.ts');
 const exchangeModel=load('src/lib/eerrNative/exchanges.ts');
-function api({denied=null,rpcError=null,missing=false,exclusions=[],now,fixtures={}}={}){
+function api({denied=null,rpcError=null,missing=false,exclusions=[],orders=[],costDetails=[],now,fixtures={}}={}){
  const trace=[];
  let reads=0,writes=0;const db={auth:{getUser:async()=>({data:{user:{id:'actor'}}})},rpc:async()=>{writes++;return {data:{version:1},error:rpcError};},from:table=>{
   reads++;const result=table==='eerr_monthly_provisions'?{data:null,error:missing?{code:'42P01'}:null}:{data:fixtures[table]??[],error:null};
@@ -12,7 +12,7 @@ function api({denied=null,rpcError=null,missing=false,exclusions=[],now,fixtures
   if(name==='next/server')return {NextResponse:{json:(body,init)=>Response.json(body,init)}};
   if(name.includes('financeAdminAccess'))return {requireFinanceAdmin:async()=>denied};
   if(name.includes('costs/server'))return {costDatabase:()=>db};
-  if(name.includes('rentabilidad-diaria'))return {GET:async request=>{trace.push({marginUrl:request.url});return Response.json({orders:[],exclusions});}};
+  if(name.includes('rentabilidad-diaria'))return {GET:async request=>{trace.push({marginUrl:request.url});return Response.json({orders,costDetails,exclusions});}};
   if(name.includes('partnerReporting'))return {partnerAssignments:async()=>new Map()};
   if(name.includes('readBatches'))return {readBatches:async(ids,read)=>{if(ids.length)await read(ids);}};
   if(name.includes('eerrNative/model'))return now ? {...model,localYesterday:()=>model.localYesterday(now)} : model;
@@ -70,3 +70,25 @@ test('on the first local day of a month the previous month is available in full'
 test('upstream excluded deliveries block result and dates are localized',async()=>{const a=api({exclusions:[{code:'PED1',reason:'Conflicto 2026-10-01'}]}),body=await (await a.GET(request())).json();assert.equal(body.totals.result,null);assert.equal(body.status,'incomplete');assert.equal(body.issues[0].reason,'Conflicto 01/10/2026');});
 test('intentional cancellation and ENC exclusions stay visible without blocking the result',async()=>{const a=api({exclusions:[{code:'ANULADO',reason:'Pedido anulado',affectsResult:false},{code:'ENC1',reason:'Encomienda',affectsResult:false}]}),body=await (await a.GET(request())).json();assert.equal(body.totals.result,0);assert.equal(body.issues.length,0);assert.equal(body.omittedOrders.length,2);});
 test('invalid provision cannot reach RPC and stale writes produce conflict',async()=>{const a=api();assert.equal((await a.PUT(request({month:'2026-10',version:0,provisions:{Sueldos:{amount:-1,status:'estimated',note:'Prueba'}}}))).status,400);assert.equal(a.writes(),0);const stale=api({rpcError:{code:'40001',message:'Recargar'}});assert.equal((await stale.PUT(request({month:'2026-10',version:0,provisions:{}}))).status,409);});
+test('linked Postventa exchange restores restocked product cost and reflects price difference in EERR API',async()=>{
+ const a=api({
+  orders:[{id:'ex-1',code:'CAMB1558',day:'2026-10-05',sales:0,freightCharged:0,surchargesCharged:0,cost:180000,knownCost:180000,exchange:true,status:'Cambio',lines:[{name:'Tanque 1000L',quantity:1}]}],
+  costDetails:[{id:'prod-old',name:'Tanque 500L',material:110000}],
+  fixtures:{
+   customer_claims:[{id:'cl-1',claim_code:'REC0877',order_id:'orig-1',order_code:'JS26651',claim_category:'cambio_cliente',decision_type:'cambio',detail:'Cambio por capacidad mayor',return_exchange_id:'ret-1',exchange_order_id:'ex-1',exchange_order_code:'CAMB1558'}],
+   returns_exchanges:[{id:'ret-1',order_id:'orig-1',claim_id:'cl-1',claim_code:'REC0877',type:'cambio',status:'Resuelto',refund_amount:180000,exchange_amount:260000,difference_amount:80000,resolution_message:'Cambio 500L por 1000L',created_at:'2026-10-05T14:00:00Z'}],
+   return_items:[{id:'ri-1',return_id:'ret-1',product_id:'prod-old',quantity:1,unit_price:180000,restock_action:'reingreso_stock',fault_responsibility:'cliente',factory_disposition:null,responsible_name:''}],
+   products:[{id:'prod-old',name:'Tanque 500L',cost_price:110000}],
+  },
+ });
+ const res=await a.GET(request());
+ assert.equal(res.status,200);
+ const body=await res.json();
+ assert.equal(body.totals.revenue,80000);
+ assert.equal(body.totals.cmv,70000);
+ assert.equal(body.totals.result,10000);
+ assert.equal(body.issues.length,0);
+ assert.equal(body.exchanges[0].effectiveStatus,'restocked');
+ assert.equal(body.exchanges[0].restoredCost,110000);
+ assert.equal(body.exchanges[0].context.claimCode,'REC0877');
+});

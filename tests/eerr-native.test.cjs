@@ -82,13 +82,86 @@ test('exchange replacement cost is included while the review stays pending',()=>
  assert.equal(r.totals.identifiedBalance,-400);assert.equal(r.totals.result,null);
  assert.match(r.issues[0].reason,/incluido en el CMV/);
 });
-test('a completed supplier review does not book the recovery or hide missing cost',()=>{
+test('a completed supplier review credits recognized recovery to CMV without hiding missing cost',()=>{
  const review=new Map([['o',{status:'supplier_recognized',supplier:'Proveedor',recognized_amount:400,note:'Reposición',version:1}]]);
  const runReview=s=>buildReport('2026-10',[sale({exchange:true,...s})],[],{},'2026-10-31',undefined,review);
  const complete=runReview({});
- assert.equal(complete.totals.result,-400);assert.equal(complete.issues.length,0);assert.equal(complete.exchanges[0].review.recognized_amount,400);
+ assert.equal(complete.totals.cmv,0);assert.equal(complete.totals.result,0);assert.equal(complete.issues.length,0);
+ assert.equal(complete.exchanges[0].restoredCost,400);assert.equal(complete.exchanges[0].netCmvImpact,0);
+ assert.equal(complete.exchanges[0].review.recognized_amount,400);
  const incomplete=runReview({cost:null,knownCost:125});
- assert.equal(incomplete.totals.cmv,125);assert.equal(incomplete.totals.result,null);assert.equal(incomplete.missingCosts,1);
+ assert.equal(incomplete.totals.cmv,-275);assert.equal(incomplete.totals.result,null);assert.equal(incomplete.missingCosts,1);
+});
+test('restocked exchange for another product restores returned cost and applies revenue difference',()=>{
+ const context=new Map([['o',{
+  claimId:'c1',claimCode:'REC0900',claimCategory:'cambio_cliente',decisionType:'cambio',
+  originalOrderCode:'JS28000',returnExchangeId:'r1',returnType:'cambio',
+  refundAmount:200000,exchangeAmount:280000,differenceAmount:80000,
+  returnedItems:[{
+   productId:'p1',productName:'AquaFort 500L',quantity:1,unitPrice:200000,
+   unitCost:100000,totalCost:100000,costSource:'Motor de costos',
+   restockAction:'reingreso_stock',faultResponsibility:'cliente',factoryDisposition:null,responsibleName:'',
+  }],
+  returnedCost:100000,restockableReturnedCost:100000,returnedCostComplete:true,
+  warrantyStatus:null,suggestedSupplier:'',suggestedResponsibility:'cliente',detail:'Cliente pidió tamaño mayor',
+ }]]);
+ const r=buildReport('2026-10',[sale({exchange:true,code:'CAMB1600',cost:150000,knownCost:150000})],[],{},'2026-10-31',undefined,new Map(),undefined,[],{},context);
+ assert.equal(r.totals.revenue,80000);
+ assert.equal(r.totals.cmv,50000);
+ assert.equal(r.totals.result,30000);
+ assert.equal(r.issues.length,0);
+ assert.equal(r.exchanges[0].effectiveStatus,'restocked');
+ assert.equal(r.exchanges[0].derivedFromPostventa,true);
+ assert.equal(r.exchanges[0].restoredCost,100000);
+ assert.equal(r.exchanges[0].netCmvImpact,50000);
+ assert.equal(r.exchanges[0].revenueImpact,80000);
+});
+test('defective returns differentiate factory unusable, factory reusable, supplier warranty and carrier damage',()=>{
+ const makeCtx=(resp,disp=null,supplier='')=>new Map([['o',{
+  claimId:'c2',claimCode:'REC0901',claimCategory:'falla_producto',decisionType:'garantia',
+  originalOrderCode:'JS28001',returnExchangeId:'r2',returnType:'garantia',
+  refundAmount:200000,exchangeAmount:200000,differenceAmount:0,
+  returnedItems:[{
+   productId:'p1',productName:'AquaFort 1000L',quantity:1,unitPrice:200000,
+   unitCost:120000,totalCost:120000,costSource:'Motor de costos',
+   restockAction:'descarte_defectuoso',faultResponsibility:resp,factoryDisposition:disp,responsibleName:supplier,
+  }],
+  returnedCost:120000,restockableReturnedCost:0,returnedCostComplete:true,
+  warrantyStatus:null,suggestedSupplier:supplier,suggestedResponsibility:resp,detail:'Tanque fisurado',
+ }]]);
+ const ownUnusable=buildReport('2026-10',[sale({exchange:true,cost:120000,knownCost:120000})],[],{},'2026-10-31',undefined,new Map(),undefined,[],{},makeCtx('fabrica','inutilizable'));
+ assert.equal(ownUnusable.totals.cmv,120000);assert.equal(ownUnusable.totals.result,-120000);assert.equal(ownUnusable.issues.length,0);
+ assert.equal(ownUnusable.exchanges[0].effectiveStatus,'own_unusable');
+
+ const ownReusable=buildReport('2026-10',[sale({exchange:true,cost:120000,knownCost:120000})],[],{},'2026-10-31',undefined,new Map(),undefined,[],{},makeCtx('fabrica','recuperable'));
+ assert.equal(ownReusable.totals.cmv,0);assert.equal(ownReusable.totals.result,0);assert.equal(ownReusable.issues.length,0);
+ assert.equal(ownReusable.exchanges[0].effectiveStatus,'own_reusable');
+
+ const supplierPending=buildReport('2026-10',[sale({exchange:true,cost:120000,knownCost:120000})],[],{},'2026-10-31',undefined,new Map(),undefined,[],{},makeCtx('proveedor',null,'Cooper'));
+ assert.equal(supplierPending.totals.cmv,120000);assert.equal(supplierPending.totals.result,null);assert.equal(supplierPending.issues.length,1);
+ assert.equal(supplierPending.exchanges[0].effectiveStatus,'supplier_requested');
+
+ const carrierCharged=buildReport('2026-10',[sale({exchange:true,cost:120000,knownCost:120000})],[],{},'2026-10-31',undefined,new Map([['o',{status:'carrier_charged',supplier:'Fletero Norte',recognized_amount:100000,restored_cost:null,note:'Descuento liquidación',version:1}]]),undefined,[],{},makeCtx('fletero',null,'Fletero Norte'));
+ assert.equal(carrierCharged.totals.cmv,20000);assert.equal(carrierCharged.totals.result,-20000);assert.equal(carrierCharged.issues.length,0);
+ assert.equal(carrierCharged.exchanges[0].restoredCost,100000);
+});
+test('pure return deducts refund from revenue and restores cost only when restocked',()=>{
+ const pure=[{
+  id:'ret1',day:'2026-10-01',claimCode:'REC0902',originalOrderCode:'JS28002',customerName:'Juan Perez',
+  type:'devolucion',refundAmount:200000,differenceAmount:-200000,
+  returnedItems:[{
+   productId:'p1',productName:'Termotanque 50L',quantity:1,unitPrice:200000,
+   unitCost:130000,totalCost:130000,costSource:'Motor de costos',
+   restockAction:'reingreso_stock',faultResponsibility:'cliente',factoryDisposition:null,responsibleName:'',
+  }],
+  restoredCost:130000,returnedCostComplete:true,note:'Devolución en caja cerrada',
+ }];
+ const r=buildReport('2026-10',[sale({sales:500000,freightCharged:0,surchargesCharged:0,cost:300000,knownCost:300000})],[],{},'2026-10-31',undefined,new Map(),undefined,[],{},new Map(),pure);
+ assert.equal(r.totals.revenue,300000);
+ assert.equal(r.totals.cmv,170000);
+ assert.equal(r.totals.result,130000);
+ assert.equal(r.returns.length,1);
+ assert.equal(r.returns[0].netImpact,-70000);
 });
 test('provision validation rejects silent null, unknown category, negative and unsupported precision',()=>{for(const p of [null,[],{Otro:{amount:1,status:'estimated',note:'a'}},{Sueldos:{amount:null,status:'estimated',note:'a'}},{Sueldos:{amount:-1,status:'estimated',note:'a'}},{Sueldos:{amount:1.234,status:'estimated',note:'a'}},{Sueldos:{amount:1,status:'estimated',note:''}}])assert.throws(()=>validateProvisions(p));assert.equal(validateProvisions({Sueldos:{amount:0,status:'confirmed',note:'Cero explícito'}}).Sueldos.amount,0);});
 test('period is calendar based even in leap years, rejects future and malformed month',()=>{assert.equal(period('2024-02','2026-10-24').length,29);for(const m of ['2026-13','2026-1','2026-11','2019-01'])assert.throws(()=>period(m,'2026-10-24'));});

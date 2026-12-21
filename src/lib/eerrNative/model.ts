@@ -1,4 +1,4 @@
-import type { ExchangeReview } from './exchanges';
+import type { ExchangeReview, ExchangeStatus, LinkedExchangeContext, PureReturnImpact } from './exchanges';
 import type { Advertising } from './advertising';
 
 // Monetary calculations use cents. Every displayed total is the sum of its daily rows.
@@ -48,9 +48,245 @@ export function validateProvisions(value:unknown):Provisions {
  return out;
 }
 const cents=(x:number)=>{if(!Number.isFinite(x))throw new Error('Importe inválido en la fuente.');return Math.round(x*100);};
-const excluded=new Set(['Recaudación','Cobranza','Proveedores','Proveedores (Deuda)','Movimiento de cuentas','Fondos a rendir','Extracciones','Socios','1.Inicial Caja','Compra de dólares','Cambio de moneda','Ajustes de saldo','Compra de maquinaria','Compra de rodado','Compra de muebles y equipos','Deuda Bancaria','Deuda bancaria']);
+const excluded=new Set(['Recaudación','Cobranza','cobro_pedido','devolucion_reembolso','Proveedores','Proveedores (Deuda)','Movimiento de cuentas','Fondos a rendir','Extracciones','Socios','1.Inicial Caja','Compra de dólares','Cambio de moneda','Ajustes de saldo','Compra de maquinaria','Compra de rodado','Compra de muebles y equipos','Deuda Bancaria','Deuda bancaria']);
 export type CurrencyExchangeResult = { id: string; day: string; code: string; concept: string; amountArs: number; category?: string };
-export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={}) {
+
+export type ResolvedExchangeAccounting = {
+ effectiveStatus: ExchangeStatus;
+ derivedFromPostventa: boolean;
+ restoredCost: number;
+ recoverySource: string | null;
+ recoveryNote: string;
+ needsReview: boolean;
+ pendingReason: string;
+};
+
+export function resolveExchangeAccounting(
+ review: ExchangeReview | null,
+ context: LinkedExchangeContext | null,
+): ResolvedExchangeAccounting {
+ const round2 = (v: number) => Math.max(0, Math.round(v * 100) / 100);
+ if (review) {
+  const s = review.status;
+  if (s === 'restocked') {
+   const amt = review.restored_cost != null ? round2(review.restored_cost) : (context?.returnedCostComplete ? round2(context.returnedCost) : 0);
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? 'Reingreso a stock (revisado)' : null,
+    recoveryNote: review.note || 'Producto devuelto en buen estado · reingresado a stock',
+    needsReview: false,
+    pendingReason: '',
+   };
+  }
+  if (s === 'own_reusable') {
+   const amt = review.restored_cost != null ? round2(review.restored_cost) : (context?.returnedCostComplete ? round2(context.returnedCost) : 0);
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? 'Fabricación propia recuperable' : null,
+    recoveryNote: review.note || 'Unidad propia recuperable · costo restituido',
+    needsReview: false,
+    pendingReason: '',
+   };
+  }
+  if (s === 'own_repairable') {
+   const amt = review.restored_cost != null ? round2(review.restored_cost) : 0;
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? 'Fabricación propia para reparar (recupero parcial)' : null,
+    recoveryNote: review.note || 'Unidad propia para reparar / outlet',
+    needsReview: false,
+    pendingReason: '',
+   };
+  }
+  if (s === 'supplier_recognized') {
+   const amt = review.recognized_amount != null ? round2(review.recognized_amount) : 0;
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? `Reconocimiento proveedor (${review.supplier})` : null,
+    recoveryNote: review.note || `Reconocido por ${review.supplier}`,
+    needsReview: false,
+    pendingReason: '',
+   };
+  }
+  if (s === 'supplier_partial') {
+   const amt = review.recognized_amount != null ? round2(review.recognized_amount) : 0;
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? `Reconocimiento parcial (${review.supplier})` : null,
+    recoveryNote: review.note || `Reconocimiento parcial de ${review.supplier}`,
+    needsReview: review.recognized_amount == null,
+    pendingReason: 'Falta cargar el importe reconocido parcialmente por el proveedor.',
+   };
+  }
+  if (s === 'carrier_charged') {
+   const amt = review.recognized_amount != null ? round2(review.recognized_amount) : 0;
+   const carrierLabel = review.supplier ? ` (${review.supplier})` : '';
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? `Recupero imputado a fletero${carrierLabel}` : null,
+    recoveryNote: review.note || `Daño en transporte imputado al fletero${carrierLabel}`,
+    needsReview: review.recognized_amount == null,
+    pendingReason: 'Falta confirmar el importe imputado al fletero por daño en transporte.',
+   };
+  }
+  if (s === 'other_reviewed') {
+   const amt = review.restored_cost != null ? round2(review.restored_cost) : 0;
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: amt,
+    recoverySource: amt > 0 ? 'Recupero / costo restituido revisado' : null,
+    recoveryNote: review.note || 'Caso revisado',
+    needsReview: false,
+    pendingReason: '',
+   };
+  }
+  if (s === 'supplier_rejected' || s === 'own_unusable') {
+   return {
+    effectiveStatus: s,
+    derivedFromPostventa: false,
+    restoredCost: 0,
+    recoverySource: null,
+    recoveryNote: review.note || '',
+    needsReview: false,
+    pendingReason: '',
+   };
+  }
+  return {
+   effectiveStatus: s,
+   derivedFromPostventa: false,
+   restoredCost: 0,
+   recoverySource: null,
+   recoveryNote: review.note || '',
+   needsReview: true,
+   pendingReason: s === 'supplier_requested'
+    ? `Reclamado al proveedor (${review.supplier}), pendiente de confirmación o nota de crédito. El costo identificado ya está incluido en el CMV.`
+    : 'Cambio pendiente de revisión. El costo identificado ya está incluido en el CMV.',
+  };
+ }
+
+ if (context && context.returnedItems.length > 0) {
+  const claimTag = context.claimCode ? `Postventa ${context.claimCode}` : 'Postventa';
+  const damagedItems = context.returnedItems.filter(i => i.restockAction === 'descarte_defectuoso');
+  const restockableCost = round2(context.restockableReturnedCost);
+  if (damagedItems.length === 0) {
+   return {
+    effectiveStatus: 'restocked',
+    derivedFromPostventa: true,
+    restoredCost: restockableCost,
+    recoverySource: restockableCost > 0 ? `Reingreso a stock (${claimTag})` : null,
+    recoveryNote: `Mercadería devuelta en buen estado · ${claimTag}`,
+    needsReview: !context.returnedCostComplete,
+    pendingReason: context.returnedCostComplete
+     ? ''
+     : `Reingresado a stock (${claimTag}), pero falta valuar el costo de al menos un producto devuelto.`,
+   };
+  }
+  const primary = damagedItems[0];
+  if (primary.faultResponsibility === 'fabrica') {
+   if (primary.factoryDisposition === 'inutilizable') {
+    return {
+     effectiveStatus: 'own_unusable',
+     derivedFromPostventa: true,
+     restoredCost: restockableCost,
+     recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
+     recoveryNote: `Fabricación propia inutilizable · pérdida en CMV (${claimTag})`,
+     needsReview: restockableCost > 0 && !context.returnedCostComplete,
+     pendingReason: 'Falta valuar el costo de los ítems reingresados a stock.',
+    };
+   }
+   if (primary.factoryDisposition === 'recuperable') {
+    const totalRecoverable = round2(context.returnedCost);
+    return {
+     effectiveStatus: 'own_reusable',
+     derivedFromPostventa: true,
+     restoredCost: totalRecoverable,
+     recoverySource: totalRecoverable > 0 ? `Fábrica propia recuperable (${claimTag})` : null,
+     recoveryNote: `Unidad propia recuperable · costo restituido (${claimTag})`,
+     needsReview: !context.returnedCostComplete,
+     pendingReason: context.returnedCostComplete ? '' : `Fábrica propia recuperable (${claimTag}), falta valuar el costo del producto devuelto.`,
+    };
+   }
+   return {
+    effectiveStatus: 'own_repairable',
+    derivedFromPostventa: true,
+    restoredCost: restockableCost,
+    recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
+    recoveryNote: `Fábrica propia para reparar · definir recupero (${claimTag})`,
+    needsReview: true,
+    pendingReason: `Fábrica propia para reparar (${claimTag}). Definí el costo recuperable en la revisión del cambio.`,
+   };
+  }
+  if (primary.faultResponsibility === 'proveedor') {
+   const supplierHint = primary.responsibleName || context.suggestedSupplier;
+   if (context.warrantyStatus === 'rechazado') {
+    return {
+     effectiveStatus: 'supplier_rejected',
+     derivedFromPostventa: true,
+     restoredCost: restockableCost,
+     recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
+     recoveryNote: `Garantía rechazada por proveedor${supplierHint ? ` (${supplierHint})` : ''} · pérdida en CMV`,
+     needsReview: false,
+     pendingReason: '',
+    };
+   }
+   return {
+    effectiveStatus: 'supplier_requested',
+    derivedFromPostventa: true,
+    restoredCost: restockableCost,
+    recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
+    recoveryNote: `Garantía a proveedor${supplierHint ? ` (${supplierHint})` : ''} · pendiente de reconocimiento`,
+    needsReview: true,
+    pendingReason: `Cambio por falla de proveedor${supplierHint ? ` (${supplierHint})` : ''} (${claimTag}), pendiente de reconocimiento. El costo identificado ya está incluido en el CMV.`,
+   };
+  }
+  if (primary.faultResponsibility === 'fletero') {
+   const carrierHint = primary.responsibleName;
+   return {
+    effectiveStatus: 'carrier_charged',
+    derivedFromPostventa: true,
+    restoredCost: restockableCost,
+    recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
+    recoveryNote: `Daño en transporte imputable a fletero${carrierHint ? ` (${carrierHint})` : ''}`,
+    needsReview: true,
+    pendingReason: `Daño en transporte imputable a fletero${carrierHint ? ` (${carrierHint})` : ''} (${claimTag}). Confirmá el importe a descontar en la revisión del cambio.`,
+   };
+  }
+  return {
+   effectiveStatus: 'other_reviewed',
+   derivedFromPostventa: true,
+   restoredCost: restockableCost,
+   recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
+   recoveryNote: `Pérdida asumida por Zono (${claimTag})`,
+   needsReview: false,
+   pendingReason: '',
+  };
+ }
+
+ return {
+  effectiveStatus: 'pending',
+  derivedFromPostventa: false,
+  restoredCost: 0,
+  recoverySource: null,
+  recoveryNote: '',
+  needsReview: true,
+  pendingReason: 'Cambio pendiente de revisión. El costo identificado ya está incluido en el CMV.',
+ };
+}
+
+export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={},exchangeContexts:ReadonlyMap<string,LinkedExchangeContext>=new Map(),pureReturns:PureReturnImpact[]=[]) {
  const fromPayroll=(category:string)=>Object.hasOwn(payroll,category);
  const monthlyCosts={...provisions};
  for(const [category,amount] of Object.entries(payroll)){
@@ -60,16 +296,59 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  const p=period(month,latestDay,until),daily=new Map(p.days.map(day=>[day,{day,revenue:0,cardSurcharges:0,cmv:0,expenses:0,otherIncome:0,missingCosts:0}]));
  const entries:{day:string;kind:string;category:string;amount:number;reference:string;source:string;note:string}[]=[];
  const issues:{reference:string;reason:string}[]=[],excludedMovements:ExcludedMovement[]=[];
- const exchanges:{id:string;code:string;day:string;cost:number;costIncomplete:boolean;products:{name:string;quantity:number}[];review:ExchangeReview|null}[]=[];
+ const exchanges:{id:string;code:string;day:string;cost:number;costIncomplete:boolean;products:{name:string;quantity:number}[];review:ExchangeReview|null;effectiveStatus:ExchangeStatus;derivedFromPostventa:boolean;restoredCost:number;netCmvImpact:number;revenueImpact:number;needsReview:boolean;context:LinkedExchangeContext|null}[]=[];
+ const returns:{id:string;day:string;claimCode:string;originalOrderCode:string;customerName:string;type:string;revenueImpact:number;restoredCost:number;netImpact:number;returnedCostComplete:boolean;returnedItems:PureReturnImpact['returnedItems'];note:string}[]=[];
  for(const s of sales){const d=daily.get(s.day);if(!d)continue;
   if(s.exchange){
    const review=reviews.get(s.id)??null;
+   const context=exchangeContexts.get(s.id)??null;
+   const accounting=resolveExchangeAccounting(review,context);
    const cost=cents(s.cost??s.knownCost);
-   d.cmv+=cost;
+   const restored=cents(accounting.restoredCost);
+   const revenueDelta=context&&Number.isFinite(context.differenceAmount)&&context.differenceAmount!==0?cents(context.differenceAmount):0;
+   d.cmv+=cost-restored;
+   if(revenueDelta!==0){
+    d.revenue+=revenueDelta;
+    entries.push({
+     day:s.day,
+     kind:'income',
+     category:'Ajuste de ventas por cambio',
+     amount:revenueDelta/100,
+     reference:s.code,
+     source:context?.claimCode?`Postventa ${context.claimCode}`:'Cambio vinculado',
+     note:revenueDelta>0?'Diferencia cobrada por cambio de producto':'Saldo a favor / reintegro por cambio de producto',
+    });
+   }
    if(s.cost===null){d.missingCosts++;issues.push({reference:s.code,reason:'Falta completar el costo de reposición del cambio.'});}
-   if(!review||['pending','supplier_requested','supplier_partial'].includes(review.status))issues.push({reference:s.code,reason:'Cambio pendiente de revisión. El costo identificado ya está incluido en el CMV.'});
-   exchanges.push({id:s.id,code:s.code,day:s.day,cost:cost/100,costIncomplete:s.cost===null,products:(s.lines??[]).filter(line=>!line.discount).map(({name,quantity})=>({name,quantity})),review});
+   if(accounting.needsReview)issues.push({reference:s.code,reason:accounting.pendingReason||'Cambio pendiente de revisión. El costo identificado ya está incluido en el CMV.'});
+   exchanges.push({
+    id:s.id,
+    code:s.code,
+    day:s.day,
+    cost:cost/100,
+    costIncomplete:s.cost===null,
+    products:(s.lines??[]).filter(line=>!line.discount).map(({name,quantity})=>({name,quantity})),
+    review,
+    effectiveStatus:accounting.effectiveStatus,
+    derivedFromPostventa:accounting.derivedFromPostventa,
+    restoredCost:restored/100,
+    netCmvImpact:(cost-restored)/100,
+    revenueImpact:revenueDelta/100,
+    needsReview:accounting.needsReview,
+    context,
+   });
    entries.push({day:s.day,kind:'cost',category:'CMV identificado',amount:cost/100,reference:s.code,source:'Reposición por cambio',note:s.cost===null?'Costo parcial de reposición':'Costo de reposición estimado'});
+   if(restored>0){
+    entries.push({
+     day:s.day,
+     kind:'cost',
+     category:'Costo restituido por cambio',
+     amount:-restored/100,
+     reference:s.code,
+     source:accounting.recoverySource||'Restitución de costo por cambio',
+     note:accounting.recoveryNote||'Costo del producto devuelto / recupero descontado del CMV',
+    });
+   }
    continue;
   }
   const cardSurcharges=cents(s.surchargesCharged);
@@ -79,6 +358,54 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
   entries.push({day:s.day,kind:'income',category:'Ventas entregadas',amount:revenue/100,reference:s.code,source:'Pedido entregado',note:'Productos netos + flete cobrado + recargos'});
   if(s.cost===null){d.missingCosts++;issues.push({reference:s.code,reason:'CMV incompleto. El resultado final no se calcula; no se asume costo cero.'});}
   const cost=cents(s.cost??s.knownCost);d.cmv+=cost;entries.push({day:s.day,kind:'cost',category:'CMV identificado',amount:cost/100,reference:s.code,source:'Motor de costos (estimación actual)',note:s.status});
+ }
+ for(const ret of pureReturns){
+  const d=daily.get(ret.day);
+  if(!d)continue;
+  const revAmount=ret.differenceAmount!==0?ret.differenceAmount:(ret.refundAmount>0?-ret.refundAmount:0);
+  const revDelta=cents(revAmount);
+  const restored=cents(Math.max(0,ret.restoredCost));
+  if(revDelta!==0){
+   d.revenue+=revDelta;
+   entries.push({
+    day:ret.day,
+    kind:'income',
+    category:'Ajuste de ventas por devolución',
+    amount:revDelta/100,
+    reference:ret.claimCode||ret.originalOrderCode||ret.id.slice(0,8),
+    source:ret.type==='bonificacion'?'Bonificación Postventa':'Devolución Postventa',
+    note:ret.note||(ret.originalOrderCode?`Pedido ${ret.originalOrderCode}`:'Devolución / nota de crédito'),
+   });
+  }
+  if(restored>0){
+   d.cmv-=restored;
+   entries.push({
+    day:ret.day,
+    kind:'cost',
+    category:'Costo restituido por devolución',
+    amount:-restored/100,
+    reference:ret.claimCode||ret.originalOrderCode||ret.id.slice(0,8),
+    source:'Reingreso a stock (devolución)',
+    note:ret.note||'Mercadería devuelta en buen estado reingresada a stock',
+   });
+  }
+  if(!ret.returnedCostComplete&&ret.returnedItems.some(i=>i.restockAction==='reingreso_stock')){
+   issues.push({reference:ret.claimCode||ret.originalOrderCode||ret.id.slice(0,8),reason:'Devolución con reingreso a stock sin costo completo del producto devuelto.'});
+  }
+  returns.push({
+   id:ret.id,
+   day:ret.day,
+   claimCode:ret.claimCode,
+   originalOrderCode:ret.originalOrderCode,
+   customerName:ret.customerName,
+   type:ret.type,
+   revenueImpact:revDelta/100,
+   restoredCost:restored/100,
+   netImpact:(revDelta+restored)/100,
+   returnedCostComplete:ret.returnedCostComplete,
+   returnedItems:ret.returnedItems,
+   note:ret.note,
+  });
  }
  const excludedExpenseByProvision:Record<string,number>={};
  const metaCategory=(category:string)=>!!advertising&&(category==='Publicidad'||category==='Publicidad (Fee)');
@@ -151,7 +478,12 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
    }
    skip('Reemplazado por consumo de Meta y fee de recargas');continue;
   }
-  if(excluded.has(m.category)){skip('Movimiento patrimonial, pago de compra o cobro ya representado en ventas');continue;}
+  if(excluded.has(m.category)){
+   const skipReason=m.category==='devolucion_reembolso'
+    ?'Reintegro postventa representado en ajuste de ventas por devolución/cambio'
+    :'Movimiento patrimonial, pago de compra o cobro ya representado en ventas';
+   skip(skipReason);continue;
+  }
   if(m.currency!=='ARS'){issues.push({reference:m.code,reason:'Moneda distinta de ARS: requiere conversión documentada.'});continue;}
   if(!['ingreso','egreso'].includes(m.type)||!m.businessUnit){issues.push({reference:m.code,reason:'Falta confirmar tipo o unidad de negocio.'});continue;}
   if(m.personal<0||m.personal>m.amount)throw new Error('Asignación personal inválida.');
@@ -229,7 +561,7 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  const totals={revenue:sum('revenue')/100,cmv:sum('cmv')/100,expenses:sum('expenses')/100,otherIncome:sum('otherIncome')/100,result:hasIssues?null:identifiedBalance,identifiedBalance};
  const hasFxLoss = entries.some(e => e.kind === 'expense' && e.category === fxDiffCategory);
  const groups=[...expenseCategories,tiktokCategory,...(hasFxLoss?[fxDiffCategory]:[])].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:fromPayroll(category)?'Liquidación de sueldos':category===fxDiffCategory?'Diferencia de cambio':category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
- return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye de lunes a sábado hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Sus fuentes sincronizadas aún pueden depender de planillas.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
+ return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,returns,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye de lunes a sábado hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Los cambios y devoluciones acreditan el costo restituido o recupero según el destino y responsable de la mercadería devuelta.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
 }
 
 /** Chart values retain identified amounts even when the full result is pending. */
