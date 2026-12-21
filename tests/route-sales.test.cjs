@@ -123,3 +123,23 @@ test('avisos escuetos: omite descuentos, compacta tric/bic/accesorios, quita neg
  assert.ok(rendered.startsWith('✅ <b>3. José C Paz · tric500+base</b>\n⏳ <b>PENDIENTE DE CARGA</b> · 🚚 Lo antes posible\n'));
  assert.doesNotMatch(rendered,/sin flotante|coordinar|Confirmar fecha|Descuento/i);
 });
+test('soporta links de ZTicket y audios desde ZTicket/R2 sin abrir redirecciones arbitrarias',async()=>{
+ const c=await core;
+ const {transcribe}=await import('../workers/route-sales/interpret.mjs');
+ const zLink='https://zticket.zono.com.ar/tickets/'+uuid;
+ assert.equal(c.ticketId(zLink),uuid);
+ assert.equal(c.isZticketLink(zLink),true);
+ const notice=c.renderNotice({...sale,whaticket_link:zLink});
+ assert.match(notice,/href="https:\/\/zticket\.zono\.com\.ar\/tickets\/00000000-0000-4000-8000-000000000001">Abrir ZTicket<\/a>/);
+ let calls=0;
+ const r2Fetcher=async(url,options)=>{
+  calls++;
+  if(calls<=2)assert.equal(options.redirect,'manual');
+  if(calls===1)return new Response('',{status:302,headers:{location:'https://acc.r2.cloudflarestorage.com/zticket-media/audio.ogg?sig=1'}});
+  if(calls===2)return new Response(new Blob(['ogg'],{type:'audio/ogg'}));
+  return Response.json({text:'Audio ZTicket'});
+ };
+ assert.equal(await transcribe({OPENAI_API_KEY:'test'},{mediaUrl:'https://zticket.zono.com.ar/public/r2/audio.ogg'},r2Fetcher),'Audio ZTicket');
+ assert.equal(calls,3);
+ await assert.rejects(()=>transcribe({OPENAI_API_KEY:'test'},{mediaUrl:'https://zticket.zono.com.ar/public/r2/audio.ogg'},async()=>new Response('',{status:302,headers:{location:'https://evil.test/steal.ogg'}})),/fuera/);
+});

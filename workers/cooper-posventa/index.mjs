@@ -56,19 +56,24 @@ function formatDay(iso, withYear = false) {
 
 export function formatReport(window, results, now = Date.now()) {
   const sentWhaticket = results.filter(r => r.state === 'sent' && r.channel === 'whaticket').length;
+  const sentZticket = results.filter(r => r.state === 'sent' && r.channel === 'zticket').length;
   const sentTelegram = results.filter(r => r.state === 'sent' && r.channel === 'telegram').length;
   const alreadySent = results.filter(r => r.state === 'already_sent').length;
   const review = results.filter(r => r.state === 'review' || r.state === 'sending').length;
-  const totalSent = sentWhaticket + sentTelegram;
+  const totalSent = sentWhaticket + sentZticket + sentTelegram;
   const stamp = localStamp.format(new Date(now)).replace(',', '');
   const rangeLabel = window.from === window.to
     ? formatDay(window.from, true)
     : `${formatDay(window.from)} al ${formatDay(window.to)}`;
 
+  const breakdown = sentZticket > 0
+    ? `Whaticket: ${sentWhaticket} · ZTicket: ${sentZticket} · Telegram: ${sentTelegram}`
+    : `Whaticket: ${sentWhaticket} · Telegram: ${sentTelegram}`;
+
   const lines = [
     `📦 Posventa termotanques Cooper · ${stamp}`,
     `Entregas consultadas: ${rangeLabel}`,
-    `✅ Enviados: ${totalSent} (Whaticket: ${sentWhaticket} · Telegram: ${sentTelegram})`,
+    `✅ Enviados: ${totalSent} (${breakdown})`,
   ];
   if (alreadySent > 0) lines.push(`ℹ️ Ya enviados en chat: ${alreadySent}`);
   lines.push(`⚠️ En revisión: ${review}`);
@@ -78,7 +83,7 @@ export function formatReport(window, results, now = Date.now()) {
     const dayLabel = r.day ? ` (${formatDay(r.day)})` : '';
     const customer = r.customer ? ` · ${r.customer.trim()}` : '';
     if (r.state === 'sent') {
-      const via = r.channel === 'telegram' ? 'Telegram (wa.me)' : 'Whaticket';
+      const via = r.channel === 'telegram' ? 'Telegram (wa.me)' : r.channel === 'zticket' ? 'ZTicket' : 'Whaticket';
       lines.push(`• ${r.code}${dayLabel}${customer} — ✅ ${via}`);
     } else if (r.state === 'already_sent') {
       lines.push(`• ${r.code}${dayLabel}${customer} — ℹ️ Ya enviado en chat`);
@@ -107,8 +112,16 @@ async function rpc(env, action, args = {}) {
   return response.result;
 }
 
+function zticketBase(env) {
+  return String(env.ZTICKET_BASE_URL || 'https://zticket.zono.com.ar').replace(/\/+$/, '');
+}
+
 async function whaticket(env, path, data) {
   return request('https://api.whaticket.com/api/v1' + path, env.WHATICKET_TOKEN, data);
+}
+
+async function zticket(env, path, data) {
+  return request(zticketBase(env) + '/integration/v1' + path, env.ZTICKET_INTEGRATION_TOKEN, data);
 }
 
 async function telegram(env, method, data) {
@@ -131,12 +144,12 @@ export function mobile(value) {
 const matchesMessage = m => m.fromMe && !m.isNote && !m.isDeleted &&
   m.body?.replaceAll('*', '').includes(coverage);
 
-async function findMessage(env, path, since) {
+async function findMessageWith(api, env, path, since, providerLabel) {
   let query = '';
   for (;;) {
-    const page = await whaticket(env, path + '/messages' + query);
-    if (!page.ok) throw Error('Whaticket no confirmó el historial');
-    const messages = page.result.messages;
+    const page = await api(env, path + '/messages' + query);
+    if (!page.ok) throw Error(`${providerLabel} no confirmó el historial`);
+    const messages = page.result.messages || [];
     const match = messages.find(m => m.createdAt >= since && matchesMessage(m));
     if (match) return match;
     const first = messages[0];
@@ -145,26 +158,82 @@ async function findMessage(env, path, since) {
   }
 }
 
+async function findMessage(env, path, since) {
+  return findMessageWith(whaticket, env, path, since, 'Whaticket');
+}
+
+async function findMessageZticket(env, path, since) {
+  return findMessageWith(zticket, env, path, since, 'ZTicket');
+}
+
+const UUID_PATH_RE = /^\/tickets\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
+const ZTICKET_PATH_RE = /^\/tickets\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|\d+)\/?$/i;
+
+function parseChatLink(raw, env) {
+  let url;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw Error('Link de Whaticket/ZTicket inválido');
+  }
+  const zOrigin = (() => {
+    try { return new URL(zticketBase(env)).origin; } catch { return 'https://zticket.zono.com.ar'; }
+  })();
+  if (url.origin === zOrigin) {
+    const m = url.pathname.match(ZTICKET_PATH_RE);
+    if (!m) throw Error('Link de ZTicket inválido');
+    return { originType: 'zticket', id: m[1], isUuid: UUID_PATH_RE.test(url.pathname) };
+  }
+  if (url.origin === 'https://app.whaticket.com') {
+    const m = url.pathname.match(UUID_PATH_RE);
+    if (!m) throw Error('Link de Whaticket inválido');
+    return { originType: 'whaticket', id: m[1], isUuid: true };
+  }
+  throw Error('Link de Whaticket/ZTicket inválido');
+}
+
+async function prepareZticketTicket(env, ticket, since) {
+  if (ticket.isGroup || !ticket.contact?.number) {
+    throw Error('Chat de ZTicket inválido');
+  }
+  const path = '/tickets/' + ticket.id;
+  const existing = await findMessageZticket(env, path, since);
+  return { type: 'zticket', path, ticket, since, existing };
+}
+
 async function prepare(env, order) {
   if (order.link?.trim()) {
-    let url;
-    try {
-      url = new URL(order.link.trim());
-    } catch {
-      throw Error('Link de Whaticket inválido');
+    const parsed = parseChatLink(order.link, env);
+    const since = order.day + 'T03:00:00.000Z';
+
+    if (parsed.originType === 'zticket') {
+      if (!env.ZTICKET_INTEGRATION_TOKEN) throw Error('Falta configurar ZTICKET_INTEGRATION_TOKEN');
+      const zRes = await zticket(env, '/tickets/' + parsed.id);
+      if (!zRes.ok) throw Error('ZTicket no confirmó el chat');
+      const zTicket = zRes.result;
+      if (zTicket.whatsapp?.active) {
+        return prepareZticketTicket(env, zTicket, since);
+      }
+      if (!parsed.isUuid || !env.WHATICKET_TOKEN) {
+        throw Error('Línea en modo espejo en ZTicket');
+      }
+      // Line is still operated in commercial Whaticket; fall through using its preserved UUID.
+    } else if (env.ZTICKET_INTEGRATION_TOKEN) {
+      // Even when the ERP order stores an old app.whaticket.com link, route to ZTicket
+      // automatically if that ticket's line is already live (non-shadowMode) in ZTicket.
+      const zRes = await zticket(env, '/tickets/' + parsed.id).catch(() => null);
+      if (zRes?.ok && zRes.result?.whatsapp?.active && !zRes.result.isGroup && zRes.result.contact?.number) {
+        return prepareZticketTicket(env, zRes.result, since);
+      }
     }
-    if (url.origin !== 'https://app.whaticket.com' ||
-        !/^\/tickets\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/?$/i.test(url.pathname)) {
-      throw Error('Link de Whaticket inválido');
-    }
-    const path = url.pathname.replace(/\/$/, '');
+
+    const path = '/tickets/' + parsed.id;
     const response = await whaticket(env, path);
     if (!response.ok) throw Error('Whaticket no confirmó el chat');
     const ticket = response.result;
     if (ticket.isGroup || !ticket.contact?.number) {
       throw Error('Chat de Whaticket inválido');
     }
-    const since = order.day + 'T03:00:00.000Z';
     const existing = await findMessage(env, path, since);
     return { type: 'whaticket', path, ticket, since, existing };
   }
@@ -187,6 +256,33 @@ async function deliver(env, order, target) {
     if (!result.ok || !result.result?.message_id) throw Error('Telegram no confirmó el aviso');
     return ['sent', String(result.result.message_id)];
   }
+
+  if (target.type === 'zticket') {
+    const { path, ticket, since, existing } = target;
+    if (existing) return [existing.ack >= 1 ? 'already_sent' : 'review', existing.id];
+    if (ticket.whatsapp?.status !== 'CONNECTED') {
+      throw Error('Línea desconectada en ZTicket');
+    }
+    const response = await zticket(env, path + '/messages', {
+      body: message,
+      clientRequestId: 'cooper-' + order.id,
+    });
+    if (!response.ok) {
+      throw Error('ZTicket rechazó el envío (HTTP ' + response.status + ')');
+    }
+    const sentId = response.result?.id;
+    for (const delay of [1000, 4000, 10000, 20000, 30000]) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (sentId) {
+        const check = await zticket(env, '/messages/' + encodeURIComponent(sentId)).catch(() => null);
+        if (check?.ok && check.result?.ack >= 1) return ['sent', check.result.id];
+      }
+      const found = await findMessageZticket(env, path, since);
+      if (found?.ack >= 1) return ['sent', found.id];
+    }
+    throw Error('ZTicket recibió la solicitud. Revisar el chat antes de reenviar');
+  }
+
   const { path, ticket, since, existing } = target;
   if (existing) return [existing.ack >= 1 ? 'already_sent' : 'review', existing.id];
   let verifyPath = path;
@@ -270,7 +366,7 @@ export async function run(env, window, step) {
         channel = target.type;
         if (target.type === 'telegram' && !groupVerified) throw Error('Grupo de Telegram sin confirmar');
         if (step) {
-          attempted = target.type === 'whaticket' && !target.existing;
+          attempted = (target.type === 'whaticket' || target.type === 'zticket') && !target.existing;
           [state, detail] = await deliver(env, order, target);
         } else {
           [state, detail] = [target.existing ? 'already_present' : target.type, null];
@@ -278,7 +374,7 @@ export async function run(env, window, step) {
       } catch (error) {
         [state, detail] = ['review', error.message];
       }
-      if (step) await rpc(env, 'finish', { ...args, p_state: state, p_detail: detail });
+      if (step) await rpc(env, 'finish', { ...args, p_state: state, p_detail: detail, p_channel: channel });
       return {
         code: order.code, day: order.day, customer: order.customer,
         channel, state, detail, pause: attempted ? pauseMilliseconds() : 0,

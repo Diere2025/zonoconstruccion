@@ -6571,7 +6571,7 @@ export default function PedidosPage() {
                               type="url"
                               value={whaticketLink || ""}
                               onChange={e => setWhaticketLink(e.target.value)}
-                              placeholder="https://whaticket... o pegar enlace de conversación"
+                              placeholder="https://zticket.zono.com.ar/tickets/... o enlace de Whaticket"
                               className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white font-bold text-xs outline-none focus:ring-2 focus:ring-brand-500/10 focus:border-brand-500 transition-all text-slate-800 h-[36px]"
                             />
                           </div>
@@ -9663,7 +9663,7 @@ export default function PedidosPage() {
                     type="url"
                     value={whaticketLink}
                     onChange={(event) => setWhaticketLink(event.target.value)}
-                    placeholder="https://whaticket... o pegar enlace de conversación"
+                    placeholder="https://zticket.zono.com.ar/tickets/... o enlace de Whaticket"
                     autoFocus={!!selectedAdvertisingSourceId}
                     className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800 outline-none transition-all placeholder:font-medium placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/10"
                   />

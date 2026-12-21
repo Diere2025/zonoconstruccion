@@ -5,8 +5,12 @@ process.loadEnvFile('.env.local');
 const dir='output/route-sales',worker='zono-route-sales',account='b6174428e949acf36731604b99f1a5a1';
 fs.mkdirSync(dir,{recursive:true});
 async function cf(endpoint,method='GET',body){
- const config=fs.readFileSync(path.join(process.env.APPDATA,'xdg.config/.wrangler/config/default.toml'),'utf8');
- const token=config.match(/oauth_token\s*=\s*"([^"]+)"/)?.[1];if(!token)throw Error('Falta sesión Cloudflare');
+ let token=process.env.CLOUDFLARE_API_TOKEN;
+ if(!token&&process.env.APPDATA){
+  const config=fs.readFileSync(path.join(process.env.APPDATA,'xdg.config/.wrangler/config/default.toml'),'utf8');
+  token=config.match(/oauth_token\s*=\s*"([^"]+)"/)?.[1];
+ }
+ if(!token)throw Error('Falta sesión Cloudflare o CLOUDFLARE_API_TOKEN');
  const r=await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}${endpoint}`,{method,headers:{Authorization:'Bearer '+token,...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
  const d=await r.json();if(!d.success)throw Error('Cloudflare HTTP '+r.status);return d.result;
 }
@@ -15,7 +19,7 @@ async function database(apply){
  const db=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:10000});await db.connect();
  try{
   await db.query('begin');await db.query("set local lock_timeout='3s'");
-  for(const file of ['database/db_migration_20261104_route_sales.sql','database/db_migration_20261104_route_sale_numbering.sql','database/db_migration_20261205_route_sales_sources.sql']){
+  for(const file of ['database/db_migration_20261104_route_sales.sql','database/db_migration_20261104_route_sale_numbering.sql','database/db_migration_20261205_route_sales_sources.sql','database/db_migration_20261221_zticket_integration.sql']){
    const sql=fs.readFileSync(file,'utf8').replace(/^begin;\s*/,'').replace(/commit;\s*$/,'');
    await db.query(sql);
   }
@@ -58,8 +62,11 @@ async function main(){
  const {CRONS}=await import('../workers/route-sales/core.mjs');
  if(mode==='preflight'){
   const w=await fetch('https://api.whaticket.com/api/v1/me',{headers:{Authorization:'Bearer '+process.env.WHATICKET_AUDIT_TOKEN}});
+  const z=process.env.ZTICKET_INTEGRATION_TOKEN
+   ? await fetch(String(process.env.ZTICKET_BASE_URL||'https://zticket.zono.com.ar').replace(/\/+$/,'')+'/integration/v1/health',{headers:{Authorization:'Bearer '+process.env.ZTICKET_INTEGRATION_TOKEN}})
+   : null;
   const o=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+process.env.OPENAI_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4.1',store:false,input:'Return only OK.',max_output_tokens:16})});
-  const result={checkedAt:new Date().toISOString(),whaticket:w.status,openai:o.status,ready:w.ok&&o.ok};
+  const result={checkedAt:new Date().toISOString(),whaticket:w.status,zticket:z?z.status:null,openai:o.status,ready:w.ok&&(!z||z.ok)&&o.ok};
   fs.writeFileSync(dir+'/preflight.json',JSON.stringify(result,null,2));console.log(JSON.stringify(result));
   if(!result.ready)throw Error('No activar: APIs sin acceso');
   const db=new Client({connectionString:process.env.DATABASE_URL});await db.connect();try{
@@ -83,10 +90,17 @@ async function main(){
    const primary=(await db.query('select seller_name from route_sales_config where id=true')).rows[0]?.seller_name;
    if(!rows.some(row=>row.seller_name===primary))throw Error('La cuenta principal todavía no está habilitada para esta versión');
   }finally{await db.end();}
-  const code=require('esbuild').buildSync({entryPoints:['workers/route-sales/index.mjs'],bundle:true,format:'esm',platform:'browser',target:'es2022',write:false}).outputFiles[0].text;
-  const bindings=[{name:'CONTROL_TOKEN',type:'secret_text',text:control()},...['OPENAI_API_KEY','WHATICKET_AUDIT_TOKEN','LOGISTICS_TELEGRAM_BOT_TOKEN','SUPABASE_SERVICE_ROLE_KEY'].map(name=>({name,type:'secret_text',text:process.env[name]})),{name:'SUPABASE_URL',type:'plain_text',text:process.env.NEXT_PUBLIC_SUPABASE_URL}];
-  const form=new FormData();form.set('metadata',new Blob([JSON.stringify({main_module:'worker.mjs',compatibility_date:'2026-11-04',observability:{enabled:true},limits:{cpu_ms:300000},bindings})],{type:'application/json'}));form.set('worker.mjs',new Blob([code],{type:'application/javascript+module'}),'worker.mjs');
-  await cf(endpoint,'PUT',form);const sub=await cf('/workers/subdomain');await cf(endpoint+'/subdomain','POST',{enabled:true,previews_enabled:false});
+  const bindings=[{name:'SUPABASE_URL',type:'plain_text',text:process.env.NEXT_PUBLIC_SUPABASE_URL},{name:'ROUTE_SALES_UNSENT_FROM',type:'plain_text',text:'2026-12-03T03:00:00Z'},...(process.env.ZTICKET_INTEGRATION_TOKEN?[{name:'ZTICKET_BASE_URL',type:'plain_text',text:process.env.ZTICKET_BASE_URL||'https://zticket.zono.com.ar'}]:[])];
+  const form=new FormData();
+  form.set('metadata',new Blob([JSON.stringify({main_module:'index.mjs',compatibility_date:'2026-11-04',observability:{enabled:true},limits:{cpu_ms:300000},keep_bindings:['secret_text'],bindings})],{type:'application/json'}));
+  for(const mod of ['index.mjs','core.mjs','interpret.mjs']){
+   form.set(mod,new Blob([fs.readFileSync('workers/route-sales/'+mod,'utf8')],{type:'application/javascript+module'}),mod);
+  }
+  await cf(endpoint,'PUT',form);
+  if(process.env.ZTICKET_INTEGRATION_TOKEN){
+   await cf(endpoint+'/secrets','PUT',{name:'ZTICKET_INTEGRATION_TOKEN',type:'secret_text',text:process.env.ZTICKET_INTEGRATION_TOKEN});
+  }
+  const sub=await cf('/workers/subdomain');await cf(endpoint+'/subdomain','POST',{enabled:true,previews_enabled:false});
   const deployment={url:`https://${worker}.${sub.subdomain}.workers.dev`,at:new Date().toISOString()};fs.writeFileSync(dir+'/deployment.json',JSON.stringify(deployment,null,2));console.log(JSON.stringify(deployment));return;
  }
  if(mode==='activate'){

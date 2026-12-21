@@ -734,7 +734,7 @@ export async function POST(request: Request) {
       const normRawMedium = normalizeText(rawMedium);
       
       let resolvedMediumName = "Otro";
-      if (rawWhaticketLink && (rawWhaticketLink.toLowerCase().includes("whaticket") || rawWhaticketLink.startsWith("http"))) {
+      if (rawWhaticketLink && (rawWhaticketLink.toLowerCase().includes("whaticket") || rawWhaticketLink.toLowerCase().includes("zticket") || rawWhaticketLink.startsWith("http"))) {
         resolvedMediumName = "Whaticket";
       } else if (normRawMedium.includes("whatsapp business api")) {
         resolvedMediumName = "Whaticket";

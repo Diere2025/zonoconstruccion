@@ -217,3 +217,92 @@ test('formatReport formats dates in DD/MM and lists review reasons', () => {
   assert.match(text, /JS27953 \(14\/12\) · Daniel Martinez — ✅ Whaticket/);
   assert.match(text, /LK02078 \(15\/12\) · Seba Carrizo — ⚠️ Revisión: Error test/);
 });
+
+test('routes Cooper posventa via ZTicket for ZTicket links and legacy Whaticket links on active ZTicket lines, while keeping shadowMode on Whaticket', async t => {
+  const day = '2026-12-21';
+  const zDirectId = 'cccccccc-cccc-cccc-cccc-000000000001';
+  const legacyActiveId = 'cccccccc-cccc-cccc-cccc-000000000002';
+  const legacyShadowId = 'cccccccc-cccc-cccc-cccc-000000000003';
+  const orders = [
+    { id: zDirectId, code: 'JS29001', customer: 'Cliente ZTicket', seller: 'Jazmín', link: 'https://zticket.zono.com.ar/tickets/' + zDirectId, day },
+    { id: legacyActiveId, code: 'JS29002', customer: 'Cliente Migrado', seller: 'Jazmín', link: 'https://app.whaticket.com/tickets/' + legacyActiveId, day },
+    { id: legacyShadowId, code: 'JS29003', customer: 'Cliente Espejo', seller: 'Ludmila', link: 'https://app.whaticket.com/tickets/' + legacyShadowId, day },
+  ];
+  const zSent = new Map();
+  const wSent = new Map();
+  const finishedChannels = new Map();
+  let reportText = '';
+  t.mock.method(globalThis, 'setTimeout', callback => { queueMicrotask(callback); });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const parsed = new URL(url);
+    const body = options.body ? JSON.parse(options.body) : null;
+    if (parsed.pathname.endsWith('/rpc/cooper_posventa')) {
+      if (body.p_action === 'list') return Response.json(orders);
+      if (body.p_action === 'finish') finishedChannels.set(body.p_order, body.p_channel);
+      return Response.json(true);
+    }
+    if (parsed.hostname === 'api.telegram.org') {
+      reportText = body.text;
+      return Response.json({ ok: true, result: { message_id: 777 } });
+    }
+    if (parsed.hostname === 'zticket.zono.com.ar') {
+      if (parsed.pathname === `/integration/v1/tickets/${zDirectId}` || parsed.pathname === `/integration/v1/tickets/${legacyActiveId}`) {
+        const id = parsed.pathname.split('/').at(-1);
+        return Response.json({ id, isGroup: false, contact: { id: 'c1', number: '5491112345678' }, whatsapp: { id: 1, name: 'Linea 0399', status: 'CONNECTED', shadowMode: false, mirrorOnly: false, active: true } });
+      }
+      if (parsed.pathname === `/integration/v1/tickets/${legacyShadowId}`) {
+        return Response.json({ id: legacyShadowId, isGroup: false, contact: { id: 'c3', number: '5491188887777' }, whatsapp: { id: 4, name: 'Linea 8386', status: 'CONNECTED', shadowMode: true, mirrorOnly: false, active: false } });
+      }
+      if (parsed.pathname.endsWith('/messages')) {
+        const id = parsed.pathname.split('/')[4];
+        if (body) {
+          zSent.set(id, body.body);
+          return Response.json({ ok: true, id: 'zmsg-' + id, ticketId: id });
+        }
+        return Response.json({ messages: [], hasMoreBefore: false });
+      }
+      if (parsed.pathname.startsWith('/integration/v1/messages/zmsg-')) {
+        const msgId = parsed.pathname.split('/').at(-1);
+        return Response.json({ id: msgId, ack: 2, fromMe: true });
+      }
+    }
+    if (parsed.hostname === 'api.whaticket.com') {
+      if (parsed.pathname === `/api/v1/tickets/${legacyShadowId}`) {
+        return Response.json({ id: legacyShadowId, channel: 'WHATSAPP', contact: { id: 'c3', number: '5491188887777' } });
+      }
+      if (parsed.pathname === `/api/v1/tickets/${legacyShadowId}/messages`) {
+        if (body) {
+          wSent.set(legacyShadowId, body.body);
+          return Response.json({});
+        }
+        const text = wSent.get(legacyShadowId);
+        return Response.json({ messages: text ? [{ id: 'wmsg-3', body: text, ack: 2, fromMe: true, createdAt: day + 'T12:00:00.000Z' }] : [] });
+      }
+    }
+    throw Error('Unexpected fetch: ' + url);
+  });
+  const env = {
+    SUPABASE_URL: 'https://example.invalid',
+    CONTROL_TOKEN: 'test',
+    TELEGRAM_TOKEN: 'tg-test',
+    WHATICKET_TOKEN: 'w-tok',
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'z-tok',
+  };
+  const step = { do: (_, options, callback) => (callback ?? options)(), sleep: async () => {} };
+  const results = await run(env, { from: day, to: day }, step);
+  assert.deepEqual(results.map(r => [r.code, r.channel, r.state]), [
+    ['JS29001', 'zticket', 'sent'],
+    ['JS29002', 'zticket', 'sent'],
+    ['JS29003', 'whaticket', 'sent'],
+  ]);
+  assert.equal(zSent.size, 2);
+  assert.equal(wSent.size, 1);
+  assert.equal(finishedChannels.get(zDirectId), 'zticket');
+  assert.equal(finishedChannels.get(legacyActiveId), 'zticket');
+  assert.equal(finishedChannels.get(legacyShadowId), 'whaticket');
+  assert.match(reportText, /Enviados: 3 \(Whaticket: 1 · ZTicket: 2 · Telegram: 0\)/);
+  assert.match(reportText, /JS29001 \(21\/12\) · Cliente ZTicket — ✅ ZTicket/);
+  assert.match(reportText, /JS29002 \(21\/12\) · Cliente Migrado — ✅ ZTicket/);
+  assert.match(reportText, /JS29003 \(21\/12\) · Cliente Espejo — ✅ Whaticket/);
+});

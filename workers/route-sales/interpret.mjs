@@ -28,9 +28,20 @@ export async function interpret(env,{messages,existing,model},fetcher=fetch){
  return parsed.sales;
 }
 export async function transcribe(env,message,fetcher=fetch){
- const u=new URL(message.mediaUrl);const provider=/(^|\.)whaticket\.com$/.test(u.hostname)||(u.hostname==='storage.googleapis.com'&&u.pathname.startsWith('/whaticket-media/'));
+ const u=new URL(message.mediaUrl);
+ const zticketHost=(()=>{try{return new URL(env?.ZTICKET_BASE_URL||'https://zticket.zono.com.ar').hostname;}catch{return 'zticket.zono.com.ar';}})();
+ const isZticket=u.hostname===zticketHost&&u.pathname.startsWith('/public/');
+ const provider=/(^|\.)whaticket\.com$/.test(u.hostname)||(u.hostname==='storage.googleapis.com'&&u.pathname.startsWith('/whaticket-media/'))||isZticket;
  if(u.protocol!=='https:'||!provider)throw Error('Audio fuera del proveedor autorizado');
- const r=await fetcher(u,{signal:AbortSignal.timeout(25000),redirect:'manual'});if(!r.ok)throw Error('Audio inaccesible');
+ let r=await fetcher(u,{signal:AbortSignal.timeout(25000),redirect:'manual'});
+ if(isZticket&&[301,302,307,308].includes(r.status)){
+  const loc=r.headers.get('location');
+  let target;
+  try{target=new URL(loc);}catch{throw Error('Audio inaccesible');}
+  if(target.protocol!=='https:'||!/(^|\.)r2\.cloudflarestorage\.com$/.test(target.hostname))throw Error('Audio fuera del proveedor autorizado');
+  r=await fetcher(target,{signal:AbortSignal.timeout(25000),redirect:'manual'});
+ }
+ if(!r.ok)throw Error('Audio inaccesible');
  const size=Number(r.headers.get('content-length'));if(size>20_000_000)throw Error('Audio demasiado grande');
  const blob=await r.blob();if(blob.size>20_000_000)throw Error('Audio demasiado grande');
  const form=new FormData();form.set('file',blob,'audio.ogg');form.set('model','gpt-4o-mini-transcribe');form.set('language','es');

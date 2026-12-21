@@ -15,8 +15,8 @@ export function scheduledSlot(timestamp){
 export function isSaleConfirmation(message){
  return message.fromMe&&/(?:reserva ya est[aá] confirmada|pedido (?:qued[oó]|ya est[aá]|est[aá]) confirmad|(?:te|le) (?:dej[eo]|tom[eé]|cargu[eé]) (?:el |tu |su )?pedido (?:efectuado|confirmado|cargado|agendado))/i.test(message.body||'');
 }
-export function trackedTicket(ticket){
- return {ticket_id:ticket.id,tagged:(ticket.contact?.tags||[]).some(tag=>tag.name?.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase()==='nuevo cliente')};
+export function trackedTicket(ticket,provider='whaticket'){
+ return {ticket_id:ticket.id,tagged:(ticket.contact?.tags||ticket.tags||[]).some(tag=>tag.name?.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase()==='nuevo cliente'),provider};
 }
 export function dayAt(now=new Date()) {
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:TIME_ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
@@ -30,7 +30,9 @@ export function nextDeliveryDay(now=new Date()){
  return d.toISOString().slice(0,10);
 }
 export function displayDate(value){if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return 'A coordinar';return value.slice(8,10)+'/'+value.slice(5,7);}
-export function ticketId(link){try{const u=new URL(link);return u.origin==='https://app.whaticket.com'?u.pathname.match(/^\/tickets\/([a-f0-9-]{36})$/i)?.[1]||null:null;}catch{return null;}}
+export const CHAT_ORIGINS=new Set(['https://app.whaticket.com','https://zticket.zono.com.ar']);
+export function isZticketLink(link){try{return new URL(link).origin==='https://zticket.zono.com.ar';}catch{return false;}}
+export function ticketId(link){try{const u=new URL(link);return CHAT_ORIGINS.has(u.origin)?u.pathname.match(/^\/tickets\/([a-f0-9-]{36})$/i)?.[1]||null:null;}catch{return null;}}
 export function escape(value){return String(value||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/[\r\n]+/g,' ');}
 export function isDiscountItem(name,unitPrice){
  return (typeof unitPrice==='number'&&unitPrice<0)||/\b(?:descuento|bonificaci[oó]n)\b/i.test(String(name||''));
@@ -136,7 +138,8 @@ export function renderNotice(sale,now=new Date()){
  const number=Number.isSafeInteger(sale.notice_number)&&sale.notice_number>0?`${sale.notice_number}. `:'';
  const notice=`${sale.status==='cancelled'?'❌':icon} <b>${number}${escape(formatLocality(sale.locality))} · ${escape(compactSummary(sale.summary))}</b>\n${status} · 🚚 ${escape(deliveryLabel(sale,now))}`;
  if(sale.status==='loaded')return notice;
- const link=ticketId(sale.whaticket_link)?` · <a href="${escape(sale.whaticket_link)}">Abrir Whaticket</a>`:'';
+ const linkLabel=isZticketLink(sale.whaticket_link)?'Abrir ZTicket':'Abrir Whaticket';
+ const link=ticketId(sale.whaticket_link)?` · <a href="${escape(sale.whaticket_link)}">${linkLabel}</a>`:'';
  return `${notice}\n👤 ${escape(sale.seller_name)}${link}`;
 }
 export async function hash(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))).map(x=>x.toString(16).padStart(2,'0')).join('');}
