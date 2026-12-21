@@ -15,6 +15,7 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  Truck,
   XCircle,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
@@ -33,7 +34,7 @@ import {
 } from '@/components/postventa/types';
 import { canAnnulClaim } from '@/lib/postventa/claimAnnulment';
 
-type TabKey = 'en_evaluacion' | 'aceptado' | 'resuelto' | 'rechazado' | 'anulado' | 'garantias' | 'historico';
+type TabKey = 'en_evaluacion' | 'aceptado' | 'en_logistica' | 'resuelto' | 'rechazado' | 'anulado' | 'garantias' | 'historico';
 
 export default function PostventaPage() {
   const [activeTab, setActiveTab] = useState<TabKey>('en_evaluacion');
@@ -47,6 +48,7 @@ export default function PostventaPage() {
   const [counts, setCounts] = useState<ClaimsCounts>({
     en_evaluacion_erp: 0,
     aceptado_erp: 0,
+    en_logistica_erp: 0,
     resuelto_erp: 0,
     rechazado_erp: 0,
     anulado_erp: 0,
@@ -94,6 +96,7 @@ export default function PostventaPage() {
     if (
       param === 'en_evaluacion' ||
       param === 'aceptado' ||
+      param === 'en_logistica' ||
       param === 'resuelto' ||
       param === 'rechazado' ||
       param === 'anulado' ||
@@ -218,7 +221,8 @@ export default function PostventaPage() {
   const tabs: Array<{ key: TabKey; label: string; count?: number; tone: string }> = [
     { key: 'en_evaluacion', label: '1. En evaluación', count: counts.en_evaluacion_erp, tone: 'amber' },
     { key: 'aceptado', label: '2. Aceptados · Por cargar', count: counts.aceptado_erp, tone: 'blue' },
-    { key: 'resuelto', label: '3. Resueltos', count: counts.resuelto_erp, tone: 'emerald' },
+    { key: 'en_logistica', label: '3. En logística', count: counts.en_logistica_erp, tone: 'indigo' },
+    { key: 'resuelto', label: '4. Resueltos', count: counts.resuelto_erp, tone: 'emerald' },
     { key: 'rechazado', label: 'Rechazados', count: counts.rechazado_erp, tone: 'red' },
     { key: 'anulado', label: 'Anulados', count: counts.anulado_erp, tone: 'slate' },
     { key: 'garantias', label: 'Garantías fábrica', count: warrantyClaims.length, tone: 'slate' },
@@ -243,7 +247,7 @@ export default function PostventaPage() {
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">Centro de Reclamos y Postventa</h1>
             <p className="text-sm text-slate-500">
-              Flujo unificado en 3 pasos con respaldo automático en planilla y aviso a Telegram.
+              Flujo unificado desde la apertura con fotos hasta la entrega del cambio, con respaldo en planilla y aviso a Telegram.
             </p>
           </div>
 
@@ -283,8 +287,8 @@ export default function PostventaPage() {
           </div>
         </div>
 
-        {/* Guía visual del flujo en 3 etapas */}
-        <div className="mt-5 grid grid-cols-1 gap-3 border-t border-slate-100 pt-5 md:grid-cols-3">
+        {/* Guía visual del flujo en 4 etapas */}
+        <div className="mt-5 grid grid-cols-1 gap-3 border-t border-slate-100 pt-5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex items-start gap-3 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3.5">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-bold text-white">
               1
@@ -292,7 +296,7 @@ export default function PostventaPage() {
             <div>
               <div className="text-xs font-bold text-slate-900">Abrir reclamo (con fotos)</div>
               <p className="text-[11px] text-slate-600">
-                Vendedoras cargan pedido, descripción y fotos. Se asigna <strong>RECxxxx</strong>, se respalda en Sheets y se avisa en Telegram.
+                Se carga pedido, descripción y fotos. Asigna <strong>RECxxxx</strong>, respalda en Sheets y avisa en Telegram.
               </p>
             </div>
           </div>
@@ -304,19 +308,31 @@ export default function PostventaPage() {
             <div>
               <div className="text-xs font-bold text-slate-900">Evaluación (Aceptar / Rechazar)</div>
               <p className="text-[11px] text-slate-600">
-                Administración, Logística o Admin revisan las fotos y deciden si procede y qué resolución corresponde.
+                Administración, Logística o Admin deciden si procede. Si se rechaza, se cierra en <strong>Rechazados</strong>.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-3 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+              3
+            </span>
+            <div>
+              <div className="text-xs font-bold text-slate-900">En logística (CAMB)</div>
+              <p className="text-[11px] text-slate-600">
+                Al cargar el cambio se genera el <strong>CAMB</strong> y queda aquí hasta que Logística confirme la entrega.
               </p>
             </div>
           </div>
 
           <div className="flex items-start gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">
-              3
+              4
             </span>
             <div>
-              <div className="text-xs font-bold text-slate-900">Cargar cambio / devolución</div>
+              <div className="text-xs font-bold text-slate-900">Resuelto / Entregado</div>
               <p className="text-[11px] text-slate-600">
-                Recién cuando se acepta, se carga el cambio/devolución/garantía y se genera el pedido logístico <strong>CAMB</strong>.
+                Pasa automáticamente aquí cuando se entrega el <strong>CAMB</strong> (o directo si es bonificación sin logística).
               </p>
             </div>
           </div>
@@ -363,7 +379,9 @@ export default function PostventaPage() {
                             ? 'bg-amber-200 text-amber-900'
                             : t.tone === 'blue' && t.count > 0
                               ? 'bg-blue-200 text-blue-900'
-                              : 'bg-slate-200 text-slate-700'
+                              : t.tone === 'indigo' && t.count > 0
+                                ? 'bg-indigo-200 text-indigo-900'
+                                : 'bg-slate-200 text-slate-700'
                       }`}
                     >
                       {t.count}
@@ -413,6 +431,22 @@ export default function PostventaPage() {
                       Los reclamos aprobados en la Etapa 2 aparecerán aquí listos para cargar el cambio o devolución.
                     </p>
                   </>
+                ) : activeTab === 'en_logistica' ? (
+                  <>
+                    <Truck className="mx-auto h-9 w-9 text-indigo-400" />
+                    <h3 className="text-sm font-bold text-slate-800">No hay cambios pendientes de entrega</h3>
+                    <p className="text-xs text-slate-500">
+                      Los reclamos con pedido <strong>CAMB</strong> generado aparecerán aquí hasta que Logística confirme la entrega.
+                    </p>
+                  </>
+                ) : activeTab === 'resuelto' ? (
+                  <>
+                    <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-400" />
+                    <h3 className="text-sm font-bold text-slate-800">Sin reclamos resueltos todavía</h3>
+                    <p className="text-xs text-slate-500">
+                      Aquí figuran los reclamos cuyo cambio ya fue entregado al cliente o las bonificaciones/devoluciones cerradas sin logística.
+                    </p>
+                  </>
                 ) : activeTab === 'rechazado' ? (
                   <>
                     <XCircle className="mx-auto h-9 w-9 text-slate-300" />
@@ -446,7 +480,11 @@ export default function PostventaPage() {
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-bold text-slate-900">{claim.claim_code}</span>
-                          <StageBadge stage={claim.workflow_stage} statusText={claim.status} />
+                          <StageBadge
+                            stage={claim.effective_stage || claim.workflow_stage}
+                            statusText={claim.status}
+                            hasExchangeOrder={Boolean(claim.exchange_order_id || claim.exchange_order_code)}
+                          />
                           {claim.order_code && (
                             <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
                               Pedido {claim.order_code}
@@ -456,6 +494,7 @@ export default function PostventaPage() {
                             <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-700 border border-indigo-200">
                               {claim.exchange_order_code}
                               {claim.exchange_order_status ? ` · ${claim.exchange_order_status}` : ''}
+                              {claim.exchange_delivered_date ? ` (${formatDateCalendar(claim.exchange_delivered_date)})` : ''}
                             </span>
                           )}
                           <span className="text-[11px] text-slate-400">
@@ -665,7 +704,9 @@ export default function PostventaPage() {
         onClose={() => setResolvingClaim(null)}
         onResolved={(updated, meta) => {
           setResolvingClaim(null);
-          loadClaims(activeTab, searchQuery, true);
+          const nextTab: TabKey = meta.exchangeOrderCode ? 'en_logistica' : 'resuelto';
+          setActiveTab(nextTab);
+          loadClaims(nextTab, searchQuery, true);
           loadAuxData();
           const opSync = meta.operationalSheetsSync;
           const syncedTargets: string[] = [];
@@ -677,9 +718,9 @@ export default function PostventaPage() {
               ? ` (revisar respaldo planillas: ${opSync.central?.message || opSync.deliveriesCurrent?.message || 'error'})`
               : '';
           showToastMessage(
-            `Resolución de ${updated.claim_code} cargada con éxito${
-              meta.exchangeOrderCode ? ` (${meta.exchangeOrderCode} generado${sheetsNote})` : ''
-            }.`
+            meta.exchangeOrderCode
+              ? `Resolución de ${updated.claim_code} cargada (${meta.exchangeOrderCode} en logística${sheetsNote}). Pasará a Resueltos al entregarse.`
+              : `Resolución de ${updated.claim_code} finalizada con éxito.`
           );
         }}
       />

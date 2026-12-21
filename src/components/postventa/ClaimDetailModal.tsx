@@ -96,15 +96,18 @@ export default function ClaimDetailModal({
   const affectedItems = Array.isArray(claim.affected_items) ? claim.affected_items : [];
   const allowAnnul = canAnnulClaim(claim, { userId: currentUserId, isAdmin });
   const annulValidation = validateAnnulmentReason(annulReason);
+  const effectiveStage = claim.effective_stage || claim.workflow_stage;
 
   const stageStep =
-    claim.workflow_stage === 'en_evaluacion'
+    effectiveStage === 'en_evaluacion'
       ? 1
-      : claim.workflow_stage === 'aceptado'
+      : effectiveStage === 'aceptado'
         ? 2
-        : claim.workflow_stage === 'resuelto'
+        : effectiveStage === 'en_logistica'
           ? 3
-          : 2;
+          : effectiveStage === 'resuelto'
+            ? 4
+            : 2;
 
   async function handleConfirmDecision(e: React.FormEvent) {
     e.preventDefault();
@@ -266,7 +269,11 @@ export default function ClaimDetailModal({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-sm font-bold text-slate-900">{claim.claim_code}</span>
-              <StageBadge stage={claim.workflow_stage} statusText={claim.status} />
+              <StageBadge
+                stage={effectiveStage}
+                statusText={claim.status}
+                hasExchangeOrder={Boolean(claim.exchange_order_id || claim.exchange_order_code)}
+              />
               {claim.source === 'sheet_backfill' && (
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
                   Histórico planilla
@@ -297,8 +304,8 @@ export default function ClaimDetailModal({
           </button>
         </div>
 
-        {/* 3-Step Visual Stepper */}
-        <div className="grid grid-cols-3 border-b border-slate-100 bg-slate-50/70 px-6 py-3 text-xs">
+        {/* 4-Step Visual Stepper */}
+        <div className="grid grid-cols-2 gap-y-2 border-b border-slate-100 bg-slate-50/70 px-6 py-3 text-xs sm:grid-cols-4">
           <div className="flex items-center gap-2">
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-[11px] font-bold text-white">
               1
@@ -312,9 +319,9 @@ export default function ClaimDetailModal({
           <div className="flex items-center gap-2">
             <span
               className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                claim.workflow_stage === 'anulado'
+                effectiveStage === 'anulado'
                   ? 'bg-slate-500 text-white'
-                  : claim.workflow_stage === 'rechazado'
+                  : effectiveStage === 'rechazado'
                     ? 'bg-red-600 text-white'
                     : stageStep >= 2
                       ? 'bg-emerald-600 text-white'
@@ -325,16 +332,16 @@ export default function ClaimDetailModal({
             </span>
             <div>
               <div className="font-semibold text-slate-800">
-                {claim.workflow_stage === 'anulado'
+                {effectiveStage === 'anulado'
                   ? 'Anulado'
-                  : claim.workflow_stage === 'rechazado'
+                  : effectiveStage === 'rechazado'
                     ? 'Rechazado'
                     : stageStep >= 2
                       ? 'Aceptado'
                       : 'En evaluación'}
               </div>
               <div className="text-[11px] text-slate-500">
-                {claim.workflow_stage === 'anulado'
+                {effectiveStage === 'anulado'
                   ? claim.annulled_by_name || 'Anulado'
                   : claim.decided_by_name
                     ? claim.decided_by_name
@@ -346,29 +353,77 @@ export default function ClaimDetailModal({
           <div className="flex items-center gap-2">
             <span
               className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                claim.workflow_stage === 'resuelto'
+                effectiveStage === 'resuelto'
                   ? 'bg-emerald-600 text-white'
-                  : claim.workflow_stage === 'aceptado'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-200 text-slate-500'
+                  : effectiveStage === 'en_logistica'
+                    ? 'bg-indigo-600 text-white'
+                    : effectiveStage === 'aceptado'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-200 text-slate-500'
               }`}
             >
               3
             </span>
             <div>
               <div className="font-semibold text-slate-800">
-                {claim.workflow_stage === 'anulado'
-                  ? 'Sin resolución'
-                  : claim.workflow_stage === 'resuelto'
-                    ? 'Resolución cargada'
-                    : claim.workflow_stage === 'aceptado'
-                      ? 'Listo para cargar'
-                      : 'Cambio / Devolución'}
+                {effectiveStage === 'anulado' || effectiveStage === 'rechazado'
+                  ? 'Sin logística'
+                  : effectiveStage === 'en_logistica'
+                    ? 'En logística'
+                    : effectiveStage === 'resuelto'
+                      ? claim.exchange_order_code
+                        ? 'Cambio cargado'
+                        : 'Sin logística'
+                      : effectiveStage === 'aceptado'
+                        ? 'Listo para cargar'
+                        : 'Cambio / Dev.'}
               </div>
               <div className="text-[11px] text-slate-500">
-                {claim.workflow_stage === 'anulado'
+                {effectiveStage === 'anulado'
                   ? 'Reclamo anulado'
-                  : claim.exchange_order_code || (claim.workflow_stage === 'resuelto' ? 'Finalizado' : 'Requiere aceptación')}
+                  : effectiveStage === 'rechazado'
+                    ? 'Cerrado por rechazo'
+                    : claim.exchange_order_code
+                      ? `${claim.exchange_order_code}${claim.exchange_order_status ? ` · ${claim.exchange_order_status}` : ''}`
+                      : effectiveStage === 'resuelto'
+                        ? 'Resolución directa'
+                        : 'Requiere aceptación'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                effectiveStage === 'resuelto'
+                  ? 'bg-emerald-600 text-white'
+                  : effectiveStage === 'rechazado'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-slate-200 text-slate-500'
+              }`}
+            >
+              4
+            </span>
+            <div>
+              <div className="font-semibold text-slate-800">
+                {effectiveStage === 'resuelto'
+                  ? claim.exchange_order_code
+                    ? 'Entregado'
+                    : 'Resuelto'
+                  : effectiveStage === 'rechazado'
+                    ? 'Cerrado'
+                    : 'Entrega / Cierre'}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {effectiveStage === 'resuelto'
+                  ? claim.exchange_delivered_date
+                    ? formatDateCalendar(claim.exchange_delivered_date)
+                    : 'Finalizado'
+                  : effectiveStage === 'en_logistica'
+                    ? 'Pendiente entrega'
+                    : effectiveStage === 'rechazado'
+                      ? 'Rechazado'
+                      : 'Pendiente'}
               </div>
             </div>
           </div>
@@ -455,14 +510,40 @@ export default function ClaimDetailModal({
             </div>
           )}
 
-          {/* Callout cuando ya fue Resuelto */}
-          {claim.workflow_stage === 'resuelto' && (
+          {/* Callout cuando está En logística (CAMB pendiente de entrega) */}
+          {effectiveStage === 'en_logistica' && (
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-1">
+              <div className="text-sm font-bold text-indigo-950">
+                🚚 Cambio cargado · En logística pendiente de entrega
+                {claim.exchange_order_code ? ` (${claim.exchange_order_code})` : ''}
+              </div>
+              <p className="text-xs text-indigo-900/85">
+                {claim.exchange_order_status ? `Estado actual del pedido: ${claim.exchange_order_status}. ` : ''}
+                Pasará automáticamente a <strong>Resueltos</strong> cuando Logística confirme la entrega al cliente.
+              </p>
+              <p className="text-[11px] text-indigo-800/80">
+                {claim.decision_type ? `Tipo: ${decisionTypeLabel(claim.decision_type)}. ` : ''}
+                {claim.resolved_by_name ? `Cargó ${claim.resolved_by_name}` : ''}
+                {claim.resolved_at ? ` el ${formatDateTimeAR(claim.resolved_at)}` : ''}.
+              </p>
+              {claim.decision_notes && (
+                <p className="text-xs text-indigo-900/80">Nota de decisión: {claim.decision_notes}</p>
+              )}
+            </div>
+          )}
+
+          {/* Callout cuando ya fue Resuelto / Entregado */}
+          {effectiveStage === 'resuelto' && (
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-1">
               <div className="text-sm font-bold text-emerald-900">
-                ✓ Resolución cargada y finalizada
-                {claim.exchange_order_code ? ` · Pedido logístico ${claim.exchange_order_code}` : ''}
+                {claim.exchange_order_code
+                  ? `✓ Cambio entregado y reclamo resuelto · ${claim.exchange_order_code}`
+                  : '✓ Resolución cargada y finalizada'}
               </div>
               <p className="text-xs text-emerald-800">
+                {claim.exchange_delivered_date
+                  ? `Entregado el ${formatDateCalendar(claim.exchange_delivered_date)}. `
+                  : ''}
                 {claim.decision_type ? `Tipo: ${decisionTypeLabel(claim.decision_type)}. ` : ''}
                 {claim.resolved_by_name ? `Cargó ${claim.resolved_by_name}` : ''}
                 {claim.resolved_at ? ` el ${formatDateTimeAR(claim.resolved_at)}` : ''}.
@@ -910,7 +991,15 @@ export default function ClaimDetailModal({
   );
 }
 
-export function StageBadge({ stage, statusText }: { stage: string; statusText?: string }) {
+export function StageBadge({
+  stage,
+  statusText,
+  hasExchangeOrder = false,
+}: {
+  stage: string;
+  statusText?: string;
+  hasExchangeOrder?: boolean;
+}) {
   if (stage === 'en_evaluacion') {
     return (
       <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
@@ -922,6 +1011,13 @@ export function StageBadge({ stage, statusText }: { stage: string; statusText?: 
     return (
       <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800">
         {statusText && statusText.startsWith('Aceptado') ? statusText : 'Aceptado · Por cargar'}
+      </span>
+    );
+  }
+  if (stage === 'en_logistica') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+        En logística · Pendiente de entrega
       </span>
     );
   }
@@ -941,7 +1037,7 @@ export function StageBadge({ stage, statusText }: { stage: string; statusText?: 
   }
   return (
     <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-      Resuelto
+      {hasExchangeOrder ? 'Resuelto · Entregado' : 'Resuelto'}
     </span>
   );
 }

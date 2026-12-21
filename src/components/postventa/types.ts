@@ -1,4 +1,5 @@
 export type WorkflowStage = 'en_evaluacion' | 'aceptado' | 'rechazado' | 'resuelto' | 'anulado';
+export type EffectiveClaimStage = 'en_evaluacion' | 'aceptado' | 'en_logistica' | 'resuelto' | 'rechazado' | 'anulado';
 export type DecisionType = 'cambio' | 'devolucion' | 'garantia' | 'despacho' | 'bonificacion';
 export type ClaimCategory =
   | 'falla_producto'
@@ -37,6 +38,7 @@ export interface CustomerClaimRecord {
   seller_name?: string;
   status: string;
   workflow_stage: WorkflowStage;
+  effective_stage?: EffectiveClaimStage;
   claim_category?: string;
   affected_items?: AffectedItem[];
   attachments?: string[];
@@ -58,6 +60,7 @@ export interface CustomerClaimRecord {
   exchange_order_id?: string | null;
   exchange_order_code?: string;
   exchange_order_status?: string | null;
+  exchange_delivered_date?: string | null;
   resolved_by?: string | null;
   resolved_by_name?: string;
   resolved_at?: string | null;
@@ -114,6 +117,7 @@ export interface OrderSearchResult {
 export interface ClaimsCounts {
   en_evaluacion_erp: number;
   aceptado_erp: number;
+  en_logistica_erp: number;
   resuelto_erp: number;
   rechazado_erp: number;
   anulado_erp: number;

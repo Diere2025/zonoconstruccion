@@ -12,6 +12,10 @@ import {
   evaluateClaimAnnulmentPermission,
   validateAnnulmentReason,
 } from '@/lib/postventa/claimAnnulment';
+import {
+  resolveEffectiveClaimStage,
+  type ExchangeDeliverySnapshot,
+} from '@/lib/postventa/claimLifecycle';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -462,7 +466,11 @@ export async function GET(req: Request) {
       query = query.eq('source', sourceFilter);
     }
     if (stage && stage !== 'all') {
-      query = query.eq('workflow_stage', stage);
+      if (stage === 'en_logistica' || stage === 'resuelto') {
+        query = query.eq('workflow_stage', 'resuelto');
+      } else {
+        query = query.eq('workflow_stage', stage);
+      }
     }
     if (search) {
       const safe = search.replace(/[,()]/g, ' ').trim();
@@ -475,55 +483,115 @@ export async function GET(req: Request) {
       query,
       supabaseAdmin
         .from('customer_claims')
-        .select('workflow_stage, source'),
+        .select('workflow_stage, source, exchange_order_id'),
       getClaimsTelegramConfig(),
     ]);
 
     if (claimsRes.error) throw claimsRes.error;
 
+    const claimRows = (claimsRes.data || []) as Array<
+      Record<string, unknown> & {
+        workflow_stage?: string | null;
+        exchange_order_id?: string | null;
+      }
+    >;
+    const countRows = (countRes.data || []) as Array<{
+      workflow_stage?: string | null;
+      source?: string | null;
+      exchange_order_id?: string | null;
+    }>;
+
+    // Enriquecer estado y entrega real de todos los pedidos logísticos CAMB vinculados
+    const allExchangeOrderIds = Array.from(
+      new Set(
+        [...claimRows.map(c => c.exchange_order_id), ...countRows.map(c => c.exchange_order_id)].filter(
+          (id): id is string => Boolean(id)
+        )
+      )
+    );
+
+    const exchangeSnapshotMap = new Map<string, ExchangeDeliverySnapshot & { legacy_code?: string }>();
+    if (allExchangeOrderIds.length > 0) {
+      const [{ data: exOrders }, { data: exDeliveries }] = await Promise.all([
+        supabaseAdmin
+          .from('orders')
+          .select('id, legacy_code, status')
+          .in('id', allExchangeOrderIds),
+        supabaseAdmin
+          .from('deliveries')
+          .select('order_id, status, real_delivery_date')
+          .in('order_id', allExchangeOrderIds),
+      ]);
+      for (const eo of exOrders || []) {
+        exchangeSnapshotMap.set(eo.id, {
+          orderStatus: eo.status,
+          legacy_code: eo.legacy_code,
+          deliveryStatuses: [],
+          deliveredDate: null,
+        });
+      }
+      for (const del of exDeliveries || []) {
+        const snap = exchangeSnapshotMap.get(del.order_id) || {
+          orderStatus: null,
+          deliveryStatuses: [],
+          deliveredDate: null,
+        };
+        snap.deliveryStatuses = [...(snap.deliveryStatuses || []), String(del.status || '')];
+        if (String(del.status || '').trim().toLowerCase() === 'entregado' && del.real_delivery_date) {
+          const day = String(del.real_delivery_date).slice(0, 10);
+          if (!snap.deliveredDate || day > snap.deliveredDate) {
+            snap.deliveredDate = day;
+          }
+        }
+        exchangeSnapshotMap.set(del.order_id, snap);
+      }
+    }
+
     const counts = {
       en_evaluacion_erp: 0,
       aceptado_erp: 0,
+      en_logistica_erp: 0,
       resuelto_erp: 0,
       rechazado_erp: 0,
       anulado_erp: 0,
       erp_total: 0,
       historico_total: 0,
     };
-    for (const row of countRes.data || []) {
+    for (const row of countRows) {
       if (row.source === 'erp') {
         counts.erp_total += 1;
-        if (row.workflow_stage === 'en_evaluacion') counts.en_evaluacion_erp += 1;
-        else if (row.workflow_stage === 'aceptado') counts.aceptado_erp += 1;
-        else if (row.workflow_stage === 'resuelto') counts.resuelto_erp += 1;
-        else if (row.workflow_stage === 'rechazado') counts.rechazado_erp += 1;
-        else if (row.workflow_stage === 'anulado') counts.anulado_erp += 1;
+        const eff = resolveEffectiveClaimStage(
+          row,
+          row.exchange_order_id ? exchangeSnapshotMap.get(row.exchange_order_id) : null
+        );
+        if (eff === 'en_evaluacion') counts.en_evaluacion_erp += 1;
+        else if (eff === 'aceptado') counts.aceptado_erp += 1;
+        else if (eff === 'en_logistica') counts.en_logistica_erp += 1;
+        else if (eff === 'resuelto') counts.resuelto_erp += 1;
+        else if (eff === 'rechazado') counts.rechazado_erp += 1;
+        else if (eff === 'anulado') counts.anulado_erp += 1;
       } else {
         counts.historico_total += 1;
       }
     }
 
-    // Enriquecer estado del pedido logístico CAMB si existe
-    const claimRows = (claimsRes.data || []) as Array<Record<string, unknown> & { exchange_order_id?: string | null }>;
-    const exchangeOrderIds = claimRows
-      .map(c => c.exchange_order_id)
-      .filter((id): id is string => Boolean(id));
-
-    const exchangeOrderStatusMap = new Map<string, { status: string; legacy_code: string }>();
-    if (exchangeOrderIds.length > 0) {
-      const { data: exOrders } = await supabaseAdmin
-        .from('orders')
-        .select('id, legacy_code, status')
-        .in('id', exchangeOrderIds);
-      for (const eo of exOrders || []) {
-        exchangeOrderStatusMap.set(eo.id, { status: eo.status, legacy_code: eo.legacy_code });
-      }
-    }
-
-    const enrichedClaims = claimRows.map(c => ({
-      ...c,
-      exchange_order_status: c.exchange_order_id ? exchangeOrderStatusMap.get(c.exchange_order_id)?.status || null : null,
-    }));
+    const enrichedClaims = claimRows
+      .map(c => {
+        const snap = c.exchange_order_id ? exchangeSnapshotMap.get(c.exchange_order_id) : null;
+        const effectiveStage = resolveEffectiveClaimStage(c, snap);
+        return {
+          ...c,
+          effective_stage: effectiveStage,
+          exchange_order_status: snap?.orderStatus || null,
+          exchange_delivered_date: snap?.deliveredDate || null,
+        };
+      })
+      .filter(c => {
+        if (stage === 'en_logistica' || stage === 'resuelto') {
+          return c.effective_stage === stage;
+        }
+        return true;
+      });
 
     return NextResponse.json({
       success: true,
@@ -1609,11 +1677,11 @@ export async function PATCH(req: Request) {
         }));
       }
 
-      // 4. Actualizar customer_claims a Resuelto
+      // 4. Actualizar customer_claims (si genera CAMB queda en logística hasta la entrega física; si no, queda Resuelto directo)
       const passedToSheets = Boolean(
         operationalSheetsSync?.central?.success || operationalSheetsSync?.deliveriesCurrent?.success
       );
-      const finalStatus = exchangeOrderCode ? `Resuelto (${exchangeOrderCode})` : 'Resuelto';
+      const finalStatus = exchangeOrderCode ? `En logística (${exchangeOrderCode})` : 'Resuelto';
       const reclamosSheetStatus = passedToSheets ? '🔹 Pasado' : 'Resuelto';
       const detailWithResolution = [
         existing.detail,
@@ -1659,7 +1727,12 @@ export async function PATCH(req: Request) {
 
       return NextResponse.json({
         success: true,
-        claim: updated,
+        claim: {
+          ...updated,
+          effective_stage: exchangeOrderId ? 'en_logistica' : 'resuelto',
+          exchange_order_status: exchangeOrderId ? 'Listo para Entregar' : null,
+          exchange_delivered_date: null,
+        },
         returnExchangeId,
         exchangeOrderCode,
         sheetSync,

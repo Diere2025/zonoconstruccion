@@ -53,7 +53,8 @@ test('Unified Postventa page and modular 3-stage components are wired cleanly wi
   assert.match(page, /TelegramConfigModal/);
   assert.match(page, /1\. En evaluación/);
   assert.match(page, /2\. Aceptados · Por cargar/);
-  assert.match(page, /3\. Resueltos/);
+  assert.match(page, /3\. En logística/);
+  assert.match(page, /4\. Resueltos/);
 
   const typesFile = fs.readFileSync(path.join(root, 'src/components/postventa/types.ts'), 'utf8');
   assert.match(typesFile, /America\/Argentina\/Buenos_Aires/);
@@ -63,4 +64,50 @@ test('Unified Postventa page and modular 3-stage components are wired cleanly wi
   assert.match(nav, /Reclamos y Postventa/);
   assert.match(nav, /Evaluar Reclamos Pendientes/);
   assert.match(nav, /allowedRoles:\s*\['admin',\s*'administracion',\s*'logistica'\]/);
+});
+
+test('claimLifecycle keeps CAMB claims in en_logistica until delivery is confirmed and closes non-logistics or rejected claims', () => {
+  const ts = require('typescript');
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(root, 'src/lib/postventa/claimLifecycle.ts'), 'utf8');
+  const exportsObj = {};
+  vm.runInNewContext(
+    ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
+    { exports: exportsObj }
+  );
+  const { resolveEffectiveClaimStage, isExchangeOrderDelivered } = exportsObj;
+
+  assert.equal(resolveEffectiveClaimStage({ workflow_stage: 'en_evaluacion', exchange_order_id: null }), 'en_evaluacion');
+  assert.equal(resolveEffectiveClaimStage({ workflow_stage: 'aceptado', exchange_order_id: null }), 'aceptado');
+  assert.equal(resolveEffectiveClaimStage({ workflow_stage: 'rechazado', exchange_order_id: null }), 'rechazado');
+  assert.equal(resolveEffectiveClaimStage({ workflow_stage: 'anulado', exchange_order_id: null }), 'anulado');
+
+  // Bonificación / devolución sin CAMB -> Resuelto directo
+  assert.equal(resolveEffectiveClaimStage({ workflow_stage: 'resuelto', exchange_order_id: null }), 'resuelto');
+
+  // CAMB generado pero todavía en logística (Listo para Entregar / pendiente_ruteo / En Ruta) -> en_logistica
+  assert.equal(
+    resolveEffectiveClaimStage(
+      { workflow_stage: 'resuelto', exchange_order_id: 'ord-1' },
+      { orderStatus: 'Listo para Entregar', deliveryStatuses: ['pendiente_ruteo'] }
+    ),
+    'en_logistica'
+  );
+  assert.equal(
+    resolveEffectiveClaimStage(
+      { workflow_stage: 'resuelto', exchange_order_id: 'ord-1' },
+      { orderStatus: 'En Ruta', deliveryStatuses: ['en_camino'] }
+    ),
+    'en_logistica'
+  );
+
+  // CAMB entregado por delivery o por orders.status -> resuelto
+  assert.equal(isExchangeOrderDelivered({ orderStatus: 'Listo para Entregar', deliveryStatuses: ['entregado'] }), true);
+  assert.equal(
+    resolveEffectiveClaimStage(
+      { workflow_stage: 'resuelto', exchange_order_id: 'ord-1' },
+      { orderStatus: 'Entregado', deliveryStatuses: ['entregado'], deliveredDate: '2026-12-20' }
+    ),
+    'resuelto'
+  );
 });
