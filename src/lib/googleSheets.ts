@@ -324,7 +324,7 @@ function normalizeCategoryForSheet(cat?: string | null, items: SheetOrderItem[] 
   if (VALID_SHEET_CATEGORIES.includes(c)) return c;
   if (c.includes('TERMO')) return 'TERMOTANQUES';
   if (c.includes('INSTALACI')) return 'INSTALACIÓN BIOFORT';
-  if (c.includes('BIO')) return 'BIODIGESTOR';
+  if (/\bBIO/.test(c)) return 'BIODIGESTOR';
   if (c.includes('BASE')) return 'BASE';
   if (c.includes('TANQUE')) return 'TANQUES';
   if (c.includes('ROLLO') || c.includes('ASFALT') || c.includes('MEMBRANA')) return 'ROLLO MEMBRANA';

@@ -97,7 +97,7 @@ async function authorizeClaimsUser(req: Request): Promise<AuthContext | { ok: fa
   }
   const emailLower = (authData.user.email || seller.email || '').toLowerCase();
   const isAdmin = roleSet.has('admin') || ADMIN_EMAILS.has(emailLower);
-  const canEvaluate = isAdmin || roleSet.has('administracion') || roleSet.has('logistica');
+  const canEvaluate = isAdmin || roleSet.has('administracion') || roleSet.has('logistica') || roleSet.has('compras');
 
   return {
     ok: true,
@@ -1724,7 +1724,7 @@ export async function PATCH(req: Request) {
 
       // Verificar caja abierta SOLO si realmente hay movimiento de caja en efectivo / egreso
       let openRegister: { id: string; expected_balance_ars?: number | null } | null = null;
-      let paymentMethodName = 'Postventa';
+      let paymentMethodName = '';
       if (paymentMethodId) {
         const { data: pm } = await supabaseAdmin
           .from('payment_methods')
@@ -2032,6 +2032,22 @@ export async function PATCH(req: Request) {
                 unitPrice: 0,
               }));
 
+        const origSheetData = await loadOrderSheetEnrichment(orderRow?.id || existing.order_id, []);
+        const inferredSheetCategory =
+          origSheetData.orderCategory ||
+          sheetItems.map(i => i.name).join(' ') ||
+          existing.product_type ||
+          'OTRO';
+        // En cambios sin diferencia económica, dejar Tipo de Pago vacío (o Contado si vino explícito) para evitar #N/A o recargos indebidos en planillas.
+        const rawOrigPayment = paymentMethodName || origSheetData.paymentMethod || existing.payment_method || '';
+        const safeSheetPaymentMethod =
+          differenceAmount === 0
+            ? (/^(contado|efectivo\s*\/\s*transferencia)$/i.test(rawOrigPayment.trim()) ? 'Contado' : '')
+            : rawOrigPayment;
+        const rawSaleOrigin = origSheetData.adSource || existing.sale_origin || '';
+        const safeSheetSource = /^(vendedor_externo|reclamo\s*erp|erp|postventa)$/i.test(rawSaleOrigin.trim())
+          ? ''
+          : rawSaleOrigin;
         const targetLocality = existing.locality || orderRow?.locality || '';
         const sheetFreightHint =
           deliveryMode === 'retiro_deposito'
@@ -2047,17 +2063,17 @@ export async function PATCH(req: Request) {
           clientName: existing.customer_name || orderRow?.customer_name || 'Cliente',
           phonePrimary: existing.phone || '',
           phoneSecondary: existing.phone2 || '',
-          whaticketLink: existing.whaticket_link || '',
-          source: existing.sale_origin || 'Reclamo ERP',
+          whaticketLink: existing.whaticket_link || origSheetData.whaticketLink || '',
+          source: safeSheetSource,
           deliveryNotes,
-          medium: 'Postventa ERP',
+          medium: origSheetData.orderMedium || 'Whaticket',
           sellerName: existing.seller_name || auth.userName,
           status: 'Listo para Entregar',
           locality: targetLocality,
           address: existing.address || orderRow?.address || '',
           mapsLink: existing.maps_link || orderRow?.google_maps_link || '',
-          category: 'Reclamo / Cambio',
-          paymentMethod: paymentMethodName || existing.payment_method || '',
+          category: inferredSheetCategory,
+          paymentMethod: safeSheetPaymentMethod,
           identification: existing.dni_cuit || '',
           paymentStatus: sheetPaymentStatus,
           depositOrPaidAmount: paidCreditAmount,

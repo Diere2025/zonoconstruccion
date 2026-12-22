@@ -128,7 +128,7 @@ export const erpModules: ErpModule[] = [
   ] },
   { id: 'postventa', title: 'Postventa', description: 'Cambios, garantías y atención posterior a la venta.', icon: RefreshCw, links: [
     { id: "postventa-1", name: "Reclamos y Postventa", href: "/vendedores/postventa", icon: RefreshCw, allowedRoles: ['admin', 'seller', 'logistica', 'administracion', 'compras'] },
-    { id: "postventa-2", name: "Evaluar Reclamos Pendientes", href: "/vendedores/postventa?tab=en_evaluacion", icon: RefreshCw, allowedRoles: ['admin', 'administracion', 'logistica'] },
+    { id: "postventa-2", name: "Evaluar Reclamos Pendientes", href: "/vendedores/postventa?tab=en_evaluacion", icon: RefreshCw, allowedRoles: ['admin', 'administracion', 'logistica', 'compras'] },
   ] },
   { id: 'soporte', title: 'Soporte y Sistema', description: 'Incidencias, recursos, usuarios y configuración.', icon: Settings, links: [
     { id: "soporte-1", name: "Incidencias y Tickets", href: "/incidencias", icon: ClipboardList },

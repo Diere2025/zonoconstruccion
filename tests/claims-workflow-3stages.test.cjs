@@ -21,7 +21,7 @@ test('Claims 3-stage workflow migration v304 exists and defines workflow_stage, 
 test('Claims API enforces 3 stages, evaluator roles (admin/administracion/logistica), Telegram photo notifications, and Sheets sync on create/decide/resolve', () => {
   const route = fs.readFileSync(path.join(root, 'src/app/api/admin/claims/route.ts'), 'utf8');
   // Role enforcement
-  assert.match(route, /canEvaluate\s*=\s*isAdmin\s*\|\|\s*roleSet\.has\('administracion'\)\s*\|\|\s*roleSet\.has\('logistica'\)/);
+  assert.match(route, /canEvaluate\s*=\s*isAdmin\s*\|\|\s*roleSet\.has\('administracion'\)\s*\|\|\s*roleSet\.has\('logistica'\)\s*\|\|\s*roleSet\.has\('compras'\)/);
   assert.match(route, /if \(action === 'decide'\)/);
   assert.match(route, /if \(!auth\.canEvaluate\)/);
   // Stage guard: evaluators can approve+resolve in 1 step from en_evaluacion, or resolve from aceptado
@@ -69,7 +69,7 @@ test('Unified Postventa page and modular 3-stage components are wired cleanly wi
   const nav = fs.readFileSync(path.join(root, 'src/lib/erpNavigation.ts'), 'utf8');
   assert.match(nav, /Reclamos y Postventa/);
   assert.match(nav, /Evaluar Reclamos Pendientes/);
-  assert.match(nav, /allowedRoles:\s*\['admin',\s*'administracion',\s*'logistica'\]/);
+  assert.match(nav, /allowedRoles:\s*\['admin',\s*'administracion',\s*'logistica',\s*'compras'\]/);
 });
 
 test('claimLifecycle keeps CAMB claims in en_logistica until delivery is confirmed and closes non-logistics or rejected claims', () => {
