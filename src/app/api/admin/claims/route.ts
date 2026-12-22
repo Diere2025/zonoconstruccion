@@ -16,6 +16,13 @@ import {
   resolveEffectiveClaimStage,
   type ExchangeDeliverySnapshot,
 } from '@/lib/postventa/claimLifecycle';
+import {
+  buildApprovalClientMessage,
+  buildRejectionClientMessage,
+  recoveryDispositionLabel,
+  type DeliveryMode,
+  type RecoveryDisposition,
+} from '@/lib/postventa/claimMessages';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ckvbyfgsbjbfaqotmeld.supabase.co';
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -405,6 +412,143 @@ async function generateNextCambCode(): Promise<string> {
   return `CAMB${maxNum + 1}`;
 }
 
+async function generateNextProviderTicketCode(): Promise<string> {
+  const { data } = await supabaseAdmin
+    .from('warranty_claims')
+    .select('ticket_code')
+    .ilike('ticket_code', 'PROV-%')
+    .order('created_at', { ascending: false })
+    .limit(500);
+
+  let maxNum = 0;
+  for (const row of data || []) {
+    const m = String(row.ticket_code || '').toUpperCase().match(/^PROV-(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `PROV-${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+const VALID_RECOVERY_DISPOSITIONS = new Set<RecoveryDisposition>([
+  'pendiente',
+  'reingreso_stock',
+  'segunda_outlet',
+  'cambio_proveedor',
+  'fabrica_reparar',
+  'fabrica_perdida',
+  'fletero',
+  'perdida_empresa',
+  'sin_retiro',
+]);
+
+async function createOutletDraftForClaim(params: {
+  claimId: string;
+  claimCode: string;
+  exchangeOrderCode?: string | null;
+  productId?: string | null;
+  productName?: string | null;
+  defect: string;
+  attachments?: string[];
+  actorId: string;
+}): Promise<{ id: string; code: string } | null> {
+  const sourceKey = `claim:${params.claimCode}:${params.productId || 'general'}`;
+  const { data: existingUnit } = await supabaseAdmin
+    .from('outlet_units')
+    .select('id, code')
+    .eq('source_key', sourceKey)
+    .maybeSingle();
+  if (existingUnit?.id) return { id: existingUnit.id, code: existingUnit.code };
+
+  let name = String(params.productName || '').trim();
+  let category = '';
+  let costPrice: number | null = null;
+  let validBaseProductId: string | null = null;
+
+  if (params.productId && /^[0-9a-f-]{36}$/i.test(params.productId)) {
+    const { data: prod } = await supabaseAdmin
+      .from('products')
+      .select('id, name, category, cost_price, unified_cost, is_outlet_unit')
+      .eq('id', params.productId)
+      .maybeSingle();
+    if (prod && !prod.is_outlet_unit) {
+      validBaseProductId = prod.id;
+      name = prod.name || name;
+      category = prod.category || '';
+      const c = Number(prod.unified_cost || prod.cost_price || 0);
+      costPrice = c > 0 ? c : null;
+    }
+  }
+
+  const { data: created, error } = await supabaseAdmin
+    .from('outlet_units')
+    .insert({
+      condition: 'segunda',
+      name: name || `Unidad de ${params.claimCode}`,
+      category,
+      base_product_id: validBaseProductId,
+      price_mode: validBaseProductId ? 'base' : 'manual',
+      reason: `Postventa ${params.claimCode}${params.exchangeOrderCode ? ` · ${params.exchangeOrderCode}` : ''}`,
+      defect: String(params.defect || '').trim().slice(0, 1000),
+      location: 'Pendiente de recepción / inspección',
+      photos: [],
+      state: 'draft',
+      source_key: sourceKey,
+      physical_present: false,
+      cost_price: costPrice,
+      attributes: {
+        claim_id: params.claimId,
+        claim_code: params.claimCode,
+        exchange_order_code: params.exchangeOrderCode || '',
+        reference_photos: Array.isArray(params.attachments) ? params.attachments.slice(0, 10) : [],
+      },
+      created_by: params.actorId,
+      updated_by: params.actorId,
+    })
+    .select('id, code')
+    .single();
+
+  if (error || !created) {
+    console.warn('[Claims -> Outlet] No se pudo crear borrador Segunda/Outlet:', error?.message);
+    return null;
+  }
+  return { id: created.id, code: created.code };
+}
+
+async function resolveSupplierForProduct(
+  productId?: string | null,
+  preferredName?: string | null
+): Promise<{ supplierId: string | null; supplierName: string }> {
+  const cleanName = String(preferredName || '').trim();
+  if (productId && /^[0-9a-f-]{36}$/i.test(productId)) {
+    const { data: rels } = await supabaseAdmin
+      .from('product_supplier_relations')
+      .select('supplier_id, suppliers(id, name)')
+      .eq('product_id', productId)
+      .limit(1);
+    const rel = rels?.[0];
+    if (rel?.supplier_id) {
+      const supObj = Array.isArray(rel.suppliers) ? rel.suppliers[0] : rel.suppliers;
+      return {
+        supplierId: rel.supplier_id,
+        supplierName: cleanName || String((supObj as { name?: string } | null)?.name || '').trim(),
+      };
+    }
+  }
+  if (cleanName) {
+    const { data: byName } = await supabaseAdmin
+      .from('suppliers')
+      .select('id, name')
+      .ilike('name', `%${cleanName}%`)
+      .limit(1);
+    if (byName?.[0]) {
+      return { supplierId: byName[0].id, supplierName: byName[0].name || cleanName };
+    }
+  }
+  return { supplierId: null, supplierName: cleanName };
+}
+
 export async function GET(req: Request) {
   const auth = await authorizeClaimsUser(req);
   if (!auth.ok) return auth.response;
@@ -443,6 +587,75 @@ export async function GET(req: Request) {
         config: cfg,
         detectedGroups,
       });
+    }
+
+    // 1b. Bandeja de Tickets de Orden de Cambio con Proveedor (PROV-xxxx)
+    if (action === 'provider-tickets') {
+      const statusFilter = (url.searchParams.get('status') || 'all').trim();
+      const search = (url.searchParams.get('search') || '').trim();
+      let q = supabaseAdmin
+        .from('warranty_claims')
+        .select('*, products(name, sku, cost_price, unified_cost), suppliers(name)')
+        .order('created_at', { ascending: false })
+        .limit(300);
+
+      if (statusFilter && statusFilter !== 'all') {
+        q = q.eq('supplier_claim_status', statusFilter);
+      }
+
+      const { data: rows, error: wErr } = await q;
+      if (wErr) throw wErr;
+
+      let tickets = (rows || []) as Array<Record<string, unknown>>;
+      if (search) {
+        const needle = search.toLowerCase();
+        tickets = tickets.filter(t => {
+          const prod = (Array.isArray(t.products) ? t.products[0] : t.products) as { name?: string } | null;
+          const sup = (Array.isArray(t.suppliers) ? t.suppliers[0] : t.suppliers) as { name?: string } | null;
+          const hay = [
+            t.ticket_code,
+            t.claim_code,
+            t.exchange_order_code,
+            t.supplier_name,
+            sup?.name,
+            prod?.name,
+            t.issue_description,
+            t.supplier_reference,
+          ]
+            .map(v => String(v || '').toLowerCase())
+            .join(' ');
+          return hay.includes(needle);
+        });
+      }
+
+      const summary = {
+        total: tickets.length,
+        pendientes: 0,
+        en_gestion: 0,
+        recuperados: 0,
+        rechazados: 0,
+        monto_recuperado: 0,
+        costo_estimado_abierto: 0,
+      };
+      for (const t of tickets) {
+        const st = String(t.supplier_claim_status || 'pendiente_reclamo');
+        const est = Number(t.estimated_cost || 0) * Math.max(1, Number(t.quantity || 1));
+        const rec = Number(t.recovered_amount || 0);
+        if (st === 'pendiente_reclamo' || st === 'no_reclamado') {
+          summary.pendientes += 1;
+          summary.costo_estimado_abierto += est;
+        } else if (st === 'reclamado' || st === 'enviado_a_fabrica' || st === 'aprobado_esperando' || st === 'aprobado_por_proveedor') {
+          summary.en_gestion += 1;
+          summary.costo_estimado_abierto += est;
+        } else if (st === 'cerrado_recuperado') {
+          summary.recuperados += 1;
+          summary.monto_recuperado += rec;
+        } else if (st === 'cerrado_rechazado' || st === 'rechazado_por_proveedor') {
+          summary.rechazados += 1;
+        }
+      }
+
+      return NextResponse.json({ success: true, tickets, summary });
     }
 
     // 2. Buscador de pedidos con auto-completado completo (cliente, ítems, vendedora, pago)
@@ -605,15 +818,73 @@ export async function GET(req: Request) {
       }
     }
 
+    // Enriquecer con tickets PROV-xxxx y código de Segunda/Outlet vinculados
+    const claimIdsForAux = claimRows.map(c => String(c.id || '')).filter(Boolean);
+    const outletUnitIds = Array.from(
+      new Set(
+        claimRows
+          .map(c => (typeof c.outlet_unit_id === 'string' ? c.outlet_unit_id : null))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const ticketsByClaimId = new Map<
+      string,
+      Array<{
+        id: string;
+        ticket_code?: string | null;
+        supplier_name?: string | null;
+        supplier_claim_status?: string | null;
+        physical_stage?: string | null;
+        recovered_amount?: number | null;
+      }>
+    >();
+    const outletCodeById = new Map<string, string>();
+
+    if (claimIdsForAux.length > 0 || outletUnitIds.length > 0) {
+      const [ticketsRes, outletRes] = await Promise.all([
+        claimIdsForAux.length > 0
+          ? supabaseAdmin
+              .from('warranty_claims')
+              .select('id, claim_id, ticket_code, supplier_name, supplier_claim_status, physical_stage, recovered_amount, suppliers(name)')
+              .in('claim_id', claimIdsForAux)
+          : Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null }),
+        outletUnitIds.length > 0
+          ? supabaseAdmin.from('outlet_units').select('id, code').in('id', outletUnitIds)
+          : Promise.resolve({ data: [] as Array<{ id: string; code: string }>, error: null }),
+      ]);
+      for (const t of (ticketsRes.data || []) as Array<Record<string, unknown>>) {
+        const cid = String(t.claim_id || '');
+        if (!cid) continue;
+        const supObj = Array.isArray(t.suppliers) ? t.suppliers[0] : t.suppliers;
+        const arr = ticketsByClaimId.get(cid) || [];
+        arr.push({
+          id: String(t.id),
+          ticket_code: (t.ticket_code as string) || null,
+          supplier_name: String(t.supplier_name || (supObj as { name?: string } | null)?.name || '').trim() || null,
+          supplier_claim_status: (t.supplier_claim_status as string) || null,
+          physical_stage: (t.physical_stage as string) || null,
+          recovered_amount: t.recovered_amount != null ? Number(t.recovered_amount) : null,
+        });
+        ticketsByClaimId.set(cid, arr);
+      }
+      for (const u of (outletRes.data || []) as Array<{ id: string; code: string }>) {
+        outletCodeById.set(u.id, u.code);
+      }
+    }
+
     const enrichedClaims = claimRows
       .map(c => {
         const snap = c.exchange_order_id ? exchangeSnapshotMap.get(c.exchange_order_id) : null;
         const effectiveStage = resolveEffectiveClaimStage(c, snap);
+        const cid = String(c.id || '');
+        const oid = typeof c.outlet_unit_id === 'string' ? c.outlet_unit_id : null;
         return {
           ...c,
           effective_stage: effectiveStage,
           exchange_order_status: snap?.orderStatus || null,
           exchange_delivered_date: snap?.deliveredDate || null,
+          provider_tickets: ticketsByClaimId.get(cid) || [],
+          outlet_unit_code: oid ? outletCodeById.get(oid) || null : null,
         };
       })
       .filter(c => {
@@ -990,6 +1261,94 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ success: true, config: { chatId, title, enabled } });
     }
 
+    // A2. Actualizar Ticket de Orden de Cambio con Proveedor (PROV-xxxx) sin requerir claim id
+    if (action === 'update-provider-ticket') {
+      if (!auth.canEvaluate) {
+        return NextResponse.json({ error: 'Sin permiso para actualizar tickets de proveedor.' }, { status: 403 });
+      }
+      const ticketId = String(body?.ticketId || '').trim();
+      if (!ticketId) return NextResponse.json({ error: 'ID de ticket requerido.' }, { status: 400 });
+
+      const { data: currentTicket, error: readTicketErr } = await supabaseAdmin
+        .from('warranty_claims')
+        .select('*, products(name)')
+        .eq('id', ticketId)
+        .single();
+      if (readTicketErr || !currentTicket) {
+        return NextResponse.json({ error: 'Ticket de proveedor no encontrado.' }, { status: 404 });
+      }
+
+      const nextStatus = String(body?.supplierClaimStatus || currentTicket.supplier_claim_status || 'pendiente_reclamo').trim();
+      const nextPhysical = String(body?.physicalStage || currentTicket.physical_stage || 'en_cliente').trim();
+      const nextSupplierName =
+        typeof body?.supplierName === 'string' ? body.supplierName.trim().slice(0, 160) : currentTicket.supplier_name || '';
+      const nextSupplierRef =
+        typeof body?.supplierReference === 'string' ? body.supplierReference.trim().slice(0, 160) : currentTicket.supplier_reference || '';
+      const nextRecoveryType = body?.recoveryType ? String(body.recoveryType).trim() : currentTicket.recovery_type || null;
+      const rawRecovered = body?.recoveredAmount;
+      const nextRecoveredAmount =
+        rawRecovered === '' || rawRecovered === null || rawRecovered === undefined
+          ? null
+          : Number.isFinite(Number(rawRecovered)) && Number(rawRecovered) >= 0
+            ? Math.round(Number(rawRecovered) * 100) / 100
+            : null;
+      const nextNotes = typeof body?.notes === 'string' ? body.notes.trim() : currentTicket.notes || '';
+      const nowIso = new Date().toISOString();
+
+      let outletUnitId = currentTicket.outlet_unit_id || null;
+      let outletUnitCode: string | null = null;
+      if (body?.sendToOutlet === true && !outletUnitId) {
+        const pObj = Array.isArray(currentTicket.products) ? currentTicket.products[0] : currentTicket.products;
+        const draft = await createOutletDraftForClaim({
+          claimId: currentTicket.claim_id || currentTicket.id,
+          claimCode: currentTicket.claim_code || currentTicket.ticket_code || 'PROV',
+          exchangeOrderCode: currentTicket.exchange_order_code || '',
+          productId: currentTicket.product_id || null,
+          productName: (pObj as { name?: string } | null)?.name || '',
+          defect: nextNotes || currentTicket.issue_description || 'Derivado desde ticket proveedor',
+          attachments: Array.isArray(currentTicket.photos) ? currentTicket.photos : [],
+          actorId: auth.userId,
+        });
+        if (draft) {
+          outletUnitId = draft.id;
+          outletUnitCode = draft.code;
+        }
+      }
+
+      const patchTicket: Record<string, unknown> = {
+        supplier_claim_status: nextStatus,
+        physical_stage:
+          nextStatus === 'cerrado_recuperado' || nextStatus === 'cerrado_rechazado' ? 'resuelto' : nextPhysical,
+        supplier_name: nextSupplierName,
+        supplier_reference: nextSupplierRef,
+        recovery_type: nextRecoveryType,
+        recovered_amount: nextRecoveredAmount,
+        notes: nextNotes,
+        outlet_unit_id: outletUnitId,
+        updated_at: nowIso,
+      };
+      if (nextStatus === 'reclamado' && !currentTicket.claimed_at) {
+        patchTicket.claimed_at = nowIso;
+      }
+      if ((nextStatus === 'cerrado_recuperado' || nextStatus === 'cerrado_rechazado') && !currentTicket.resolved_at) {
+        patchTicket.resolved_at = nowIso;
+      }
+
+      const { data: savedTicket, error: updTicketErr } = await supabaseAdmin
+        .from('warranty_claims')
+        .update(patchTicket)
+        .eq('id', ticketId)
+        .select('*, products(name, sku, cost_price, unified_cost), suppliers(name)')
+        .single();
+      if (updTicketErr) throw updTicketErr;
+
+      return NextResponse.json({
+        success: true,
+        ticket: savedTicket,
+        outletUnitCode,
+      });
+    }
+
     const id = String(body?.id || '').trim();
     if (!id) return NextResponse.json({ error: 'ID de reclamo requerido.' }, { status: 400 });
 
@@ -1123,6 +1482,16 @@ export async function PATCH(req: Request) {
         ? `${existing.detail || ''}\n[Decisión ${auth.userName}: ${nextStatus} — ${decisionNotes}]`.trim()
         : existing.detail;
 
+      const rejectionMessage =
+        decision === 'rechazado'
+          ? buildRejectionClientMessage({
+              claimCode: existing.claim_code,
+              customerName: existing.customer_name,
+              orderCode: existing.order_code,
+              reason: decisionNotes,
+            })
+          : existing.client_message || '';
+
       const { data: updated, error: updErr } = await supabaseAdmin
         .from('customer_claims')
         .update({
@@ -1134,6 +1503,7 @@ export async function PATCH(req: Request) {
           decided_by_name: auth.userName,
           decided_at: new Date().toISOString(),
           status: nextStatus,
+          client_message: rejectionMessage,
           updated_at: new Date().toISOString(),
         })
         .eq('id', id)
@@ -1167,8 +1537,12 @@ export async function PATCH(req: Request) {
           `👤 <b>Cliente:</b> ${escapeHtml(updated.customer_name || 'S/D')}${updated.order_code ? ` · 📦 <code>${escapeHtml(updated.order_code)}</code>` : ''}`,
           `🧑‍⚖️ <b>Evaluó:</b> ${escapeHtml(auth.userName)}`,
         ];
-        if (decisionNotes) tgLines.push(`💬 <b>Nota:</b> ${escapeHtml(decisionNotes)}`);
-        if (decision === 'aceptado') {
+        if (decisionNotes) tgLines.push(`💬 <b>Motivo:</b> ${escapeHtml(decisionNotes)}`);
+        if (decision === 'rechazado' && rejectionMessage) {
+          tgLines.push('');
+          tgLines.push('📨 <b>Mensaje sugerido para el cliente:</b>');
+          tgLines.push(`<i>${escapeHtml(rejectionMessage)}</i>`);
+        } else if (decision === 'aceptado') {
           tgLines.push(`➡️ <i>Habilitado en el ERP para cargar ${escapeHtml(DECISION_TYPE_LABELS[decisionType!] || 'la resolución')}.</i>`);
         }
         await sendDecisionNoticeToTelegram(tgLines.join('\n'), updated.claim_code);
@@ -1280,11 +1654,18 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ success: true, claim: syncedClaim || updated, sheetSync });
     }
 
-    // F. ETAPA 3: Ejecutar resolución (Cambio / Devolución / Garantía / Despacho / Bonificación) SOLO si está Aceptado
+    // F. APROBAR Y EJECUTAR RESOLUCIÓN EN UN SOLO PASO (desde en_evaluacion por evaluadores, o desde aceptado)
     if (action === 'execute-resolution') {
-      if (existing.workflow_stage !== 'aceptado') {
+      const approvingInOneStep = existing.workflow_stage === 'en_evaluacion';
+      if (approvingInOneStep && !auth.canEvaluate) {
         return NextResponse.json(
-          { error: 'Solo se puede cargar un cambio o devolución sobre reclamos previamente Aceptados.' },
+          { error: 'Solo Administradores, Administración o Logística pueden aprobar y cargar la resolución de un reclamo.' },
+          { status: 403 }
+        );
+      }
+      if (!approvingInOneStep && existing.workflow_stage !== 'aceptado') {
+        return NextResponse.json(
+          { error: 'Solo se puede aprobar o cargar resolución sobre reclamos En evaluación o Aceptados.' },
           { status: 400 }
         );
       }
@@ -1293,6 +1674,10 @@ export async function PATCH(req: Request) {
       if (!['cambio', 'devolucion', 'garantia', 'despacho', 'bonificacion'].includes(opType)) {
         return NextResponse.json({ error: 'Tipo de resolución inválido.' }, { status: 400 });
       }
+
+      const deliveryMode: DeliveryMode = body?.deliveryMode === 'retiro_deposito' ? 'retiro_deposito' : 'envio';
+      const rawRecoveryDisposition = String(body?.recoveryDisposition || '').trim().toLowerCase() as RecoveryDisposition;
+      const recoveryNotes = String(body?.recoveryNotes || '').trim();
 
       const returnedItems: Array<{
         product_id: string;
@@ -1392,6 +1777,26 @@ export async function PATCH(req: Request) {
         orderRow = data;
       }
 
+      // Determinar destino de recupero principal (explícito o derivado de returnedItems)
+      const inferredRecoveryDisposition: RecoveryDisposition = VALID_RECOVERY_DISPOSITIONS.has(rawRecoveryDisposition)
+        ? rawRecoveryDisposition
+        : returnedItems.length === 0
+          ? 'sin_retiro'
+          : returnedItems.every(i => i.restock_action === 'reingreso_stock')
+            ? 'reingreso_stock'
+            : returnedItems.some(i => i.fault_responsibility === 'proveedor' || i.mark_warranty)
+              ? 'cambio_proveedor'
+              : returnedItems.some(i => i.fault_responsibility === 'fletero')
+                ? 'fletero'
+                : returnedItems.some(i => i.fault_responsibility === 'fabrica' && i.factory_disposition === 'para_reparar')
+                  ? 'fabrica_reparar'
+                  : returnedItems.some(i => i.fault_responsibility === 'fabrica')
+                    ? 'fabrica_perdida'
+                    : 'perdida_empresa';
+
+      const createdOutletUnits: Array<{ id: string; code: string }> = [];
+      const createdProviderTickets: Array<{ id: string; ticket_code: string; supplier_name: string }> = [];
+
       // 1. Insertar returns_exchanges si hay order_id vinculado
       let returnExchangeId: string | null = null;
       if (orderRow?.id) {
@@ -1463,44 +1868,6 @@ export async function PATCH(req: Request) {
           );
           if (eiErr) throw eiErr;
         }
-
-        // Garantías al proveedor externo si corresponde
-        const warrantyTargets = returnedItems.filter(
-          i =>
-            i.restock_action === 'descarte_defectuoso' &&
-            (i.mark_warranty || i.fault_responsibility === 'proveedor' || (opType === 'garantia' && i.fault_responsibility !== 'fabrica' && i.fault_responsibility !== 'fletero' && i.fault_responsibility !== 'zono'))
-        );
-        if (warrantyTargets.length > 0) {
-          const { data: fallbackSuppliers } = await supabaseAdmin.from('suppliers').select('id').limit(1);
-          const fallbackSupplierId = fallbackSuppliers?.[0]?.id || null;
-          const warrantyRows: Array<Record<string, unknown>> = [];
-
-          for (const item of warrantyTargets) {
-            const { data: rels } = await supabaseAdmin
-              .from('product_supplier_relations')
-              .select('supplier_id')
-              .eq('product_id', item.product_id)
-              .limit(1);
-            const supplierId = rels?.[0]?.supplier_id || fallbackSupplierId;
-            if (supplierId) {
-              warrantyRows.push({
-                return_id: returnExchangeId,
-                product_id: item.product_id,
-                supplier_id: supplierId,
-                serial_number: item.serial_number || null,
-                issue_description: item.warranty_issue || existing.detail || `Garantía ${existing.claim_code}`,
-                customer_resolution: 'pendiente',
-                supplier_claim_status: 'no_reclamado',
-                notes: resolutionNotes || existing.decision_notes || null,
-              });
-            }
-          }
-
-          if (warrantyRows.length > 0) {
-            const { error: wErr } = await supabaseAdmin.from('warranty_claims').insert(warrantyRows);
-            if (wErr) throw wErr;
-          }
-        }
       }
 
       // 2. Impacto en Caja / Cuenta Corriente solo si hay diferencia económica
@@ -1571,7 +1938,9 @@ export async function PATCH(req: Request) {
           .map(i => `${i.quantity}x ${i.product_name || 'Producto'} (${i.restock_action === 'reingreso_stock' ? 'Reingresar a stock' : 'Descarte defectuoso'})`)
           .join('\n- ');
         const deliveryNotes =
-          `🔄 RECLAMO APROBADO ${existing.claim_code}${existing.order_code ? ` (Ped. Orig: ${existing.order_code})` : ''} (${DECISION_TYPE_LABELS[opType] || opType})\n` +
+          `🔄 RECLAMO APROBADO ${existing.claim_code}${existing.order_code ? ` (Ped. Orig: ${existing.order_code})` : ''} (${DECISION_TYPE_LABELS[opType] || opType})` +
+          (deliveryMode === 'retiro_deposito' ? ' [RETIRO EN DEPÓSITO]' : '') +
+          '\n' +
           (returnedItems.length > 0 ? `➡️ RETIRAR DEL CLIENTE:\n- ${returnSummary}\n` : '') +
           `➡️ DETALLE: ${resolutionNotes || existing.detail || ''}`;
 
@@ -1607,7 +1976,7 @@ export async function PATCH(req: Request) {
             shipping_address_id: orderRow?.shipping_address_id || null,
             shipping_address_snapshot: orderRow?.shipping_address_snapshot || null,
             payment_method_id: paymentMethodId || orderRow?.payment_method_id || 'a3a890a8-b677-4b7b-8ffb-d36c2e7b5ad3',
-            freight_type: 'Flete Propio',
+            freight_type: deliveryMode === 'retiro_deposito' ? 'Retiro en depósito' : 'Flete Propio',
             status: 'Listo para Entregar',
             payment_status: cambPaymentStatus,
             total_amount: orderTotalValue,
@@ -1664,9 +2033,12 @@ export async function PATCH(req: Request) {
               }));
 
         const targetLocality = existing.locality || orderRow?.locality || '';
-        const sheetFreightHint = /la\s+plata|villa\s+elvira|ensenada|berisso|caba|z[aá]rate|cañuelas|canuelas|pilar/i.test(targetLocality)
-          ? 'Flete Zonal'
-          : 'Flete Regular';
+        const sheetFreightHint =
+          deliveryMode === 'retiro_deposito'
+            ? 'Retiro en depósito'
+            : /la\s+plata|villa\s+elvira|ensenada|berisso|caba|z[aá]rate|cañuelas|canuelas|pilar/i.test(targetLocality)
+              ? 'Flete Zonal'
+              : 'Flete Regular';
 
         operationalSheetsSync = await appendValidatedClaimToOperationalSheets(exchangeOrderCode, {
           deliveryDate: todayIso,
@@ -1707,7 +2079,98 @@ export async function PATCH(req: Request) {
         }));
       }
 
-      // 4. Actualizar customer_claims (si genera CAMB queda en logística hasta la entrega física; si no, queda Resuelto directo)
+      // 3b. Crear Tickets de Orden de Cambio con Proveedor (PROV-xxxx) cuando corresponde
+      const providerTargets = returnedItems.filter(
+        i =>
+          inferredRecoveryDisposition === 'cambio_proveedor' ||
+          (i.restock_action === 'descarte_defectuoso' &&
+            (i.mark_warranty ||
+              i.fault_responsibility === 'proveedor' ||
+              (opType === 'garantia' &&
+                i.fault_responsibility !== 'fabrica' &&
+                i.fault_responsibility !== 'fletero' &&
+                i.fault_responsibility !== 'zono')))
+      );
+      if (providerTargets.length > 0) {
+        for (const item of providerTargets) {
+          const { supplierId, supplierName } = await resolveSupplierForProduct(
+            item.product_id,
+            item.responsible_name || String(body?.providerName || '')
+          );
+          const { data: prodCostRow } = await supabaseAdmin
+            .from('products')
+            .select('cost_price, unified_cost')
+            .eq('id', item.product_id)
+            .maybeSingle();
+          const estCost = Number(prodCostRow?.unified_cost || prodCostRow?.cost_price || 0);
+          const ticketCode = await generateNextProviderTicketCode();
+
+          const { data: wInserted, error: wErr } = await supabaseAdmin
+            .from('warranty_claims')
+            .insert({
+              ticket_code: ticketCode,
+              claim_id: existing.id,
+              claim_code: existing.claim_code,
+              return_id: returnExchangeId,
+              exchange_order_id: exchangeOrderId,
+              exchange_order_code: exchangeOrderCode,
+              product_id: item.product_id,
+              supplier_id: supplierId,
+              supplier_name: supplierName || 'Proveedor por definir',
+              quantity: Number(item.quantity || 1),
+              estimated_cost: estCost > 0 ? estCost : null,
+              serial_number: item.serial_number || null,
+              issue_description: item.warranty_issue || existing.detail || `Reclamo ${existing.claim_code}`,
+              physical_stage: returnedItems.length > 0 ? 'en_cliente' : 'en_deposito',
+              customer_resolution: exchangeOrderId ? 'pendiente' : 'reemplazo_entregado',
+              supplier_claim_status: 'pendiente_reclamo',
+              photos: Array.isArray(existing.attachments) ? existing.attachments : [],
+              notes: recoveryNotes || resolutionNotes || existing.decision_notes || null,
+            })
+            .select('id, ticket_code, supplier_name')
+            .single();
+          if (wErr) throw wErr;
+          if (wInserted) {
+            createdProviderTickets.push({
+              id: wInserted.id,
+              ticket_code: wInserted.ticket_code || ticketCode,
+              supplier_name: wInserted.supplier_name || supplierName,
+            });
+          }
+        }
+      }
+
+      // 3c. Crear borrador automático en Segunda / Outlet (/admin/outlet) si el destino es segunda_outlet
+      if (inferredRecoveryDisposition === 'segunda_outlet') {
+        const outletTargets = returnedItems.length > 0 ? returnedItems : exchangeItems.slice(0, 1);
+        for (const item of outletTargets) {
+          const createdUnit = await createOutletDraftForClaim({
+            claimId: existing.id,
+            claimCode: existing.claim_code,
+            exchangeOrderCode,
+            productId: item.product_id,
+            productName: item.product_name,
+            defect: recoveryNotes || resolutionNotes || existing.detail || `Derivado desde ${existing.claim_code}`,
+            attachments: Array.isArray(existing.attachments) ? existing.attachments : [],
+            actorId: auth.userId,
+          });
+          if (createdUnit) createdOutletUnits.push(createdUnit);
+        }
+      }
+
+      // 4. Generar mensaje listo para la vendedora/cliente y actualizar customer_claims
+      const clientMessage = buildApprovalClientMessage({
+        claimCode: existing.claim_code,
+        customerName: existing.customer_name,
+        decisionType: opType,
+        exchangeOrderCode,
+        exchangeItems,
+        returnedItems,
+        differenceAmount,
+        deliveryMode,
+        resolutionNotes,
+      });
+
       const passedToSheets = Boolean(
         operationalSheetsSync?.central?.success || operationalSheetsSync?.deliveriesCurrent?.success
       );
@@ -1715,30 +2178,49 @@ export async function PATCH(req: Request) {
       const reclamosSheetStatus = passedToSheets ? '🔹 Pasado' : 'Resuelto';
       const detailWithResolution = [
         existing.detail,
-        `[Resolución ${auth.userName}: ${DECISION_TYPE_LABELS[opType] || opType}${exchangeOrderCode ? ` · ${exchangeOrderCode}` : ''}${resolutionNotes ? ` — ${resolutionNotes}` : ''}]`,
+        `[Resolución ${auth.userName}: ${DECISION_TYPE_LABELS[opType] || opType}${exchangeOrderCode ? ` · ${exchangeOrderCode}` : ''} · Destino: ${recoveryDispositionLabel(inferredRecoveryDisposition)}${resolutionNotes ? ` — ${resolutionNotes}` : ''}]`,
       ].filter(Boolean).join('\n');
+
+      const nowIso = new Date().toISOString();
+      const claimUpdatePayload: Record<string, unknown> = {
+        workflow_stage: 'resuelto',
+        status: finalStatus,
+        order_id: orderRow?.id || existing.order_id,
+        return_exchange_id: returnExchangeId,
+        exchange_order_id: exchangeOrderId,
+        exchange_order_code: exchangeOrderCode,
+        client_message: clientMessage,
+        recovery_disposition: inferredRecoveryDisposition,
+        recovery_notes: recoveryNotes,
+        recovery_updated_by: auth.userId,
+        recovery_updated_by_name: auth.userName,
+        recovery_updated_at: nowIso,
+        outlet_unit_id: createdOutletUnits[0]?.id || existing.outlet_unit_id || null,
+        delivery_mode: deliveryMode,
+        resolved_by: auth.userId,
+        resolved_by_name: auth.userName,
+        resolved_at: nowIso,
+        updated_at: nowIso,
+      };
+      if (approvingInOneStep || !existing.decided_at) {
+        claimUpdatePayload.decision = 'aceptado';
+        claimUpdatePayload.decision_type = opType;
+        claimUpdatePayload.decision_notes = resolutionNotes || existing.decision_notes || '';
+        claimUpdatePayload.decided_by = auth.userId;
+        claimUpdatePayload.decided_by_name = auth.userName;
+        claimUpdatePayload.decided_at = nowIso;
+      }
 
       const { data: updated, error: updErr } = await supabaseAdmin
         .from('customer_claims')
-        .update({
-          workflow_stage: 'resuelto',
-          status: finalStatus,
-          order_id: orderRow?.id || existing.order_id,
-          return_exchange_id: returnExchangeId,
-          exchange_order_id: exchangeOrderId,
-          exchange_order_code: exchangeOrderCode,
-          resolved_by: auth.userId,
-          resolved_by_name: auth.userName,
-          resolved_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
+        .update(claimUpdatePayload)
         .eq('id', id)
         .select('*')
         .single();
 
       if (updErr || !updated) throw updErr || new Error('No se pudo cerrar el reclamo.');
 
-      // 5. Respaldar actualización en Google Sheets (Reclamos general -> Pendientes = "Resuelto - Pasado")
+      // 5. Respaldar actualización en Google Sheets (Reclamos general -> Pendientes)
       const sheetSync = await updateClaimInGoogleSheet({
         claimCode: updated.claim_code,
         rowNumber: updated.sheet_row_number,
@@ -1755,6 +2237,35 @@ export async function PATCH(req: Request) {
         })
         .eq('id', id);
 
+      // 6. Avisar a Telegram con la resolución + mensaje redactado para la vendedora + link al ERP
+      if (body?.notifyTelegram !== false) {
+        const tgLines = [
+          `✅ <b>RECLAMO ${escapeHtml(updated.claim_code)} · APROBADO Y CARGADO</b>`,
+          `👤 <b>Cliente:</b> ${escapeHtml(updated.customer_name || 'S/D')}${updated.order_code ? ` · 📦 <code>${escapeHtml(updated.order_code)}</code>` : ''}`,
+          `🧑‍⚖️ <b>Resolvió:</b> ${escapeHtml(auth.userName)} (${escapeHtml(DECISION_TYPE_LABELS[opType] || opType)})`,
+        ];
+        if (exchangeOrderCode) {
+          tgLines.push(
+            `🚚 <b>Gestión logística:</b> <code>${escapeHtml(exchangeOrderCode)}</code>${deliveryMode === 'retiro_deposito' ? ' · Retiro en depósito' : ''}`
+          );
+        }
+        tgLines.push(`♻️ <b>Destino / Recupero:</b> ${escapeHtml(recoveryDispositionLabel(inferredRecoveryDisposition))}`);
+        if (createdProviderTickets.length > 0) {
+          tgLines.push(
+            `🎫 <b>Ticket proveedor:</b> ${createdProviderTickets.map(t => `<code>${escapeHtml(t.ticket_code)}</code> (${escapeHtml(t.supplier_name)})`).join(', ')}`
+          );
+        }
+        if (createdOutletUnits.length > 0) {
+          tgLines.push(
+            `🏷️ <b>Borrador Segunda/Outlet:</b> ${createdOutletUnits.map(u => `<code>${escapeHtml(u.code)}</code>`).join(', ')}`
+          );
+        }
+        tgLines.push('');
+        tgLines.push('📨 <b>Mensaje listo para enviar al cliente:</b>');
+        tgLines.push(`<i>${escapeHtml(clientMessage)}</i>`);
+        await sendDecisionNoticeToTelegram(tgLines.join('\n'), updated.claim_code);
+      }
+
       return NextResponse.json({
         success: true,
         claim: {
@@ -1762,12 +2273,265 @@ export async function PATCH(req: Request) {
           effective_stage: exchangeOrderId ? 'en_logistica' : 'resuelto',
           exchange_order_status: exchangeOrderId ? 'Listo para Entregar' : null,
           exchange_delivered_date: null,
+          provider_tickets: createdProviderTickets.map(t => ({
+            id: t.id,
+            ticket_code: t.ticket_code,
+            supplier_name: t.supplier_name,
+            supplier_claim_status: 'pendiente_reclamo',
+            physical_stage: 'en_cliente',
+            recovered_amount: null,
+          })),
+          outlet_unit_code: createdOutletUnits[0]?.code || null,
         },
         returnExchangeId,
         exchangeOrderCode,
+        clientMessage,
+        createdProviderTickets,
+        createdOutletUnits,
         sheetSync,
         operationalSheetsSync,
         deliveriesSheetSync: operationalSheetsSync?.deliveriesCurrent || null,
+      });
+    }
+
+    // G. Ajuste mínimo de coordinación por vendedora / logística (modalidad retiro/envío, dirección, teléfono, horario)
+    if (action === 'update-coordination') {
+      if (existing.workflow_stage === 'anulado' || existing.workflow_stage === 'rechazado') {
+        return NextResponse.json({ error: 'No se puede ajustar coordinación sobre un reclamo rechazado o anulado.' }, { status: 400 });
+      }
+      const nextDeliveryMode: DeliveryMode =
+        body?.deliveryMode === 'retiro_deposito' ? 'retiro_deposito' : 'envio';
+      const nextAddress = typeof body?.address === 'string' ? body.address.trim() : existing.address || '';
+      const nextLocality = typeof body?.locality === 'string' ? body.locality.trim() : existing.locality || '';
+      const nextMapsLink = typeof body?.mapsLink === 'string' ? body.mapsLink.trim() : existing.maps_link || '';
+      const nextPhone = typeof body?.phone === 'string' ? body.phone.trim() : existing.phone || '';
+      const nextCoordNotes = typeof body?.coordinationNotes === 'string' ? body.coordinationNotes.trim() : '';
+
+      const nowIso = new Date().toISOString();
+      const { data: updated, error: updErr } = await supabaseAdmin
+        .from('customer_claims')
+        .update({
+          delivery_mode: nextDeliveryMode,
+          address: nextAddress,
+          locality: nextLocality,
+          maps_link: nextMapsLink,
+          phone: nextPhone,
+          coordination_notes: nextCoordNotes,
+          coordination_updated_by: auth.userId,
+          coordination_updated_by_name: auth.userName,
+          coordination_updated_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (updErr || !updated) throw updErr || new Error('No se pudo guardar la coordinación.');
+
+      // Reflejar en el pedido CAMB si existe y aún no fue entregado
+      if (updated.exchange_order_id) {
+        const { data: cambOrd } = await supabaseAdmin
+          .from('orders')
+          .select('id, status, delivery_notes, delivery_detail')
+          .eq('id', updated.exchange_order_id)
+          .maybeSingle();
+        if (cambOrd && String(cambOrd.status || '').trim().toLowerCase() !== 'entregado') {
+          const modeTag = nextDeliveryMode === 'retiro_deposito' ? 'RETIRO EN DEPÓSITO' : 'ENVÍO A DOMICILIO';
+          const coordLine = `[COORDINACIÓN ${auth.userName} · ${modeTag}${nextCoordNotes ? `: ${nextCoordNotes}` : ''}]`;
+          const nextNotes = [cambOrd.delivery_notes || '', coordLine].filter(Boolean).join('\n');
+          const nextDetail = [cambOrd.delivery_detail || '', coordLine].filter(Boolean).join('\n');
+          await supabaseAdmin
+            .from('orders')
+            .update({
+              freight_type: nextDeliveryMode === 'retiro_deposito' ? 'Retiro en depósito' : 'Flete Propio',
+              address: nextAddress,
+              locality: nextLocality,
+              google_maps_link: nextMapsLink,
+              delivery_notes: nextNotes,
+              delivery_detail: nextDetail,
+            })
+            .eq('id', cambOrd.id);
+        }
+      }
+
+      if (body?.notifyTelegram === true) {
+        const modeLabel = nextDeliveryMode === 'retiro_deposito' ? 'Retiro por depósito' : 'Envío a domicilio';
+        const tgLines = [
+          `📍 <b>AJUSTE DE COORDINACIÓN · ${escapeHtml(updated.claim_code)}${updated.exchange_order_code ? ` (${escapeHtml(updated.exchange_order_code)})` : ''}</b>`,
+          `👤 <b>Cliente:</b> ${escapeHtml(updated.customer_name || 'S/D')}`,
+          `🚚 <b>Modalidad:</b> ${escapeHtml(modeLabel)}`,
+        ];
+        if (nextLocality || nextAddress) {
+          tgLines.push(`🏠 <b>Dirección:</b> ${escapeHtml([nextAddress, nextLocality].filter(Boolean).join(' · '))}`);
+        }
+        if (nextCoordNotes) tgLines.push(`📝 <b>Nota:</b> ${escapeHtml(nextCoordNotes)}`);
+        tgLines.push(`💼 <b>Actualizó:</b> ${escapeHtml(auth.userName)}`);
+        await sendDecisionNoticeToTelegram(tgLines.join('\n'), updated.claim_code);
+      }
+
+      return NextResponse.json({ success: true, claim: updated });
+    }
+
+    // H. Actualizar destino / recupero de la mercadería devuelta (cuando llega al depósito o cambia el diagnóstico)
+    if (action === 'update-recovery') {
+      if (!auth.canEvaluate) {
+        return NextResponse.json(
+          { error: 'Solo Administradores, Administración o Logística pueden actualizar el destino / recupero.' },
+          { status: 403 }
+        );
+      }
+      const nextDisposition = String(body?.recoveryDisposition || '').trim().toLowerCase() as RecoveryDisposition;
+      if (!VALID_RECOVERY_DISPOSITIONS.has(nextDisposition)) {
+        return NextResponse.json({ error: 'Destino / recupero inválido.' }, { status: 400 });
+      }
+      const nextNotes = String(body?.recoveryNotes || '').trim();
+      const responsibleName = String(body?.responsibleName || '').trim().slice(0, 160);
+      const nowIso = new Date().toISOString();
+
+      // Sincronizar return_items si el reclamo tiene return_exchange_id (así el EERR recalcula automáticamente!)
+      let firstProductId: string | null = null;
+      let firstProductName = existing.product_type || '';
+      if (existing.return_exchange_id) {
+        const { data: rItems } = await supabaseAdmin
+          .from('return_items')
+          .select('id, product_id, quantity, products(name)')
+          .eq('return_id', existing.return_exchange_id);
+        if (rItems && rItems.length > 0) {
+          firstProductId = rItems[0].product_id || null;
+          const pObj = Array.isArray(rItems[0].products) ? rItems[0].products[0] : rItems[0].products;
+          firstProductName = (pObj as { name?: string } | null)?.name || firstProductName;
+
+          const mappedRestock = nextDisposition === 'reingreso_stock' ? 'reingreso_stock' : 'descarte_defectuoso';
+          const mappedResp =
+            nextDisposition === 'reingreso_stock'
+              ? 'cliente'
+              : nextDisposition === 'cambio_proveedor'
+                ? 'proveedor'
+                : nextDisposition === 'fabrica_reparar' || nextDisposition === 'fabrica_perdida' || nextDisposition === 'segunda_outlet'
+                  ? 'fabrica'
+                  : nextDisposition === 'fletero'
+                    ? 'fletero'
+                    : 'zono';
+          const mappedDisp =
+            nextDisposition === 'fabrica_reparar' || nextDisposition === 'segunda_outlet'
+              ? 'para_reparar'
+              : nextDisposition === 'fabrica_perdida'
+                ? 'inutilizable'
+                : null;
+
+          await supabaseAdmin
+            .from('return_items')
+            .update({
+              restock_action: mappedRestock,
+              fault_responsibility: mappedResp,
+              factory_disposition: mappedDisp,
+              ...(responsibleName ? { responsible_name: responsibleName } : {}),
+            })
+            .eq('return_id', existing.return_exchange_id);
+        }
+      }
+      if (!firstProductId && Array.isArray(existing.affected_items) && existing.affected_items.length > 0) {
+        const firstAff = existing.affected_items[0] as { product_id?: string | null; product_name?: string };
+        firstProductId = firstAff?.product_id || null;
+        firstProductName = firstAff?.product_name || firstProductName;
+      }
+
+      let createdTicket: { id: string; ticket_code: string; supplier_name: string } | null = null;
+      if (nextDisposition === 'cambio_proveedor') {
+        const { data: existingTickets } = await supabaseAdmin
+          .from('warranty_claims')
+          .select('id, ticket_code, supplier_name')
+          .eq('claim_id', existing.id)
+          .limit(1);
+        if (!existingTickets || existingTickets.length === 0) {
+          const { supplierId, supplierName } = await resolveSupplierForProduct(firstProductId, responsibleName);
+          let estCost: number | null = null;
+          if (firstProductId) {
+            const { data: prodRow } = await supabaseAdmin
+              .from('products')
+              .select('cost_price, unified_cost')
+              .eq('id', firstProductId)
+              .maybeSingle();
+            const c = Number(prodRow?.unified_cost || prodRow?.cost_price || 0);
+            estCost = c > 0 ? c : null;
+          }
+          const ticketCode = await generateNextProviderTicketCode();
+          const { data: wNew, error: wErr } = await supabaseAdmin
+            .from('warranty_claims')
+            .insert({
+              ticket_code: ticketCode,
+              claim_id: existing.id,
+              claim_code: existing.claim_code,
+              return_id: existing.return_exchange_id || null,
+              exchange_order_id: existing.exchange_order_id || null,
+              exchange_order_code: existing.exchange_order_code || '',
+              product_id: firstProductId,
+              supplier_id: supplierId,
+              supplier_name: supplierName || responsibleName || 'Proveedor por definir',
+              quantity: 1,
+              estimated_cost: estCost,
+              issue_description: nextNotes || existing.detail || `Reclamo ${existing.claim_code}`,
+              physical_stage: 'en_deposito',
+              customer_resolution: existing.exchange_order_id ? 'reemplazo_entregado' : 'pendiente',
+              supplier_claim_status: 'pendiente_reclamo',
+              photos: Array.isArray(existing.attachments) ? existing.attachments : [],
+              notes: nextNotes || null,
+            })
+            .select('id, ticket_code, supplier_name')
+            .single();
+          if (wErr) throw wErr;
+          if (wNew) {
+            createdTicket = {
+              id: wNew.id,
+              ticket_code: wNew.ticket_code || ticketCode,
+              supplier_name: wNew.supplier_name || supplierName,
+            };
+          }
+        }
+      }
+
+      let outletUnitId = existing.outlet_unit_id || null;
+      let outletUnitCode: string | null = null;
+      if (nextDisposition === 'segunda_outlet' && !outletUnitId) {
+        const draft = await createOutletDraftForClaim({
+          claimId: existing.id,
+          claimCode: existing.claim_code,
+          exchangeOrderCode: existing.exchange_order_code,
+          productId: firstProductId,
+          productName: firstProductName,
+          defect: nextNotes || existing.detail || `Derivado desde ${existing.claim_code}`,
+          attachments: Array.isArray(existing.attachments) ? existing.attachments : [],
+          actorId: auth.userId,
+        });
+        if (draft) {
+          outletUnitId = draft.id;
+          outletUnitCode = draft.code;
+        }
+      }
+
+      const { data: updated, error: updErr } = await supabaseAdmin
+        .from('customer_claims')
+        .update({
+          recovery_disposition: nextDisposition,
+          recovery_notes: nextNotes,
+          recovery_updated_by: auth.userId,
+          recovery_updated_by_name: auth.userName,
+          recovery_updated_at: nowIso,
+          outlet_unit_id: outletUnitId,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (updErr || !updated) throw updErr || new Error('No se pudo actualizar el destino.');
+
+      return NextResponse.json({
+        success: true,
+        claim: {
+          ...updated,
+          ...(outletUnitCode ? { outlet_unit_code: outletUnitCode } : {}),
+        },
+        createdTicket,
+        outletUnitCode,
       });
     }
 

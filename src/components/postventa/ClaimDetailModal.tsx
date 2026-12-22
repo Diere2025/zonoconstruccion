@@ -12,11 +12,14 @@ import {
   FileText,
   Loader2,
   MapPin,
+  MessageSquare,
   Package,
   Phone,
   RefreshCw,
   RotateCcw,
   Send,
+  Tag,
+  Truck,
   User,
   X,
   XCircle,
@@ -31,6 +34,12 @@ import {
   formatDateTimeAR,
   isImageAttachment,
 } from './types';
+import {
+  RECOVERY_DISPOSITION_OPTIONS,
+  recoveryDispositionLabel,
+  type DeliveryMode,
+  type RecoveryDisposition,
+} from '@/lib/postventa/claimMessages';
 import {
   ANNULMENT_REASON_MIN_LENGTH,
   ANNULMENT_REASON_SUGGESTIONS,
@@ -72,7 +81,24 @@ export default function ClaimDetailModal({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedClientMsg, setCopiedClientMsg] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  // Ajuste mínimo de coordinación (modalidad retiro/envío, dirección, horario)
+  const [showCoordForm, setShowCoordForm] = useState(false);
+  const [coordMode, setCoordMode] = useState<DeliveryMode>('envio');
+  const [coordLocality, setCoordLocality] = useState('');
+  const [coordAddress, setCoordAddress] = useState('');
+  const [coordMaps, setCoordMaps] = useState('');
+  const [coordPhone, setCoordPhone] = useState('');
+  const [coordNotes, setCoordNotes] = useState('');
+  const [coordNotifyTg, setCoordNotifyTg] = useState(true);
+
+  // Actualización de destino / recupero de la mercadería devuelta
+  const [showRecoveryForm, setShowRecoveryForm] = useState(false);
+  const [recDisposition, setRecDisposition] = useState<RecoveryDisposition>('pendiente');
+  const [recResponsible, setRecResponsible] = useState('');
+  const [recNotes, setRecNotes] = useState('');
 
   useEffect(() => {
     setDecisionMode('none');
@@ -81,7 +107,21 @@ export default function ClaimDetailModal({
     setError('');
     setNotice('');
     setShowAnnulForm(false);
-  }, [claim?.id]);
+    setShowCoordForm(false);
+    setShowRecoveryForm(false);
+    setCopiedClientMsg(false);
+    if (claim) {
+      setCoordMode(claim.delivery_mode === 'retiro_deposito' ? 'retiro_deposito' : 'envio');
+      setCoordLocality(claim.locality || '');
+      setCoordAddress(claim.address || '');
+      setCoordMaps(claim.maps_link || '');
+      setCoordPhone(claim.phone || '');
+      setCoordNotes(claim.coordination_notes || '');
+      setRecDisposition(claim.recovery_disposition || 'pendiente');
+      setRecResponsible('');
+      setRecNotes(claim.recovery_notes || '');
+    }
+  }, [claim]);
 
   useEffect(() => {
     if (claim?.id && initialShowAnnul) {
@@ -242,6 +282,87 @@ export default function ClaimDetailModal({
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error al enviar a Telegram.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleCopyClientMessage() {
+    if (!claim?.client_message) return;
+    try {
+      await navigator.clipboard.writeText(claim.client_message);
+      setCopiedClientMsg(true);
+      setTimeout(() => setCopiedClientMsg(false), 2200);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleSaveCoordination(e: React.FormEvent) {
+    e.preventDefault();
+    if (!claim) return;
+    setBusyAction('coord');
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch('/api/admin/claims', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id: claim.id,
+          action: 'update-coordination',
+          deliveryMode: coordMode,
+          locality: coordLocality.trim(),
+          address: coordAddress.trim(),
+          mapsLink: coordMaps.trim(),
+          phone: coordPhone.trim(),
+          coordinationNotes: coordNotes.trim(),
+          notifyTelegram: coordNotifyTg && telegramConfigured,
+        }),
+      });
+      setShowCoordForm(false);
+      setNotice(
+        coordMode === 'retiro_deposito'
+          ? 'Coordinación actualizada a Retiro por depósito y reflejada en el pedido CAMB.'
+          : 'Datos de coordinación actualizados correctamente.'
+      );
+      onUpdated({ ...claim, ...(res.claim as CustomerClaimRecord) });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar la coordinación.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSaveRecovery(e: React.FormEvent) {
+    e.preventDefault();
+    if (!claim) return;
+    setBusyAction('recovery');
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch('/api/admin/claims', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id: claim.id,
+          action: 'update-recovery',
+          recoveryDisposition: recDisposition,
+          responsibleName: recResponsible.trim(),
+          recoveryNotes: recNotes.trim(),
+        }),
+      });
+      const createdTicket = res.createdTicket as { ticket_code?: string } | null | undefined;
+      const outletCode = typeof res.outletUnitCode === 'string' ? res.outletUnitCode : null;
+      const extras = [
+        createdTicket?.ticket_code ? `Ticket proveedor ${createdTicket.ticket_code} creado` : '',
+        outletCode ? `Borrador Segunda/Outlet ${outletCode} creado` : '',
+      ].filter(Boolean);
+      setShowRecoveryForm(false);
+      setNotice(
+        `Destino / recupero actualizado (${recoveryDispositionLabel(recDisposition)})${extras.length ? ` · ${extras.join(' · ')}` : ''}. El EERR reflejará este criterio.`
+      );
+      onUpdated({ ...claim, ...(res.claim as CustomerClaimRecord) });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el destino / recupero.');
     } finally {
       setBusyAction(null);
     }
@@ -554,6 +675,266 @@ export default function ClaimDetailModal({
             </div>
           )}
 
+          {/* Mensaje redactado automáticamente para la vendedora / cliente (Whaticket) */}
+          {claim.client_message && (
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-900">
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  Mensaje listo para enviar al cliente (Whaticket)
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyClientMessage}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-sky-800"
+                >
+                  {copiedClientMsg ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedClientMsg ? 'Copiado para pegar' : 'Copiar mensaje'}
+                </button>
+              </div>
+              <pre className="whitespace-pre-wrap rounded-xl border border-sky-200/80 bg-white p-3 font-sans text-xs text-slate-800">
+                {claim.client_message}
+              </pre>
+            </div>
+          )}
+
+          {/* Destino y recupero de mercadería + tickets PROV / Segunda */}
+          {(effectiveStage === 'en_logistica' || effectiveStage === 'resuelto') && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Seguimiento de mercadería / recupero (EERR)
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 font-bold text-slate-800">
+                      {recoveryDispositionLabel(claim.recovery_disposition)}
+                    </span>
+                    {Array.isArray(claim.provider_tickets) &&
+                      claim.provider_tickets.map(t => (
+                        <span
+                          key={t.id}
+                          className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900"
+                        >
+                          {t.ticket_code || 'PROV'}
+                          {t.supplier_name ? ` · ${t.supplier_name}` : ''}
+                        </span>
+                      ))}
+                    {(claim.outlet_unit_code || claim.outlet_unit_id) && (
+                      <a
+                        href="/admin/outlet"
+                        className="inline-flex items-center gap-1 rounded-md border border-purple-200 bg-purple-50 px-2 py-0.5 text-[11px] font-bold text-purple-800 hover:bg-purple-100"
+                      >
+                        <Tag className="h-3 w-3" />
+                        Segunda/Outlet {claim.outlet_unit_code || ''}
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                  {claim.recovery_notes && (
+                    <p className="text-xs text-slate-600">{claim.recovery_notes}</p>
+                  )}
+                </div>
+                {canEvaluate && !showRecoveryForm && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRecoveryForm(true)}
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Actualizar destino / recupero
+                  </button>
+                )}
+              </div>
+
+              {canEvaluate && showRecoveryForm && (
+                <form onSubmit={handleSaveRecovery} className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-semibold text-slate-700">Nuevo destino de la mercadería</label>
+                      <select
+                        value={recDisposition}
+                        onChange={e => setRecDisposition(e.target.value as RecoveryDisposition)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold"
+                      >
+                        {RECOVERY_DISPOSITION_OPTIONS.map(o => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {(recDisposition === 'cambio_proveedor' || recDisposition === 'fletero') && (
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-700">
+                          {recDisposition === 'cambio_proveedor' ? 'Proveedor' : 'Fletero / transporte'}
+                        </label>
+                        <input
+                          type="text"
+                          value={recResponsible}
+                          onChange={e => setRecResponsible(e.target.value)}
+                          placeholder={recDisposition === 'cambio_proveedor' ? 'Ej: Cooper, Daewoo...' : 'Nombre del fletero'}
+                          className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+                        />
+                      </div>
+                    )}
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block font-semibold text-slate-700">Observaciones de recepción / recupero</label>
+                      <input
+                        type="text"
+                        value={recNotes}
+                        onChange={e => setRecNotes(e.target.value)}
+                        placeholder="Ej: Llegó golpeado al depósito, se deriva a Segunda / se reclama a Cooper..."
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRecoveryForm(false)}
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 font-semibold text-slate-600"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyAction === 'recovery'}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 font-semibold text-white disabled:opacity-50"
+                    >
+                      {busyAction === 'recovery' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Guardar destino
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* Ajuste mínimo de coordinación (para vendedoras / logística mientras el CAMB no fue entregado) */}
+          {effectiveStage === 'en_logistica' && (
+            <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                    <Truck className="h-3.5 w-3.5" />
+                    Coordinación de entrega ·{' '}
+                    {claim.delivery_mode === 'retiro_deposito' ? 'Retiro por depósito' : 'Envío a domicilio'}
+                  </div>
+                  {claim.coordination_notes && (
+                    <p className="mt-0.5 text-xs text-indigo-900/80">
+                      Nota coordinación: {claim.coordination_notes}
+                      {claim.coordination_updated_by_name ? ` (${claim.coordination_updated_by_name})` : ''}
+                    </p>
+                  )}
+                </div>
+                {!showCoordForm && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCoordForm(true)}
+                    className="rounded-xl border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
+                  >
+                    Ajustar entrega / retiro
+                  </button>
+                )}
+              </div>
+
+              {showCoordForm && (
+                <form onSubmit={handleSaveCoordination} className="space-y-2.5 rounded-xl border border-indigo-200 bg-white p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-700">Modalidad:</span>
+                    <button
+                      type="button"
+                      onClick={() => setCoordMode('envio')}
+                      className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                        coordMode === 'envio'
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      Envío a domicilio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCoordMode('retiro_deposito')}
+                      className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                        coordMode === 'retiro_deposito'
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      Retiro por depósito
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={coordLocality}
+                      onChange={e => setCoordLocality(e.target.value)}
+                      placeholder="Localidad"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={coordPhone}
+                      onChange={e => setCoordPhone(e.target.value)}
+                      placeholder="Teléfono de contacto"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={coordAddress}
+                      onChange={e => setCoordAddress(e.target.value)}
+                      placeholder="Dirección de entrega"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={coordMaps}
+                      onChange={e => setCoordMaps(e.target.value)}
+                      placeholder="Link de Google Maps (opcional)"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={coordNotes}
+                      onChange={e => setCoordNotes(e.target.value)}
+                      placeholder="Detalle mínimo (ej: retira jueves 10hs, llamar 30 min antes...)"
+                      className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5"
+                    />
+                  </div>
+                  {telegramConfigured && (
+                    <label className="flex items-center gap-1.5 text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={coordNotifyTg}
+                        onChange={e => setCoordNotifyTg(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Avisar este cambio de coordinación en Telegram
+                    </label>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCoordForm(false)}
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 font-semibold text-slate-600"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyAction === 'coord'}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white disabled:opacity-50"
+                    >
+                      {busyAction === 'coord' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Guardar coordinación
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Ficha principal */}
           <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-slate-50/50 p-4 text-xs sm:grid-cols-2">
             <div className="flex items-start gap-2">
@@ -668,29 +1049,26 @@ export default function ClaimDetailModal({
             )}
           </div>
 
-          {/* ETAPA 2: Bloque de Evaluación (Aceptar / Rechazar) */}
+          {/* ETAPA 2: Bloque de Evaluación unificada (Aprobar y cargar cambio en 1 paso, o Rechazar) */}
           {claim.workflow_stage === 'en_evaluacion' && (
             <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-sm font-bold text-amber-950">Etapa 2 · Evaluación del reclamo</h4>
+                  <h4 className="text-sm font-bold text-amber-950">Evaluación del reclamo (Logística / Gerencia)</h4>
                   <p className="text-xs text-amber-900/80">
                     {canEvaluate
-                      ? 'Revisá las fotos y decidí si el reclamo se acepta (para cargar cambio/devolución) o se rechaza.'
+                      ? 'Aprobá y cargá la acción del cambio en un solo paso (genera CAMB, destino y mensaje para el cliente) o rechazá con motivo.'
                       : 'Pendiente de revisión por Administración, Logística o Administrador.'}
                   </p>
                 </div>
                 {canEvaluate && decisionMode === 'none' && (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setDecisionMode('aceptado');
-                        setError('');
-                      }}
+                      onClick={() => onOpenResolve(claim)}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
                     >
-                      <CheckCircle2 className="h-4 w-4" /> Aceptar reclamo
+                      <CheckCircle2 className="h-4 w-4" /> Aprobar y cargar cambio / dev.
                     </button>
                     <button
                       type="button"

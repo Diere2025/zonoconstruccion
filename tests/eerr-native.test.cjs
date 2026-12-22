@@ -144,6 +144,15 @@ test('defective returns differentiate factory unusable, factory reusable, suppli
  const carrierCharged=buildReport('2026-10',[sale({exchange:true,cost:120000,knownCost:120000})],[],{},'2026-10-31',undefined,new Map([['o',{status:'carrier_charged',supplier:'Fletero Norte',recognized_amount:100000,restored_cost:null,note:'Descuento liquidación',version:1}]]),undefined,[],{},makeCtx('fletero',null,'Fletero Norte'));
  assert.equal(carrierCharged.totals.cmv,20000);assert.equal(carrierCharged.totals.result,-20000);assert.equal(carrierCharged.issues.length,0);
  assert.equal(carrierCharged.exchanges[0].restoredCost,100000);
+
+ const provClosedCtx=makeCtx('proveedor',null,'Cooper');
+ provClosedCtx.get('o').warrantyStatus='cerrado_recuperado';
+ provClosedCtx.get('o').warrantyRecoveredAmount=120000;
+ provClosedCtx.get('o').warrantyTicketCode='PROV-0001';
+ const provRecovered=buildReport('2026-10',[sale({exchange:true,cost:120000,knownCost:120000})],[],{},'2026-10-31',undefined,new Map(),undefined,[],{},provClosedCtx);
+ assert.equal(provRecovered.totals.cmv,0);assert.equal(provRecovered.totals.result,0);assert.equal(provRecovered.issues.length,0);
+ assert.equal(provRecovered.exchanges[0].effectiveStatus,'supplier_recognized');
+ assert.equal(provRecovered.exchanges[0].restoredCost,120000);
 });
 test('pure return deducts refund from revenue and restores cost only when restocked',()=>{
  const pure=[{

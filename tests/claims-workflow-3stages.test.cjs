@@ -24,9 +24,14 @@ test('Claims API enforces 3 stages, evaluator roles (admin/administracion/logist
   assert.match(route, /canEvaluate\s*=\s*isAdmin\s*\|\|\s*roleSet\.has\('administracion'\)\s*\|\|\s*roleSet\.has\('logistica'\)/);
   assert.match(route, /if \(action === 'decide'\)/);
   assert.match(route, /if \(!auth\.canEvaluate\)/);
-  // Stage 3 guard: only accepted claims can be resolved
+  // Stage guard: evaluators can approve+resolve in 1 step from en_evaluacion, or resolve from aceptado
   assert.match(route, /if \(action === 'execute-resolution'\)/);
-  assert.match(route, /if \(existing\.workflow_stage !== 'aceptado'\)/);
+  assert.match(route, /approvingInOneStep = existing\.workflow_stage === 'en_evaluacion'/);
+  assert.match(route, /action === 'update-coordination'/);
+  assert.match(route, /action === 'update-recovery'/);
+  assert.match(route, /action === 'update-provider-ticket'/);
+  assert.match(route, /generateNextProviderTicketCode/);
+  assert.match(route, /createOutletDraftForClaim/);
   // Sheets append & update + Central pedidos & Entregas Actual -> Vendedores on Stage 3
   assert.match(route, /appendClaimToGoogleSheet/);
   assert.match(route, /updateClaimInGoogleSheet/);
@@ -51,10 +56,11 @@ test('Unified Postventa page and modular 3-stage components are wired cleanly wi
   assert.match(page, /ClaimDetailModal/);
   assert.match(page, /ResolveClaimModal/);
   assert.match(page, /TelegramConfigModal/);
+  assert.match(page, /ProviderTicketsPanel/);
   assert.match(page, /1\. En evaluación/);
-  assert.match(page, /2\. Aceptados · Por cargar/);
-  assert.match(page, /3\. En logística/);
-  assert.match(page, /4\. Resueltos/);
+  assert.match(page, /2\. En logística \(CAMB\)/);
+  assert.match(page, /3\. Resueltos/);
+  assert.match(page, /Cambios con Proveedores/);
 
   const typesFile = fs.readFileSync(path.join(root, 'src/components/postventa/types.ts'), 'utf8');
   assert.match(typesFile, /America\/Argentina\/Buenos_Aires/);
@@ -110,4 +116,40 @@ test('claimLifecycle keeps CAMB claims in en_logistica until delivery is confirm
     ),
     'resuelto'
   );
+});
+
+test('claimMessages builds clear approval and rejection client messages ready for Whaticket', () => {
+  const ts = require('typescript');
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(root, 'src/lib/postventa/claimMessages.ts'), 'utf8');
+  const exportsObj = {};
+  vm.runInNewContext(
+    ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
+    { exports: exportsObj, Intl }
+  );
+  const { buildApprovalClientMessage, buildRejectionClientMessage } = exportsObj;
+  const approved = buildApprovalClientMessage({
+    claimCode: 'REC0881',
+    customerName: 'Pablo Fraile',
+    decisionType: 'cambio',
+    exchangeOrderCode: 'CAMB1560',
+    exchangeItems: [{ product_name: 'Cooper 50L', quantity: 1 }],
+    returnedItems: [{ product_name: 'Cooper 50L', quantity: 1 }],
+    differenceAmount: 0,
+    deliveryMode: 'retiro_deposito',
+  });
+  assert.match(approved, /Hola Pablo/);
+  assert.match(approved, /REC0881/);
+  assert.match(approved, /CAMB1560/);
+  assert.match(approved, /Retiro por depósito/);
+  assert.match(approved, /\$0/);
+
+  const rejected = buildRejectionClientMessage({
+    claimCode: 'REC0882',
+    customerName: 'Maria Lopez',
+    orderCode: 'JS28100',
+    reason: 'Instalación sin base reglamentaria',
+  });
+  assert.match(rejected, /REC0882/);
+  assert.match(rejected, /Instalación sin base reglamentaria/);
 });

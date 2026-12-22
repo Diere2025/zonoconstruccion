@@ -72,11 +72,15 @@ type ReturnItemRow = {
 };
 type WarrantyClaimRow = {
   id: string;
-  return_id: string;
+  return_id?: string | null;
+  claim_id?: string | null;
+  ticket_code?: string | null;
   product_id?: string | null;
   supplier_id?: string | null;
+  supplier_name?: string | null;
   supplier_claim_status?: string | null;
   customer_resolution?: string | null;
+  recovered_amount?: number | string | null;
 };
 type PureOrderRow = {
   id: string;
@@ -315,9 +319,17 @@ type ExchangeOrderDetailRow = {
           }
         }),
         readBatches(allReturnIds,async ids=>{
-          const {data,error}=await db.from('warranty_claims').select('id,return_id,product_id,supplier_id,supplier_claim_status,customer_resolution').in('return_id',ids);
-          if(error&&!['42P01','PGRST205','42703'].includes(error.code))throw error;
-          for(const w of data||[]){
+          const res=await db.from('warranty_claims').select('id,return_id,claim_id,ticket_code,product_id,supplier_id,supplier_name,supplier_claim_status,customer_resolution,recovered_amount').in('return_id',ids);
+          let rows:WarrantyClaimRow[]|null=res.data as WarrantyClaimRow[]|null;
+          let err=res.error;
+          if(err?.code==='42703'){
+            const fallback=await db.from('warranty_claims').select('id,return_id,product_id,supplier_id,supplier_claim_status,customer_resolution').in('return_id',ids);
+            rows=fallback.data as WarrantyClaimRow[]|null;
+            err=fallback.error;
+          }
+          if(err&&!['42P01','PGRST205'].includes(err.code))throw err;
+          for(const w of rows||[]){
+            if(!w.return_id)continue;
             const arr=warrantiesByReturnId.get(w.return_id)||[];
             arr.push(w);
             warrantiesByReturnId.set(w.return_id,arr);
@@ -462,7 +474,9 @@ type ExchangeOrderDetailRow = {
       const warranties=ret?warrantiesByReturnId.get(ret.id)||[]:[];
       const mapped=mapReturnItems(rawItems);
       const warrantyStatus=warranties.length?String(warranties[0].supplier_claim_status||''):null;
-      const warrantySupplierName=warranties.length&&warranties[0].supplier_id?suppliersById.get(warranties[0].supplier_id)||'':'';
+      const warrantyTicketCode=warranties.length&&warranties[0].ticket_code?String(warranties[0].ticket_code):null;
+      const warrantyRecoveredAmount=warranties.reduce((sum,w)=>sum+(w.recovered_amount!=null&&Number(w.recovered_amount)>0?Number(w.recovered_amount):0),0);
+      const warrantySupplierName=warranties.length?(String(warranties[0].supplier_name||'').trim()||(warranties[0].supplier_id?suppliersById.get(warranties[0].supplier_id)||'':'')):'';
       const firstDamaged=mapped.items.find(i=>i.restockAction==='descarte_defectuoso');
       const linkedSupplier=firstDamaged?.responsibleName||warrantySupplierName||mapped.items.find(i=>i.responsibleName)?.responsibleName||'';
       const saleLines=exchangeSalesById.get(exchangeOrderId)?.lines?.filter(l=>!l.discount).map(l=>l.name)||[];
@@ -492,6 +506,8 @@ type ExchangeOrderDetailRow = {
         restockableReturnedCost:mapped.restockableReturnedCost,
         returnedCostComplete:mapped.returnedCostComplete,
         warrantyStatus,
+        warrantyRecoveredAmount:warrantyRecoveredAmount>0?Math.round(warrantyRecoveredAmount*100)/100:null,
+        warrantyTicketCode,
         suggestedSupplier,
         suggestedResponsibility,
         detail:claimDetailText,

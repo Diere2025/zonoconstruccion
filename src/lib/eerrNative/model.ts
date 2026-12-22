@@ -231,13 +231,32 @@ export function resolveExchangeAccounting(
   }
   if (primary.faultResponsibility === 'proveedor') {
    const supplierHint = primary.responsibleName || context.suggestedSupplier;
-   if (context.warrantyStatus === 'rechazado') {
+   const ticketTag = context.warrantyTicketCode ? ` · ${context.warrantyTicketCode}` : '';
+   if (context.warrantyStatus === 'cerrado_recuperado') {
+    const recoveredFromTicket =
+     context.warrantyRecoveredAmount != null && context.warrantyRecoveredAmount > 0
+      ? round2(context.warrantyRecoveredAmount)
+      : context.returnedCostComplete
+       ? round2(context.returnedCost - restockableCost)
+       : 0;
+    const totalRecovered = round2(restockableCost + recoveredFromTicket);
+    return {
+     effectiveStatus: 'supplier_recognized',
+     derivedFromPostventa: true,
+     restoredCost: totalRecovered,
+     recoverySource: totalRecovered > 0 ? `Reconocido por proveedor${supplierHint ? ` (${supplierHint})` : ''}${ticketTag}` : null,
+     recoveryNote: `Ticket proveedor cerrado con recupero${ticketTag} (${claimTag})`,
+     needsReview: totalRecovered <= 0,
+     pendingReason: totalRecovered > 0 ? '' : `Ticket proveedor cerrado${ticketTag} sin monto recuperado definido.`,
+    };
+   }
+   if (context.warrantyStatus === 'rechazado' || context.warrantyStatus === 'cerrado_rechazado' || context.warrantyStatus === 'rechazado_por_proveedor') {
     return {
      effectiveStatus: 'supplier_rejected',
      derivedFromPostventa: true,
      restoredCost: restockableCost,
      recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
-     recoveryNote: `Garantía rechazada por proveedor${supplierHint ? ` (${supplierHint})` : ''} · pérdida en CMV`,
+     recoveryNote: `Garantía rechazada por proveedor${supplierHint ? ` (${supplierHint})` : ''}${ticketTag} · pérdida en CMV`,
      needsReview: false,
      pendingReason: '',
     };
@@ -247,9 +266,9 @@ export function resolveExchangeAccounting(
     derivedFromPostventa: true,
     restoredCost: restockableCost,
     recoverySource: restockableCost > 0 ? `Reingreso parcial a stock (${claimTag})` : null,
-    recoveryNote: `Garantía a proveedor${supplierHint ? ` (${supplierHint})` : ''} · pendiente de reconocimiento`,
+    recoveryNote: `Garantía a proveedor${supplierHint ? ` (${supplierHint})` : ''}${ticketTag} · pendiente de reconocimiento`,
     needsReview: true,
-    pendingReason: `Cambio por falla de proveedor${supplierHint ? ` (${supplierHint})` : ''} (${claimTag}), pendiente de reconocimiento. El costo identificado ya está incluido en el CMV.`,
+    pendingReason: `Cambio por falla de proveedor${supplierHint ? ` (${supplierHint})` : ''}${ticketTag} (${claimTag}), pendiente de reconocimiento. El costo identificado ya está incluido en el CMV.`,
    };
   }
   if (primary.faultResponsibility === 'fletero') {

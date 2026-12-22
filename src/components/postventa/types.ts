@@ -1,6 +1,52 @@
+import type { DeliveryMode, RecoveryDisposition } from '@/lib/postventa/claimMessages';
+
 export type WorkflowStage = 'en_evaluacion' | 'aceptado' | 'rechazado' | 'resuelto' | 'anulado';
 export type EffectiveClaimStage = 'en_evaluacion' | 'aceptado' | 'en_logistica' | 'resuelto' | 'rechazado' | 'anulado';
 export type DecisionType = 'cambio' | 'devolucion' | 'garantia' | 'despacho' | 'bonificacion';
+export type ProviderTicketStatus =
+  | 'pendiente_reclamo'
+  | 'reclamado'
+  | 'aprobado_esperando'
+  | 'cerrado_recuperado'
+  | 'cerrado_rechazado'
+  | 'no_reclamado'
+  | 'enviado_a_fabrica'
+  | 'aprobado_por_proveedor'
+  | 'rechazado_por_proveedor';
+export type PhysicalStage = 'en_cliente' | 'en_deposito' | 'enviado_proveedor' | 'resuelto';
+export type ProviderRecoveryType = 'reposicion_fisica' | 'nota_credito' | 'descuento_cta_cte' | 'sin_recupero';
+
+export interface ProviderTicketRecord {
+  id: string;
+  ticket_code?: string | null;
+  claim_id?: string | null;
+  claim_code?: string | null;
+  return_id?: string | null;
+  exchange_order_id?: string | null;
+  exchange_order_code?: string | null;
+  product_id?: string | null;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  quantity?: number | null;
+  estimated_cost?: number | null;
+  serial_number?: string | null;
+  issue_description?: string | null;
+  physical_stage?: PhysicalStage | null;
+  supplier_claim_status?: ProviderTicketStatus | null;
+  supplier_reference?: string | null;
+  customer_resolution?: string | null;
+  recovery_type?: ProviderRecoveryType | null;
+  recovered_amount?: number | null;
+  claimed_at?: string | null;
+  resolved_at?: string | null;
+  outlet_unit_id?: string | null;
+  photos?: string[] | null;
+  notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  products?: { name?: string; sku?: string } | null;
+  suppliers?: { name?: string } | null;
+}
 export type ClaimCategory =
   | 'falla_producto'
   | 'error_despacho'
@@ -68,6 +114,25 @@ export interface CustomerClaimRecord {
   annulled_by?: string | null;
   annulled_by_name?: string;
   annulled_at?: string | null;
+  client_message?: string;
+  recovery_disposition?: RecoveryDisposition;
+  recovery_notes?: string;
+  recovery_updated_by_name?: string;
+  recovery_updated_at?: string | null;
+  outlet_unit_id?: string | null;
+  outlet_unit_code?: string | null;
+  delivery_mode?: DeliveryMode;
+  coordination_notes?: string;
+  coordination_updated_by_name?: string;
+  coordination_updated_at?: string | null;
+  provider_tickets?: Array<{
+    id: string;
+    ticket_code?: string | null;
+    supplier_name?: string | null;
+    supplier_claim_status?: string | null;
+    physical_stage?: string | null;
+    recovered_amount?: number | null;
+  }>;
   sheet_row_number?: number | null;
   sheet_synced_at?: string | null;
   sheet_sync_error?: string | null;

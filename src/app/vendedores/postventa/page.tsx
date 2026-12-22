@@ -14,7 +14,7 @@ import {
   Search,
   Send,
   Settings,
-  ShieldAlert,
+  Tag,
   Truck,
   XCircle,
 } from 'lucide-react';
@@ -23,16 +23,19 @@ import NewClaimModal from '@/components/postventa/NewClaimModal';
 import ClaimDetailModal, { StageBadge } from '@/components/postventa/ClaimDetailModal';
 import ResolveClaimModal from '@/components/postventa/ResolveClaimModal';
 import TelegramConfigModal from '@/components/postventa/TelegramConfigModal';
+import ProviderTicketsPanel, { type ProviderTicketsSummary } from '@/components/postventa/ProviderTicketsPanel';
 import {
   ClaimsCounts,
   ClaimsPermissions,
   CustomerClaimRecord,
+  ProviderTicketRecord,
   categoryLabel,
   decisionTypeLabel,
   formatDateCalendar,
   isImageAttachment,
 } from '@/components/postventa/types';
 import { canAnnulClaim } from '@/lib/postventa/claimAnnulment';
+import { recoveryDispositionLabel } from '@/lib/postventa/claimMessages';
 
 type TabKey = 'en_evaluacion' | 'aceptado' | 'en_logistica' | 'resuelto' | 'rechazado' | 'anulado' | 'garantias' | 'historico';
 
@@ -67,20 +70,20 @@ export default function PostventaPage() {
     title: '',
   });
 
-  // Catálogos auxiliares para Etapa 3 y Garantías
+  // Catálogos auxiliares para Resolución y Tickets con Proveedores (PROV-xxxx)
   const [allProducts, setAllProducts] = useState<Array<{ id: string; name: string; sku?: string; price: number; stock_physical?: number; stock_current?: number }>>([]);
   const [paymentMethods, setPaymentMethods] = useState<Array<{ id: string; name: string }>>([]);
-  const [warrantyClaims, setWarrantyClaims] = useState<Array<{
-    id: string;
-    serial_number?: string | null;
-    issue_description?: string | null;
-    supplier_claim_status?: string | null;
-    customer_resolution?: string | null;
-    notes?: string | null;
-    products?: { name?: string; sku?: string } | null;
-    suppliers?: { name?: string } | null;
-  }>>([]);
-  const [updatingWarrantyId, setUpdatingWarrantyId] = useState<string | null>(null);
+  const [providerTickets, setProviderTickets] = useState<ProviderTicketRecord[]>([]);
+  const [providerSummary, setProviderSummary] = useState<ProviderTicketsSummary>({
+    total: 0,
+    pendientes: 0,
+    en_gestion: 0,
+    recuperados: 0,
+    rechazados: 0,
+    monto_recuperado: 0,
+    costo_estimado_abierto: 0,
+  });
+  const [loadingProviders, setLoadingProviders] = useState(false);
 
   // Modales
   const [showNewModal, setShowNewModal] = useState(false);
@@ -88,6 +91,24 @@ export default function PostventaPage() {
   const [selectedClaim, setSelectedClaim] = useState<CustomerClaimRecord | null>(null);
   const [selectedClaimAnnulMode, setSelectedClaimAnnulMode] = useState(false);
   const [resolvingClaim, setResolvingClaim] = useState<CustomerClaimRecord | null>(null);
+
+  const apiFetch = useCallback(async (path: string, init?: RequestInit) => {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    const res = await fetch(path, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers || {}),
+      },
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json?.error || `Error ${res.status}`);
+    }
+    return json;
+  }, []);
 
   // Leer ?tab=... y ?claim=RECxxxx (deep-link desde Telegram) al montar
   useEffect(() => {
@@ -147,24 +168,6 @@ export default function PostventaPage() {
     };
   }, [apiFetch]);
 
-  const apiFetch = useCallback(async (path: string, init?: RequestInit) => {
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.access_token;
-    const res = await fetch(path, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(init?.headers || {}),
-      },
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(json?.error || `Error ${res.status}`);
-    }
-    return json;
-  }, []);
-
   const loadClaims = useCallback(
     async (tab: TabKey, search: string, silent = false) => {
       if (tab === 'garantias') return;
@@ -199,26 +202,29 @@ export default function PostventaPage() {
   );
 
   const loadAuxData = useCallback(async () => {
+    setLoadingProviders(true);
     try {
-      const [prodsRes, pmsRes, warrantiesRes] = await Promise.all([
+      const [prodsRes, pmsRes, ticketsRes] = await Promise.all([
         supabase
           .from('products')
           .select('id, name, sku, price, stock_physical, stock_current')
           .eq('is_active', true)
           .order('name', { ascending: true }),
         supabase.from('payment_methods').select('id, name').eq('is_active', true).order('name'),
-        supabase
-          .from('warranty_claims')
-          .select('*, products(name, sku), suppliers(name)')
-          .order('created_at', { ascending: false }),
+        apiFetch('/api/admin/claims?action=provider-tickets').catch(() => null),
       ]);
       if (prodsRes.data) setAllProducts(prodsRes.data);
       if (pmsRes.data) setPaymentMethods(pmsRes.data);
-      if (warrantiesRes.data) setWarrantyClaims(warrantiesRes.data);
+      if (ticketsRes?.tickets) {
+        setProviderTickets(ticketsRes.tickets as ProviderTicketRecord[]);
+        if (ticketsRes.summary) setProviderSummary(ticketsRes.summary as ProviderTicketsSummary);
+      }
     } catch {
       // ignore aux errors
+    } finally {
+      setLoadingProviders(false);
     }
-  }, []);
+  }, [apiFetch]);
 
   useEffect(() => {
     loadAuxData();
@@ -236,36 +242,62 @@ export default function PostventaPage() {
     setTimeout(() => setToast(''), 4500);
   }
 
-  async function handleUpdateWarranty(claimId: string, supplierStatus: string, customerRes: string, notes: string) {
-    setUpdatingWarrantyId(claimId);
+  async function handleUpdateProviderTicket(payload: {
+    ticketId: string;
+    supplierClaimStatus: string;
+    physicalStage: string;
+    supplierName: string;
+    supplierReference: string;
+    recoveryType: string | null;
+    recoveredAmount: number | null;
+    notes: string;
+    sendToOutlet?: boolean;
+  }) {
     try {
-      const { error: updErr } = await supabase
-        .from('warranty_claims')
-        .update({
-          supplier_claim_status: supplierStatus,
-          customer_resolution: customerRes,
-          notes,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', claimId);
-      if (updErr) throw updErr;
-      showToastMessage('Garantía actualizada.');
+      const res = await apiFetch('/api/admin/claims', {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'update-provider-ticket', ...payload }),
+      });
+      const outletCode = typeof res.outletUnitCode === 'string' ? res.outletUnitCode : null;
+      showToastMessage(
+        outletCode
+          ? `Ticket actualizado y borrador Segunda/Outlet ${outletCode} creado en /admin/outlet.`
+          : 'Ticket de proveedor actualizado correctamente.'
+      );
       await loadAuxData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'No se pudo actualizar la garantía.');
-    } finally {
-      setUpdatingWarrantyId(null);
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el ticket de proveedor.');
     }
   }
 
+  async function handleOpenClaimByCode(claimCode: string) {
+    try {
+      const res = await apiFetch(
+        `/api/admin/claims?source=all&stage=all&limit=20&search=${encodeURIComponent(claimCode)}`
+      );
+      const rows = (res.claims as CustomerClaimRecord[]) || [];
+      const match =
+        rows.find(c => String(c.claim_code || '').toUpperCase() === claimCode.toUpperCase()) || rows[0];
+      if (match) {
+        setSelectedClaimAnnulMode(false);
+        setSelectedClaim(match);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const openProviderCount = providerSummary.pendientes + providerSummary.en_gestion;
   const tabs: Array<{ key: TabKey; label: string; count?: number; tone: string }> = [
     { key: 'en_evaluacion', label: '1. En evaluación', count: counts.en_evaluacion_erp, tone: 'amber' },
-    { key: 'aceptado', label: '2. Aceptados · Por cargar', count: counts.aceptado_erp, tone: 'blue' },
-    { key: 'en_logistica', label: '3. En logística', count: counts.en_logistica_erp, tone: 'indigo' },
-    { key: 'resuelto', label: '4. Resueltos', count: counts.resuelto_erp, tone: 'emerald' },
+    ...(counts.aceptado_erp > 0 || activeTab === 'aceptado'
+      ? [{ key: 'aceptado' as TabKey, label: 'Aceptados · Por cargar', count: counts.aceptado_erp, tone: 'blue' }]
+      : []),
+    { key: 'en_logistica', label: '2. En logística (CAMB)', count: counts.en_logistica_erp, tone: 'indigo' },
+    { key: 'resuelto', label: '3. Resueltos', count: counts.resuelto_erp, tone: 'emerald' },
+    { key: 'garantias', label: 'Cambios con Proveedores', count: openProviderCount || providerTickets.length, tone: openProviderCount > 0 ? 'amber' : 'slate' },
     { key: 'rechazado', label: 'Rechazados', count: counts.rechazado_erp, tone: 'red' },
     { key: 'anulado', label: 'Anulados', count: counts.anulado_erp, tone: 'slate' },
-    { key: 'garantias', label: 'Garantías fábrica', count: warrantyClaims.length, tone: 'slate' },
     { key: 'historico', label: 'Histórico planilla', count: counts.historico_total, tone: 'slate' },
   ];
 
@@ -537,6 +569,25 @@ export default function PostventaPage() {
                               {claim.exchange_delivered_date ? ` (${formatDateCalendar(claim.exchange_delivered_date)})` : ''}
                             </span>
                           )}
+                          {claim.recovery_disposition && claim.recovery_disposition !== 'pendiente' && (
+                            <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                              {recoveryDispositionLabel(claim.recovery_disposition)}
+                            </span>
+                          )}
+                          {Array.isArray(claim.provider_tickets) &&
+                            claim.provider_tickets.map(t => (
+                              <span
+                                key={t.id}
+                                className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900"
+                              >
+                                {t.ticket_code || 'PROV'}
+                              </span>
+                            ))}
+                          {claim.outlet_unit_code && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-purple-200 bg-purple-50 px-2 py-0.5 text-[11px] font-semibold text-purple-800">
+                              <Tag className="h-3 w-3" /> {claim.outlet_unit_code}
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-400">
                             {formatDateCalendar(claim.claim_date || claim.created_at)}
                           </span>
@@ -671,26 +722,16 @@ export default function PostventaPage() {
             )}
           </div>
         ) : (
-          /* Pestaña Garantías de Fábrica */
-          <div className="p-4 space-y-4">
-            {warrantyClaims.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 py-14 text-center space-y-2">
-                <ShieldAlert className="mx-auto h-9 w-9 text-slate-300" />
-                <h3 className="text-sm font-bold text-slate-800">No hay reclamos de garantía de fábrica activos</h3>
-                <p className="text-xs text-slate-500">
-                  Cuando en la Etapa 3 marques un producto como <strong>Garantía de fábrica</strong>, aparecerá aquí para seguimiento con el proveedor.
-                </p>
-              </div>
-            ) : (
-              warrantyClaims.map(w => (
-                <WarrantyRow
-                  key={w.id}
-                  claim={w}
-                  busy={updatingWarrantyId === w.id}
-                  onSave={handleUpdateWarranty}
-                />
-              ))
-            )}
+          /* Pestaña Cambios con Proveedores (Tickets PROV-xxxx) */
+          <div className="p-4">
+            <ProviderTicketsPanel
+              tickets={providerTickets}
+              summary={providerSummary}
+              canEvaluate={permissions.canEvaluate}
+              loading={loadingProviders}
+              onUpdateTicket={handleUpdateProviderTicket}
+              onOpenClaimByCode={handleOpenClaimByCode}
+            />
           </div>
         )}
       </div>
@@ -748,6 +789,9 @@ export default function PostventaPage() {
           setActiveTab(nextTab);
           loadClaims(nextTab, searchQuery, true);
           loadAuxData();
+          // Abrir automáticamente el detalle con el mensaje listo para copiar al cliente
+          setSelectedClaimAnnulMode(false);
+          setSelectedClaim(updated);
           const opSync = meta.operationalSheetsSync;
           const syncedTargets: string[] = [];
           if (opSync?.central?.success) syncedTargets.push('Central pedidos');
@@ -757,10 +801,18 @@ export default function PostventaPage() {
             : opSync
               ? ` (revisar respaldo planillas: ${opSync.central?.message || opSync.deliveriesCurrent?.message || 'error'})`
               : '';
+          const extras = [
+            meta.createdProviderTickets?.length
+              ? `Ticket ${meta.createdProviderTickets.map(t => t.ticket_code).join(', ')}`
+              : '',
+            meta.createdOutletUnits?.length
+              ? `Segunda/Outlet ${meta.createdOutletUnits.map(u => u.code).join(', ')}`
+              : '',
+          ].filter(Boolean);
           showToastMessage(
             meta.exchangeOrderCode
-              ? `Resolución de ${updated.claim_code} cargada (${meta.exchangeOrderCode} en logística${sheetsNote}). Pasará a Resueltos al entregarse.`
-              : `Resolución de ${updated.claim_code} finalizada con éxito.`
+              ? `Reclamo ${updated.claim_code} aprobado (${meta.exchangeOrderCode} en logística${sheetsNote}${extras.length ? ` · ${extras.join(' · ')}` : ''}). Mensaje listo para copiar.`
+              : `Reclamo ${updated.claim_code} aprobado y finalizado${extras.length ? ` (${extras.join(' · ')})` : ''}.`
           );
         }}
       />
@@ -774,108 +826,6 @@ export default function PostventaPage() {
           showToastMessage('Grupo de Telegram para reclamos actualizado.');
         }}
       />
-    </div>
-  );
-}
-
-function WarrantyRow({
-  claim,
-  busy,
-  onSave,
-}: {
-  claim: {
-    id: string;
-    serial_number?: string | null;
-    issue_description?: string | null;
-    supplier_claim_status?: string | null;
-    customer_resolution?: string | null;
-    notes?: string | null;
-    products?: { name?: string; sku?: string } | null;
-    suppliers?: { name?: string } | null;
-  };
-  busy: boolean;
-  onSave: (id: string, supplierStatus: string, customerRes: string, notes: string) => Promise<void>;
-}) {
-  const [supplierStatus, setSupplierStatus] = useState(claim.supplier_claim_status || 'no_reclamado');
-  const [customerRes, setCustomerRes] = useState(claim.customer_resolution || 'pendiente');
-  const [notes, setNotes] = useState(claim.notes || '');
-  const [dirty, setDirty] = useState(false);
-
-  return (
-    <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-4 lg:grid-cols-4">
-      <div className="lg:col-span-2 space-y-1.5">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />
-          <span className="text-sm font-bold text-slate-900">{claim.products?.name || 'Producto'}</span>
-        </div>
-        <div className="text-xs text-slate-500">
-          SKU: {claim.products?.sku || 'S/D'} · Proveedor: {claim.suppliers?.name || 'S/D'}
-          {claim.serial_number ? ` · N/S: ${claim.serial_number}` : ''}
-        </div>
-        <div className="rounded-xl bg-slate-50 p-2.5 text-xs text-slate-700">{claim.issue_description}</div>
-      </div>
-
-      <div className="space-y-2 text-xs">
-        <div>
-          <label className="mb-1 block font-semibold text-slate-600">Estado proveedor</label>
-          <select
-            value={supplierStatus}
-            onChange={e => {
-              setSupplierStatus(e.target.value);
-              setDirty(true);
-            }}
-            className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-semibold"
-          >
-            <option value="no_reclamado">No reclamado</option>
-            <option value="enviado_a_fabrica">Enviado a fábrica</option>
-            <option value="aprobado_por_proveedor">Aprobado por proveedor</option>
-            <option value="rechazado_por_proveedor">Rechazado por proveedor</option>
-          </select>
-        </div>
-        <div>
-          <label className="mb-1 block font-semibold text-slate-600">Resolución cliente</label>
-          <select
-            value={customerRes}
-            onChange={e => {
-              setCustomerRes(e.target.value);
-              setDirty(true);
-            }}
-            className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-semibold"
-          >
-            <option value="pendiente">Pendiente</option>
-            <option value="reemplazo_entregado">Reemplazo entregado</option>
-            <option value="nota_credito_emitida">Nota de crédito</option>
-            <option value="rechazado">Rechazado</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="flex flex-col justify-between gap-2 text-xs">
-        <div>
-          <label className="mb-1 block font-semibold text-slate-600">Observaciones</label>
-          <textarea
-            rows={2}
-            value={notes}
-            onChange={e => {
-              setNotes(e.target.value);
-              setDirty(true);
-            }}
-            className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5"
-          />
-        </div>
-        <button
-          type="button"
-          disabled={!dirty || busy}
-          onClick={async () => {
-            await onSave(claim.id, supplierStatus, customerRes, notes);
-            setDirty(false);
-          }}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
-        >
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          Guardar garantía
-        </button>
-      </div>
     </div>
   );
 }

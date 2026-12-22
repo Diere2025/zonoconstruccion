@@ -18,6 +18,11 @@ import {
   DECISION_TYPES,
   DecisionType,
 } from './types';
+import {
+  RECOVERY_DISPOSITION_OPTIONS,
+  type DeliveryMode,
+  type RecoveryDisposition,
+} from '@/lib/postventa/claimMessages';
 
 type FaultResponsibility = 'cliente' | 'proveedor' | 'fabrica' | 'fletero' | 'zono';
 type FactoryDisposition = 'inutilizable' | 'para_reparar' | 'recuperable';
@@ -113,6 +118,9 @@ interface Props {
     claim: CustomerClaimRecord,
     meta: {
       exchangeOrderCode?: string;
+      clientMessage?: string;
+      createdProviderTickets?: Array<{ id: string; ticket_code: string; supplier_name: string }>;
+      createdOutletUnits?: Array<{ id: string; code: string }>;
       operationalSheetsSync?: {
         central?: { success?: boolean; rowNumbers?: number[]; message?: string };
         deliveriesCurrent?: { success?: boolean; rowNumbers?: number[]; message?: string };
@@ -137,6 +145,10 @@ export default function ResolveClaimModal({
   const [showCatalog, setShowCatalog] = useState(false);
 
   const [createLogisticsOrder, setCreateLogisticsOrder] = useState(true);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('envio');
+  const [recoveryDisposition, setRecoveryDisposition] = useState<RecoveryDisposition>('pendiente');
+  const [recoveryNotes, setRecoveryNotes] = useState('');
+  const [providerName, setProviderName] = useState('');
   const [settlementMethod, setSettlementMethod] = useState<'sin_diferencia' | 'caja' | 'cuenta_corriente'>('sin_diferencia');
   const [paymentMethodId, setPaymentMethodId] = useState('');
   const [bonificationAmount, setBonificationAmount] = useState('');
@@ -152,6 +164,22 @@ export default function ResolveClaimModal({
     setProductQuery('');
     setShowCatalog(false);
     setCreateLogisticsOrder(initialType !== 'bonificacion');
+    setDeliveryMode(claim.delivery_mode === 'retiro_deposito' ? 'retiro_deposito' : 'envio');
+    setRecoveryDisposition(
+      claim.recovery_disposition && claim.recovery_disposition !== 'pendiente'
+        ? claim.recovery_disposition
+        : initialType === 'garantia' || claim.claim_category === 'falla_producto'
+          ? /\b(aquafort|biofort)\b/i.test(claim.product_type || '')
+            ? 'fabrica_perdida'
+            : 'cambio_proveedor'
+          : claim.claim_category === 'danio_transporte'
+            ? 'fletero'
+            : claim.claim_category === 'faltante'
+              ? 'sin_retiro'
+              : 'reingreso_stock'
+    );
+    setRecoveryNotes(claim.recovery_notes || '');
+    setProviderName('');
     setSettlementMethod('sin_diferencia');
     setBonificationAmount('');
     setResolutionNotes(claim.decision_notes || '');
@@ -289,6 +317,10 @@ export default function ResolveClaimModal({
           returnedItems: activeReturns,
           exchangeItems: exchangeLines,
           createLogisticsOrder: createLogisticsOrder && opType !== 'bonificacion',
+          deliveryMode,
+          recoveryDisposition,
+          recoveryNotes: recoveryNotes.trim(),
+          providerName: providerName.trim(),
           settlementMethod: differenceAmount === 0 ? 'sin_diferencia' : settlementMethod,
           paymentMethodId: differenceAmount !== 0 && settlementMethod !== 'sin_diferencia' ? paymentMethodId : null,
           bonificationAmount: opType === 'bonificacion' ? Number(bonificationAmount || 0) : 0,
@@ -297,6 +329,13 @@ export default function ResolveClaimModal({
       });
       onResolved(res.claim as CustomerClaimRecord, {
         exchangeOrderCode: typeof res.exchangeOrderCode === 'string' ? res.exchangeOrderCode : undefined,
+        clientMessage: typeof res.clientMessage === 'string' ? res.clientMessage : undefined,
+        createdProviderTickets: Array.isArray(res.createdProviderTickets)
+          ? (res.createdProviderTickets as Array<{ id: string; ticket_code: string; supplier_name: string }>)
+          : undefined,
+        createdOutletUnits: Array.isArray(res.createdOutletUnits)
+          ? (res.createdOutletUnits as Array<{ id: string; code: string }>)
+          : undefined,
         operationalSheetsSync: res.operationalSheetsSync as
           | {
               central?: { success?: boolean; rowNumbers?: number[]; message?: string };
@@ -317,14 +356,20 @@ export default function ResolveClaimModal({
         {/* Header */}
         <div className="flex items-start justify-between border-b border-slate-100 px-6 py-4">
           <div>
-            <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800">
-              Etapa 3 · Cargar Resolución · {claim.claim_code}
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+              {claim.workflow_stage === 'en_evaluacion'
+                ? `Aprobar y Cargar Resolución · ${claim.claim_code}`
+                : `Cargar Resolución · ${claim.claim_code}`}
             </span>
             <h2 className="mt-1 text-lg font-bold text-slate-900">
-              Ejecutar Cambio / Devolución · {claim.customer_name}
+              {claim.workflow_stage === 'en_evaluacion'
+                ? `Aprobar y Ejecutar Cambio / Dev. · ${claim.customer_name}`
+                : `Ejecutar Cambio / Devolución · ${claim.customer_name}`}
             </h2>
             <p className="text-xs text-slate-500">
-              Reclamo previamente aprobado{claim.decided_by_name ? ` por ${claim.decided_by_name}` : ''}.
+              {claim.workflow_stage === 'en_evaluacion'
+                ? 'Aprueba el reclamo, genera la acción logística, registra el destino/recupero y redacta el mensaje para el cliente en un solo paso.'
+                : `Reclamo aprobado${claim.decided_by_name ? ` por ${claim.decided_by_name}` : ''}.`}
               {claim.order_code ? ` Pedido original: ${claim.order_code}` : ''}
             </p>
           </div>
@@ -725,25 +770,105 @@ export default function ResolveClaimModal({
               </div>
             )}
 
-            {/* Logística CAMB */}
+            {/* Seguimiento de destino / recupero de la mercadería */}
             {opType !== 'bonificacion' && (
-              <label className="flex items-start gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={createLogisticsOrder}
-                  onChange={e => setCreateLogisticsOrder(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
+              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
                 <div>
-                  <div className="flex items-center gap-1.5 font-bold text-indigo-950">
-                    <Truck className="h-3.5 w-3.5" />
-                    Generar pedido CAMBxxxx + pasar a Central pedidos y Entregas Actual (Vendedores)
-                  </div>
-                  <p className="text-indigo-900/75">
-                    Crea el pedido en estado &ldquo;Listo para Entregar&rdquo;, lo carga en <strong>Central pedidos</strong> (🔹 Pasado) y en <strong>Entregas Actual → Vendedores</strong> (🔸 Validado), y marca el reclamo como <strong>Resuelto - Pasado</strong>.
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    4. Seguimiento / destino de la mercadería devuelta (impacta en EERR)
+                  </label>
+                  <p className="text-[11px] text-slate-500">
+                    Si al retirar llega en otro estado, podés actualizar este destino después desde el detalle del reclamo.
                   </p>
                 </div>
-              </label>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <select
+                      value={recoveryDisposition}
+                      onChange={e => setRecoveryDisposition(e.target.value as RecoveryDisposition)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                    >
+                      {RECOVERY_DISPOSITION_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {RECOVERY_DISPOSITION_OPTIONS.find(o => o.value === recoveryDisposition)?.hint}
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    {recoveryDisposition === 'cambio_proveedor' && (
+                      <input
+                        type="text"
+                        value={providerName}
+                        onChange={e => setProviderName(e.target.value)}
+                        placeholder="Nombre del proveedor (ej: Cooper, Daewoo...)"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      value={recoveryNotes}
+                      onChange={e => setRecoveryNotes(e.target.value)}
+                      placeholder="Nota de recupero / estado físico (opcional)"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Logística CAMB y Modalidad */}
+            {opType !== 'bonificacion' && (
+              <div className="space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-xs">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createLogisticsOrder}
+                    onChange={e => setCreateLogisticsOrder(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                  <div>
+                    <div className="flex items-center gap-1.5 font-bold text-indigo-950">
+                      <Truck className="h-3.5 w-3.5" />
+                      Generar pedido CAMBxxxx + pasar a Central pedidos y Entregas Actual (Vendedores)
+                    </div>
+                    <p className="text-indigo-900/75">
+                      Crea el pedido en estado &ldquo;Listo para Entregar&rdquo;, genera el mensaje listo para la vendedora/cliente y deja el reclamo en <strong>En logística</strong> hasta su entrega.
+                    </p>
+                  </div>
+                </label>
+
+                {createLogisticsOrder && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-indigo-200/70 pt-2.5">
+                    <span className="font-semibold text-indigo-950">Modalidad:</span>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('envio')}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        deliveryMode === 'envio'
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-indigo-200 bg-white text-indigo-900'
+                      }`}
+                    >
+                      Envío a domicilio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('retiro_deposito')}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        deliveryMode === 'retiro_deposito'
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-indigo-200 bg-white text-indigo-900'
+                      }`}
+                    >
+                      Retiro por depósito
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Resumen económico (sin molestar si es $0) */}
@@ -843,7 +968,9 @@ export default function ResolveClaimModal({
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              Confirmar y finalizar resolución
+              {claim.workflow_stage === 'en_evaluacion'
+                ? 'Aprobar y generar resolución'
+                : 'Confirmar y finalizar resolución'}
             </button>
           </div>
         </form>

@@ -75,6 +75,8 @@ export type LinkedExchangeContext = {
   restockableReturnedCost: number;
   returnedCostComplete: boolean;
   warrantyStatus: string | null;
+  warrantyRecoveredAmount?: number | null;
+  warrantyTicketCode?: string | null;
   suggestedSupplier: string;
   suggestedResponsibility: FaultResponsibility | null;
   detail: string;
