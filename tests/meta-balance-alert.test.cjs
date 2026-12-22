@@ -372,8 +372,11 @@ test('Monday includes Saturday and Sunday, even across month boundaries, Sunday 
   }
 });
 
-test('09:00 runs once per day for Cargas Publi, independently of the 10:00 report', async t => {
+test('09:00 runs once per day for Cargas Publi and 10:00 report is disabled', async t => {
   const { default: worker, DailyDelivery } = await import('../workers/zono-meta-balance/index.mjs');
+  const wranglerConfig = fs.readFileSync('workers/zono-meta-balance/wrangler.toml', 'utf8');
+  assert.match(wranglerConfig, /crons = \["\*\/5 12 \* \* \*"\]/);
+  assert.doesNotMatch(wranglerConfig, /0 13 \* \* \*/);
   const sent = [];
   const objects = new Map();
   const fake = suggestionMeta([[{ date_start: '2026-12-18', spend: '500000' }], [], []]);
@@ -407,10 +410,8 @@ test('09:00 runs once per day for Cargas Publi, independently of the 10:00 repor
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chat_id, '-5047377786');
   assert.match(sent[0].text, /alias para transferir \$525\.000/);
-  await run('2026-12-19T13:00:00Z');
-  assert.equal(sent.length, 2);
-  assert.equal(sent[1].chat_id, '-5169896257');
-  assert.doesNotMatch(sent[1].text, /alias para transferir/);
+  await assert.rejects(run('2026-12-19T13:00:00Z'), /Horario de aviso inválido/);
+  assert.equal(sent.length, 1);
 });
 
 test('recovers incomplete Meta data, Telegram rejections and one unconfirmed delivery using the same amounts', async t => {

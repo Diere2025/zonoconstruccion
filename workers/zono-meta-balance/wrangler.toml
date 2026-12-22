@@ -10,7 +10,7 @@ enabled = true
 
 [triggers]
 # 09:00 Buenos Aires, with recovery checks during the hour. The worker skips Sundays.
-crons = ["*/5 12 * * *", "0 13 * * *"]
+crons = ["*/5 12 * * *"]
 
 [vars]
 META_API_VERSION = "v21.0"

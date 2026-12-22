@@ -1,6 +1,5 @@
-import { buildRechargeSuggestion, buildZonoTelegramReport, suggestionUnavailable } from '../../src/lib/metaZonoBalance.mjs';
+import { buildRechargeSuggestion, suggestionUnavailable } from '../../src/lib/metaZonoBalance.mjs';
 
-const chatId = '-5169896257';
 const rechargeChatId = '-5047377786';
 const timezone = 'America/Argentina/Buenos_Aires';
 
@@ -23,21 +22,10 @@ async function sendTelegram(token, payload) {
 
 // A lost response can mean the message arrived. Only recover a suggestion once,
 // using the exact same amounts and a warning, never a second independent order.
-function canSend(previous, suggestion, timestamp) {
+function canSend(previous, timestamp) {
   if (!previous || previous.state === 'rejected') return true;
-  return suggestion && previous.state === 'attempted' && !previous.recovery
+  return previous.state === 'attempted' && !previous.recovery
     && Boolean(previous.text) && timestamp - previous.at >= 240000;
-}
-
-export async function getNotice(env, now = new Date()) {
-  if (!env.META_ZONO_ACCESS_TOKEN || !env.LOGISTICS_TELEGRAM_BOT_TOKEN) {
-    throw new Error('Faltan secretos del Worker.');
-  }
-  return buildZonoTelegramReport({
-    token: env.META_ZONO_ACCESS_TOKEN,
-    now,
-    includeTimestamp: true,
-  });
 }
 
 export class DailyDelivery {
@@ -45,44 +33,45 @@ export class DailyDelivery {
 
   async fetch(request) {
     const url = new URL(request.url);
-    const suggestion = url.pathname === '/sugerir';
-    const now = suggestion ? new Date(Number(url.searchParams.get('at'))) : new Date();
+    if (url.pathname !== '/sugerir') {
+      return Response.json({ error: 'Aviso deshabilitado.' }, { status: 404 });
+    }
+    if (!this.env.META_ZONO_ACCESS_TOKEN || !this.env.LOGISTICS_TELEGRAM_BOT_TOKEN) {
+      throw new Error('Faltan secretos del Worker.');
+    }
+    const now = new Date(Number(url.searchParams.get('at')));
     const previous = await this.storage.get('delivery');
-    if (!canSend(previous, suggestion, now.getTime())) {
+    if (!canSend(previous, now.getTime())) {
       return Response.json({ skipped: true, state: previous.state });
     }
-    console.log('Inicio de aviso', { suggestion, previous: previous?.state || 'none' });
+    console.log('Inicio de aviso', { suggestion: true, previous: previous?.state || 'none' });
     const recovery = previous?.state === 'attempted' || previous?.recovery === true;
-    const notice = suggestion
-      ? { text: previous?.text || await buildRechargeSuggestion(this.env.META_ZONO_ACCESS_TOKEN, fetch, now), parseMode: 'HTML', urgent: false }
-      : await getNotice(this.env, now);
-    if (suggestion && notice.text === suggestionUnavailable && now.getUTCMinutes() < 55) {
+    const text = previous?.text || await buildRechargeSuggestion(this.env.META_ZONO_ACCESS_TOKEN, fetch, now);
+    if (text === suggestionUnavailable && now.getUTCMinutes() < 55) {
       console.warn('Datos de Meta incompletos. Se reintentará la consulta.');
       return Response.json({ pending: true });
     }
     const claimed = await this.storage.transaction(async tx => {
       const current = await tx.get('delivery');
-      if (!canSend(current, suggestion, now.getTime()) || current?.state !== previous?.state) return false;
-      await tx.put('delivery', suggestion
-        ? { state: 'attempted', at: now.getTime(), recovery, text: notice.text }
-        : { state: 'attempted' });
+      if (!canSend(current, now.getTime()) || current?.state !== previous?.state) return false;
+      await tx.put('delivery', { state: 'attempted', at: now.getTime(), recovery, text });
       return true;
     });
     if (!claimed) return Response.json({ skipped: true });
     const result = await sendTelegram(this.env.LOGISTICS_TELEGRAM_BOT_TOKEN, {
-      chat_id: suggestion ? rechargeChatId : chatId,
+      chat_id: rechargeChatId,
       text: recovery
-        ? '<b>Reenvío de la sugerencia de hoy. Si ya gestionaron la carga, no la repitan.</b>\n\n' + notice.text
-        : notice.text,
-      parse_mode: notice.parseMode,
+        ? '<b>Reenvío de la sugerencia de hoy. Si ya gestionaron la carga, no la repitan.</b>\n\n' + text
+        : text,
+      parse_mode: 'HTML',
       disable_notification: false,
     });
     if (result.rejected) {
-      await this.storage.put('delivery', { state: 'rejected', code: result.rejected, recovery, text: notice.text });
+      await this.storage.put('delivery', { state: 'rejected', code: result.rejected, recovery, text });
       throw new Error('Telegram rechazó el aviso con código ' + result.rejected);
     }
     await this.storage.put('delivery', { state: 'sent', messageId: result.messageId });
-    return Response.json({ sent: true, urgent: notice.urgent });
+    return Response.json({ sent: true, urgent: false });
   }
 }
 
@@ -91,15 +80,13 @@ const worker = {
     const scheduled = new Date(controller.scheduledTime);
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(scheduled);
     const part = type => parts.find(p => p.type === type).value;
-    const suggestion = part('hour') === '09';
-    if (suggestion ? Number(part('minute')) % 5 !== 0 : part('hour') !== '10' || part('minute') !== '00') {
+    if (part('hour') !== '09' || Number(part('minute')) % 5 !== 0) {
       throw new Error('Horario de aviso inválido.');
     }
     const day = `${part('year')}-${part('month')}-${part('day')}`;
-    if (suggestion && new Date(day).getUTCDay() === 0) return;
-    const key = suggestion ? 'sugerir:' + day : day;
-    const delivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName(key));
-    const response = await delivery.fetch('https://daily-delivery.internal/' + (suggestion ? 'sugerir?at=' + scheduled.getTime() : ''));
+    if (new Date(day).getUTCDay() === 0) return;
+    const delivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('sugerir:' + day));
+    const response = await delivery.fetch('https://daily-delivery.internal/sugerir?at=' + scheduled.getTime());
     if (!response.ok) throw new Error('Falló el aviso de saldo diario.');
     console.log('Aviso de saldo:', await response.json());
   },
