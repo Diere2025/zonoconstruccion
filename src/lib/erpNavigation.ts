@@ -127,7 +127,7 @@ export const erpModules: ErpModule[] = [
     { id: "inventario-4", name: "Vinculación de Productos Mayoristas", href: "/admin/dashboard-mayorista?tab=mapping", icon: Link2, adminOnly: true },
   ] },
   { id: 'postventa', title: 'Postventa', description: 'Cambios, garantías y atención posterior a la venta.', icon: RefreshCw, links: [
-    { id: "postventa-1", name: "Reclamos y Postventa", href: "/vendedores/postventa", icon: RefreshCw },
+    { id: "postventa-1", name: "Reclamos y Postventa", href: "/vendedores/postventa", icon: RefreshCw, allowedRoles: ['admin', 'seller', 'logistica', 'administracion', 'compras'] },
     { id: "postventa-2", name: "Evaluar Reclamos Pendientes", href: "/vendedores/postventa?tab=en_evaluacion", icon: RefreshCw, allowedRoles: ['admin', 'administracion', 'logistica'] },
   ] },
   { id: 'soporte', title: 'Soporte y Sistema', description: 'Incidencias, recursos, usuarios y configuración.', icon: Settings, links: [
@@ -165,6 +165,7 @@ export function defaultErpModules(identity: NavigationIdentity): ErpModule[] {
       ].includes(link.href);
       return wholesale || [
         '/admin/cobros-mp', '/visitas', '/vendedores', '/vendedores/presupuestos', '/vendedores/retiros-empleados',
+        '/vendedores/postventa',
         '/vendedores/pedidos?tab=form&client_type=minoristas',
         '/vendedores/pedidos?tab=list&client_type=minoristas'
       ].includes(link.href);

@@ -153,3 +153,16 @@ test('claimMessages builds clear approval and rejection client messages ready fo
   assert.match(rejected, /REC0882/);
   assert.match(rejected, /Instalación sin base reglamentaria/);
 });
+
+test('Restricted sellers (e.g. Jazmin), logistica and administracion can see and access /vendedores/postventa', () => {
+  const navSrc = fs.readFileSync(path.join(root, 'src/lib/erpNavigation.ts'), 'utf8');
+  const layoutSrc = fs.readFileSync(path.join(root, 'src/components/ui/AdminLayout.tsx'), 'utf8');
+
+  // Navigation includes /vendedores/postventa for restricted sellers and specialized operators
+  assert.match(navSrc, /'\/vendedores\/postventa'/);
+  assert.match(navSrc, /postventa-1.*allowedRoles:\s*\['admin',\s*'seller',\s*'logistica',\s*'administracion',\s*'compras'\]/);
+
+  // AdminLayout route guards allow /vendedores/postventa for restricted sellers, logistica, administracion, compras
+  assert.match(layoutSrc, /pathname === '\/vendedores\/postventa'/);
+  assert.match(layoutSrc, /allowedPaths\.add\('\/vendedores\/postventa'\)/);
+});

@@ -422,6 +422,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
     if (hasRole('logistica')) {
       allowedPaths.add('/admin/via-cargo');
       allowedPaths.add('/admin/logistica-planificacion');
+      allowedPaths.add('/vendedores/postventa');
       ['/admin/cobros-mp', '/admin/fleteros', '/admin/control-planillas', '/admin/configuracion-impresion', '/vendedores/ruteo', '/vendedores/ruteo/comprobantes', '/vendedores/ruteo/remitos']
         .forEach(route => allowedPaths.add(route));
     }
@@ -429,6 +430,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
     if (hasRole('administracion')) {
       allowedPaths.add('/admin/logistica-planificacion');
       allowedPaths.add('/admin/compras');
+      allowedPaths.add('/vendedores/postventa');
       ['/admin/cobros-mp', '/admin/finanzas', '/admin/finanzas/extractos', '/admin/finanzas/clasificar', '/admin/finanzas/clasificacion/configuracion', '/admin/rendiciones', '/admin/comprobantes-tesoreria']
         .forEach(route => allowedPaths.add(route));
     }
@@ -436,6 +438,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
       allowedPaths.add('/admin/stock');
       allowedPaths.add('/admin/compras');
       allowedPaths.add('/admin/importar-pedidos');
+      allowedPaths.add('/vendedores/postventa');
     }
 
     const pathAllowed = Array.from(allowedPaths).some(route => {
@@ -491,6 +494,7 @@ function AdminLayoutContent({ children }: AdminLayoutProps) {
         pathname === '/vendedores' ||
         pathname === '/vendedores/presupuestos' ||
         pathname === '/vendedores/retiros-empleados' ||
+        pathname === '/vendedores/postventa' ||
         (pathname.startsWith('/vendedores/pedidos') && !query.includes('client_type=mayoristas')) ||
         (canUseWholesale && isWholesaleRoute);
       if (!isRestrictedRouteAllowed) router.replace('/vendedores');
