@@ -155,6 +155,11 @@ function buildPlainGroupMessage(claim: {
   return lines.join('\n');
 }
 
+function buildClaimErpUrl(claimCode: string): string {
+  const base = (process.env.NEXT_PUBLIC_APP_URL || 'https://erp.zono.com.ar').replace(/\/+$/, '');
+  return `${base}/vendedores/postventa?claim=${encodeURIComponent(claimCode)}`;
+}
+
 function buildTelegramHtmlCaption(claim: {
   claim_code: string;
   customer_name: string;
@@ -168,6 +173,8 @@ function buildTelegramHtmlCaption(claim: {
   whaticket_link?: string;
   claim_date?: string | null;
 }, extraLinks: string[] = []): string {
+  const erpUrl = buildClaimErpUrl(claim.claim_code);
+  const footerLine = `🔗 <a href="${escapeHtml(erpUrl)}">Revisar y evaluar ${escapeHtml(claim.claim_code)} en el ERP</a>`;
   const lines = [
     `⚠️ <b>NUEVO RECLAMO · <code>${escapeHtml(claim.claim_code)}</code></b>`,
     `<i>Estado: En evaluación (pendiente de decisión en ERP)</i>`,
@@ -183,13 +190,23 @@ function buildTelegramHtmlCaption(claim: {
     lines.push(`🏷️ <b>Categoría:</b> ${escapeHtml(CATEGORY_LABELS[claim.claim_category] || claim.claim_category)}`);
   }
   if (claim.product_type) lines.push(`🧱 <b>Producto(s):</b> ${escapeHtml(claim.product_type)}`);
-  lines.push(`📝 <b>Detalle:</b> ${escapeHtml(claim.detail || 'Sin detalle')}`);
+
+  const rawDetail = String(claim.detail || 'Sin detalle').trim();
+  const safeDetail = rawDetail.length > 350 ? `${rawDetail.slice(0, 347)}...` : rawDetail;
+  lines.push(`📝 <b>Detalle:</b> ${escapeHtml(safeDetail)}`);
   if (claim.whaticket_link) lines.push(`💬 <b>Whaticket:</b> ${escapeHtml(claim.whaticket_link)}`);
   if (extraLinks.length > 0) {
     lines.push(`📎 <b>Adjuntos adicionales:</b> ${extraLinks.map(l => escapeHtml(l)).join(' | ')}`);
   }
+  lines.push('');
+  lines.push(footerLine);
+
   const full = lines.join('\n');
-  return full.length > 990 ? `${full.slice(0, 987)}...` : full;
+  if (full.length <= 1000) return full;
+  // Garantizar que el link directo al ERP nunca se corte por límite de 1024 caracteres de Telegram
+  const maxBody = Math.max(200, 990 - footerLine.length - 2);
+  const body = lines.slice(0, -2).join('\n');
+  return `${body.slice(0, maxBody)}...\n\n${footerLine}`;
 }
 
 async function getClaimsTelegramConfig(): Promise<{ chatId: string; title: string; enabled: boolean }> {
@@ -253,7 +270,11 @@ async function sendClaimToTelegramGroup(
   const isImageUrl = (u: string) => /\.(jpe?g|png|webp|gif)(\?.*)?$/i.test(u);
   const imageUrls = attachments.filter(isImageUrl).slice(0, 10);
   const otherUrls = attachments.filter(u => !isImageUrl(u));
+  const erpUrl = buildClaimErpUrl(claim.claim_code);
   const caption = buildTelegramHtmlCaption(claim, otherUrls);
+  const replyMarkup = {
+    inline_keyboard: [[{ text: `🔎 Revisar ${claim.claim_code} en el ERP`, url: erpUrl }]],
+  };
 
   try {
     if (imageUrls.length > 1) {
@@ -288,6 +309,7 @@ async function sendClaimToTelegramGroup(
           photo: imageUrls[0],
           caption,
           parse_mode: 'HTML',
+          reply_markup: replyMarkup,
         }),
       });
       const json = await res.json();
@@ -305,6 +327,7 @@ async function sendClaimToTelegramGroup(
         text: caption,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
+        reply_markup: replyMarkup,
       }),
     });
     const json = await res.json();
@@ -317,19 +340,26 @@ async function sendClaimToTelegramGroup(
   }
 }
 
-async function sendDecisionNoticeToTelegram(text: string): Promise<void> {
+async function sendDecisionNoticeToTelegram(text: string, claimCode?: string): Promise<void> {
   try {
     const cfg = await getClaimsTelegramConfig();
     if (!cfg.chatId || !cfg.enabled) return;
     const botToken = getTelegramBotToken();
+    const erpUrl = claimCode ? buildClaimErpUrl(claimCode) : null;
+    const fullText = erpUrl
+      ? `${text}\n🔗 <a href="${escapeHtml(erpUrl)}">Ver ${escapeHtml(claimCode!)} en el ERP</a>`
+      : text;
     await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: cfg.chatId,
-        text,
+        text: fullText,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
+        ...(erpUrl
+          ? { reply_markup: { inline_keyboard: [[{ text: `🔎 Ver ${claimCode} en el ERP`, url: erpUrl }]] } }
+          : {}),
       }),
     });
   } catch (err) {
@@ -1141,7 +1171,7 @@ export async function PATCH(req: Request) {
         if (decision === 'aceptado') {
           tgLines.push(`➡️ <i>Habilitado en el ERP para cargar ${escapeHtml(DECISION_TYPE_LABELS[decisionType!] || 'la resolución')}.</i>`);
         }
-        await sendDecisionNoticeToTelegram(tgLines.join('\n'));
+        await sendDecisionNoticeToTelegram(tgLines.join('\n'), updated.claim_code);
       }
 
       return NextResponse.json({ success: true, claim: updated, sheetSync });
@@ -1244,7 +1274,7 @@ export async function PATCH(req: Request) {
           `🙋 <b>Anuló:</b> ${escapeHtml(auth.userName)}`,
           `💬 <b>Motivo:</b> ${escapeHtml(reasonCheck.reason)}`,
         ];
-        await sendDecisionNoticeToTelegram(tgLines.join('\n'));
+        await sendDecisionNoticeToTelegram(tgLines.join('\n'), updated.claim_code);
       }
 
       return NextResponse.json({ success: true, claim: syncedClaim || updated, sheetSync });

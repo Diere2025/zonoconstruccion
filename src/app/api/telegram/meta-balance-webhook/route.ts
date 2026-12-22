@@ -9,6 +9,7 @@ export const dynamic = 'force-dynamic';
 type TelegramUpdate = {
   message?: { text?: string; chat?: { id?: number | string; title?: string; type?: string }; message_id?: number };
   edited_message?: { text?: string; chat?: { id?: number | string; title?: string; type?: string }; message_id?: number };
+  my_chat_member?: { chat?: { id?: number | string; title?: string; type?: string } };
 };
 
 type MetaActivity = { event_time?: string; event_type?: string; extra_data?: string | Record<string, unknown> };
@@ -68,6 +69,92 @@ async function verifyRechargeGroup(chatId: string) {
   return data.result.some((admin: {status: string; user: {id: number}}) =>
     admin.status === 'creator' && admin.user.id === 1596599692
   );
+}
+
+async function verifyDiegoGroupAdmin(chatId: string) {
+  const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
+  if (!botToken) return false;
+  const response = await fetch(`https://api.telegram.org/bot${botToken}/getChatAdministrators?chat_id=${chatId}`, {
+    cache: 'no-store', signal: AbortSignal.timeout(8000),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok || !Array.isArray(data.result)) return false;
+  return data.result.some((admin: { status: string; user: { id: number } }) =>
+    (admin.status === 'creator' || admin.status === 'administrator') && admin.user?.id === 1596599692
+  );
+}
+
+async function captureClaimsTelegramGroup(update: TelegramUpdate): Promise<boolean> {
+  const chat = update.message?.chat || update.my_chat_member?.chat;
+  const title = chat?.title?.trim() || '';
+  const chatId = String(chat?.id || '');
+  const isClaimsGroup =
+    /^reclamos\s+general$/i.test(title) &&
+    ['group', 'supergroup'].includes(chat?.type || '') &&
+    /^-\d+$/.test(chatId);
+  if (!isClaimsGroup) return false;
+
+  const text = update.message?.text?.trim() || '';
+  const explicitCommand = /^\/(?:reclamos|vincular_reclamos)(?:@ModificacionesZono_Bot)?\s*$/i.test(text);
+
+  const db = createMetaServiceClient();
+  if (!db) return false;
+  const { data: existing } = await db
+    .from('site_settings')
+    .select('value')
+    .eq('id', 'claims_telegram_config')
+    .limit(1);
+
+  let alreadyLinkedSameChat = false;
+  const rawVal = existing?.[0]?.value;
+  if (rawVal) {
+    try {
+      const parsed = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
+      if (String(parsed?.chat_id || '').trim() === chatId && parsed?.enabled !== false) {
+        alreadyLinkedSameChat = true;
+      }
+    } catch {
+      // ignore malformed value
+    }
+  }
+
+  if (alreadyLinkedSameChat && !explicitCommand) {
+    return false;
+  }
+
+  if (!(await verifyDiegoGroupAdmin(chatId))) {
+    return false;
+  }
+
+  const payload = JSON.stringify({
+    chat_id: chatId,
+    title: title || 'Reclamos General',
+    enabled: true,
+  });
+  await db.from('site_settings').upsert(
+    {
+      id: 'claims_telegram_config',
+      value: payload,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
+  if (botToken) {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: '✅ <b>Grupo Reclamos General vinculado al ERP.</b>\nDesde ahora los nuevos reclamos llegarán aquí con fotos y link directo para revisarlos y evaluarlos en el ERP.',
+        parse_mode: 'HTML',
+        ...(update.message?.message_id ? { reply_to_message_id: update.message.message_id } : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => {});
+  }
+  return true;
 }
 
 async function sendAccountReply(chatId: string, showHistory: boolean, replyToMessageId?: number, rechargeText?: string, grouped = false) {
@@ -133,6 +220,12 @@ export async function POST(request: Request) {
     if (await handleSupportTelegramCommand(update)) return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: 'No se pudo procesar el comando de incidencias.' }, { status: 503 });
+  }
+
+  try {
+    if (await captureClaimsTelegramGroup(update)) return NextResponse.json({ ok: true });
+  } catch (err) {
+    console.warn('[Claims Telegram webhook capture]', err);
   }
 
   const message = update.message || update.edited_message;

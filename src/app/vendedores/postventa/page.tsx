@@ -89,10 +89,11 @@ export default function PostventaPage() {
   const [selectedClaimAnnulMode, setSelectedClaimAnnulMode] = useState(false);
   const [resolvingClaim, setResolvingClaim] = useState<CustomerClaimRecord | null>(null);
 
-  // Leer ?tab=... inicial si viene desde navegación
+  // Leer ?tab=... y ?claim=RECxxxx (deep-link desde Telegram) al montar
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const param = new URLSearchParams(window.location.search).get('tab');
+    const params = new URLSearchParams(window.location.search);
+    const param = params.get('tab');
     if (
       param === 'en_evaluacion' ||
       param === 'aceptado' ||
@@ -105,7 +106,46 @@ export default function PostventaPage() {
     ) {
       setActiveTab(param);
     }
-  }, []);
+
+    const claimParam = (params.get('claim') || params.get('claimId') || '').trim();
+    if (!claimParam) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch(
+          `/api/admin/claims?source=all&stage=all&limit=50&search=${encodeURIComponent(claimParam)}`
+        );
+        if (cancelled) return;
+        const rows = (res.claims as CustomerClaimRecord[]) || [];
+        const target = claimParam.toUpperCase();
+        const match =
+          rows.find(c => String(c.claim_code || '').toUpperCase() === target || c.id === claimParam) || rows[0];
+        if (!match) return;
+        const targetTab: TabKey =
+          match.source === 'sheet_backfill'
+            ? 'historico'
+            : ((match.effective_stage || match.workflow_stage) as TabKey);
+        if (
+          targetTab === 'en_evaluacion' ||
+          targetTab === 'aceptado' ||
+          targetTab === 'en_logistica' ||
+          targetTab === 'resuelto' ||
+          targetTab === 'rechazado' ||
+          targetTab === 'anulado' ||
+          targetTab === 'historico'
+        ) {
+          setActiveTab(targetTab);
+        }
+        setSelectedClaimAnnulMode(false);
+        setSelectedClaim(match);
+      } catch {
+        // ignore deep-link error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiFetch]);
 
   const apiFetch = useCallback(async (path: string, init?: RequestInit) => {
     const { data: sessionData } = await supabase.auth.getSession();
