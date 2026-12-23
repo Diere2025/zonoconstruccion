@@ -12,7 +12,8 @@ export function plasticPriceSupplier(name: string): keyof typeof plasticPriceShe
 export const plasticPriceName = (name: string) => name.normalize('NFD')
   .replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-export type PlasticPurchasePrices = { prices: Record<string, number> };
+export type PlasticPriceArticle = { name: string; price: number };
+export type PlasticPurchasePrices = { prices: Record<string, number>; articles?: PlasticPriceArticle[] };
 
 export function readPlasticPurchasePrices(rows: unknown[][], supplier: keyof typeof plasticPriceSheets): PlasticPurchasePrices {
   const datedColumns = (rows[2] || []).flatMap((date, column) => {
@@ -23,10 +24,11 @@ export function readPlasticPurchasePrices(rows: unknown[][], supplier: keyof typ
   });
   if (!datedColumns.length) throw new Error('No se encontró un historial de precios en USD.');
 
-  const latestByArticle = new Map<string, { date: number; column: number; price: number | null }>();
+  const latestByArticle = new Map<string, { label: string; date: number; column: number; price: number | null }>();
   for (const row of rows.slice(4)) {
     if (typeof row[0] !== 'string') continue;
-    const name = plasticPriceName(row[0]);
+    const label = row[0].trim();
+    const name = plasticPriceName(label);
     if (!name) continue;
     for (const { column, date } of datedColumns) {
       const price = row[column];
@@ -34,7 +36,7 @@ export function readPlasticPurchasePrices(rows: unknown[][], supplier: keyof typ
       const current = latestByArticle.get(name);
       // The source appends revisions to the right, including revisions on the same date.
       if (!current || date > current.date || (date === current.date && column > current.column)) {
-        latestByArticle.set(name, { date, column, price });
+        latestByArticle.set(name, { label, date, column, price });
       } else if (column === current.column && price !== current.price) {
         current.price = null;
       }
@@ -46,10 +48,13 @@ export function readPlasticPurchasePrices(rows: unknown[][], supplier: keyof typ
     const economic = plasticPriceName('Recuperado - Negro económico');
     const black = latestByArticle.get(plasticPriceName('Recuperado - Negro'));
     const hasEconomicGrade = rows.slice(4).some(row => typeof row[0] === 'string' && plasticPriceName(row[0]) === economic);
-    if (!hasEconomicGrade && black) latestByArticle.set(economic, black);
+    if (!hasEconomicGrade && black) latestByArticle.set(economic, { ...black, label: 'Recuperado - Negro económico' });
   }
   const prices = Object.fromEntries([...latestByArticle].flatMap(([name, entry]) =>
     entry.price === null ? [] : [[name, entry.price] as const],
   ));
-  return { prices };
+  const articles = [...latestByArticle.values()].flatMap((entry) =>
+    entry.price === null ? [] : [{ name: entry.label, price: entry.price }],
+  );
+  return { prices, articles };
 }

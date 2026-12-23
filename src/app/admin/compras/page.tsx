@@ -491,6 +491,10 @@ export default function ComprasAdminPage() {
   const poPlasticSupplier = plasticPriceSupplier(poSupplierName);
   const poPricesReady = poPlasticPrices?.supplierId === poSupplierId;
   const poSupplierPrices = poPricesReady ? poPlasticPrices?.data : null;
+  const poPriceListItems = useMemo(
+    () => (poSupplierPrices?.articles || []).map(article => ({ name: article.name, priceUsd: article.price })),
+    [poSupplierPrices],
+  );
   const poOrderCurrency = poPlasticSupplier ? 'ARS' : poCurrency;
   const poRate = Number(poExchangeRate);
   const hasPoRate = Number.isFinite(poRate) && poRate > 0;
@@ -898,9 +902,25 @@ export default function ComprasAdminPage() {
     }
   }, [purchaseAccessLoaded, isPurchaseAdmin, isPurchaseOperator, searchParams]);
 
+  const fetchAllRows = async <T = any>(
+    buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+    pageSize = 1000,
+  ): Promise<{ data: T[]; error: any }> => {
+    const collected: T[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await buildQuery(offset, offset + pageSize - 1);
+      if (error) return { data: collected, error };
+      const batch = data || [];
+      collected.push(...batch);
+      if (batch.length < pageSize) return { data: collected, error: null };
+    }
+  };
+
   const fetchBomsDataset = async () => {
-    const { data: bomsData } = await supabase.from("product_boms").select("*");
-    if (bomsData) {
+    const { data: bomsData, error } = await fetchAllRows((from, to) =>
+      supabase.from("product_boms").select("*").order("id").range(from, to),
+    );
+    if (!error) {
       setAllBoms(bomsData);
       loadedSecondaryRef.current.boms = true;
     }
@@ -1029,11 +1049,17 @@ export default function ComprasAdminPage() {
           .select("id, value")
           .in("id", ["usd_exchange_rate", REPLENISHMENT_RADAR_SETTING_ID]),
         supabase.from("price_lists").select("*").order("created_at", { ascending: false }),
-        supabase
-          .from("products")
-          .select("id, name, sku, price, fixed_price, markup_percentage, markup_wholesale_percentage, production_type, is_insumo, insumo_use, labor_cost, overhead_cost, cost_price, unified_cost, is_generic, mapped_real_product_id, category")
-          .order("name"),
-        supabase.from("product_supplier_relations").select("*"),
+        fetchAllRows<Product>((from, to) =>
+          supabase
+            .from("products")
+            .select("id, name, sku, price, fixed_price, markup_percentage, markup_wholesale_percentage, production_type, is_insumo, insumo_use, labor_cost, overhead_cost, cost_price, unified_cost, is_generic, mapped_real_product_id, category")
+            .order("name")
+            .order("id")
+            .range(from, to),
+        ),
+        fetchAllRows((from, to) =>
+          supabase.from("product_supplier_relations").select("*").order("id").range(from, to),
+        ),
         supabase
           .from("product_cost_alerts")
           .select(`
@@ -1068,7 +1094,11 @@ export default function ComprasAdminPage() {
           .from("payment_methods")
           .select("*")
           .eq("is_active", true),
-        needBoms ? supabase.from("product_boms").select("*") : Promise.resolve({ data: null }),
+        needBoms
+          ? fetchAllRows((from, to) =>
+              supabase.from("product_boms").select("*").order("id").range(from, to),
+            )
+          : Promise.resolve({ data: null }),
         needHoldOrders
           ? supabase
               .from("orders")
@@ -5909,7 +5939,14 @@ export default function ComprasAdminPage() {
                     {!poPricesReady ? 'Cargando precios…' : 'No se pudieron cargar los precios. Ingresá el valor en USD/kg.'}
                   </p>}
                   <fieldset disabled={!!poPlasticSupplier && !poPricesReady}>
-                    <SupplierOrderItemPicker key={poSupplierId} supplierId={poSupplierId} products={products} relations={relations} items={poItems} onAdd={item => {
+                    <SupplierOrderItemPicker
+                      key={poSupplierId}
+                      supplierId={poSupplierId}
+                      products={products}
+                      relations={relations}
+                      items={poItems}
+                      priceListItems={poPriceListItems}
+                      onAdd={item => {
                       const matchedPrice = poSupplierPrices?.prices[plasticPriceName(item.rawProductName)];
                       const price = typeof matchedPrice === 'number' ? matchedPrice : undefined;
                       const purchaseUnit = price === undefined ? suggestedPurchaseUnit(poSupplierName, item.rawProductName) : 'kg';
