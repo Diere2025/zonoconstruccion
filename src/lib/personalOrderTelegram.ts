@@ -34,6 +34,34 @@ function isBicycleOrder(items?: TelegramOrderItem[] | null): boolean {
   });
 }
 
+function resolveTermotanqueCategory(items?: TelegramOrderItem[] | null): string {
+  let universalQty = 0;
+  let cooperQty = 0;
+  for (const item of items || []) {
+    const qty = item.quantity == null ? 1 : Number(item.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const product = Array.isArray(item.products) ? item.products[0] : item.products;
+    const nameText = `${item.product_name || ''} ${product?.name || ''} ${product?.sku || ''}`.toLowerCase();
+    const catText = `${product?.category || ''}`.toLowerCase();
+    if (/descuento|bonificaci/.test(nameText)) continue;
+    const isTermotanque =
+      /termotanque|\btce\d+|\btue?\d+/.test(nameText) ||
+      catText.includes('termotanque');
+    if (!isTermotanque) continue;
+    const isUniversal = /\buniversal\b|\btue?\d+/.test(nameText);
+    const isCooper = /\bcooper\b|\btce\d+/.test(nameText);
+    if (isUniversal && !isCooper) universalQty += qty;
+    else if (isCooper && !isUniversal) cooperQty += qty;
+  }
+  if (universalQty > 0 && cooperQty === 0) return 'TERMOTANQUES UNIVERSAL';
+  if (cooperQty > 0 && universalQty === 0) return 'TERMOTANQUES COOPER';
+  if (universalQty > 0 && cooperQty > 0) {
+    if (universalQty > cooperQty) return 'TERMOTANQUES UNIVERSAL';
+    if (cooperQty > universalQty) return 'TERMOTANQUES COOPER';
+  }
+  return 'TERMOTANQUES';
+}
+
 export async function sendPersonalOrderAlert(
   db: SupabaseClient,
   orderId: string
@@ -65,8 +93,11 @@ export async function sendPersonalOrderAlert(
     if (error) throw new Error(`No se pudo calcular el acumulado diario: ${error.message}`);
     for (const row of data || []) {
       let category = row.category?.trim().toUpperCase() || 'OTRO';
-      if (category === 'OTRO' && isBicycleOrder((row as { order_items?: TelegramOrderItem[] }).order_items)) {
+      const orderItems = (row as { order_items?: TelegramOrderItem[] }).order_items;
+      if (category === 'OTRO' && isBicycleOrder(orderItems)) {
         category = 'THRON';
+      } else if (category === 'TERMOTANQUES' || category === 'TERMOTANQUE') {
+        category = resolveTermotanqueCategory(orderItems);
       }
       const amount = Number(row.total_amount || 0);
       const totals = categories.get(category) ?? { count: 0, revenue: 0 };

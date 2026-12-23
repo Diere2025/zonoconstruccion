@@ -86,3 +86,55 @@ test('el resumen crea un mensaje por fecha y edita ese mismo mensaje con los nue
  await assert.rejects(exports.sendPersonalOrderAlert(db,'c'),/sin confirmar/);
  assert.equal(messages.length,3);
 });
+
+test('divide termotanques Universal y Cooper sin confundir accesorios Universal ni otras marcas',async()=>{
+ const source=fs.readFileSync(require.resolve('../src/lib/personalOrderTelegram.ts'),'utf8');
+ const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const exports={},messages=[];
+ const saved=new Map();
+ const orders=[
+  {category:'TERMOTANQUES',total_amount:249900,order_items:[
+   {product_name:'Cooper - Termotanque ELÉCTRICO 50L (TCE50) Sup/Inf',quantity:1},
+   {product_name:'Filtro completo para Tanque (F95) Universal',quantity:1,products:{category:'Complementos para tanques'}},
+  ]},
+  {category:'TERMOTANQUES',total_amount:274890,order_items:[
+   {product_name:'Cooper - Termotanque ELÉCTRICO 80L (TCE80) Sup/Inf',quantity:1},
+  ]},
+  {category:'TERMOTANQUES',total_amount:319000,order_items:[
+   {product_name:'UNIVERSAL - TERMOTANQUE BIGAS 55L (TU55) S. SUPERIOR',quantity:1},
+  ]},
+  {category:'TERMOTANQUES',total_amount:570000,order_items:[
+   {product_name:'Universal - Termotanque ELÉCTRICO 60L (TUE60) S. Superior',quantity:2},
+   {product_name:'Descuento Cooper',quantity:1},
+  ]},
+  {category:'TERMOTANQUES',total_amount:180000,order_items:[
+   {product_name:'Sirena - Termotanque Eléctrico Inf/Sup 40L (TE40)',quantity:1},
+  ]},
+ ];
+ vm.runInNewContext(compiled,{
+  exports,Intl,Date,AbortSignal,process:{env:{LOGISTICS_TELEGRAM_BOT_TOKEN:'fake'}},
+  fetch:async(url,options)=>{
+   messages.push({method:url.split('/').at(-1),...JSON.parse(options.body)});
+   return {ok:true,json:async()=>({ok:true,result:{message_id:messages.length}})};
+  },
+ });
+ const db={from(table){
+  if(table==='daily_order_telegram_messages') return {
+   select:()=>({match:key=>({maybeSingle:async()=>({data:saved.get(key.order_date)})})}),
+   insert:async key=>{saved.set(key.order_date,{message_id:null});return {};},
+   update:row=>({match:async key=>{saved.set(key.order_date,row);return {};}}),
+  };
+  const query={
+   select:()=>query,eq:()=>query,gte:()=>query,lt:()=>query,order:()=>query,not:()=>query,
+   single:async()=>({data:{order_date:'2026-12-22',status:'Pendiente'}}),
+   range:async()=>({data:orders}),
+  };
+  return query;
+ }};
+ assert.equal((await exports.sendPersonalOrderAlert(db,'order-1')).sent,true);
+ const text=messages[0].text;
+ assert.match(text,/Pedidos del 22\/12\/2026/);
+ assert.match(text,/Cantidad de pedidos:<\/b> 5/);
+ assert.match(text,/• TERMOTANQUES UNIVERSAL: 2 pedidos · \$\s889\.000,00\n• TERMOTANQUES COOPER: 2 pedidos · \$\s524\.790,00\n• TERMOTANQUES: 1 pedido · \$\s180\.000,00/);
+ assert.match(text,/Acumulado.*1\.593\.790,00/);
+});
