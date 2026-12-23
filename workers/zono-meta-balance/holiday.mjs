@@ -55,21 +55,14 @@ export async function armHoliday(storage, token, account) {
   const [access, permissions, campaigns, rules] = await Promise.all([
     graph(token, account, { fields: 'account_status,user_tasks,timezone_name' }).catch(e => ({ error: e.message })),
     graph(token, 'me/permissions').catch(e => ({ error: e.message })),
-    list(token, account + '/campaigns', { fields: 'status,name', effective_status: '["ACTIVE","PAUSED"]' }).catch(e => e.message),
-    list(token, account + '/adrules_library', { fields: 'status,execution_spec,schedule_spec,evaluation_spec' }).catch(e => e.message),
+    active(token, account).catch(e => e.message),
+    list(token, account + '/adrules_library', { fields: 'status,execution_spec,schedule_spec' }).catch(e => e.message),
   ]);
   return {
     account, alarm: await storage.getAlarm(), access,
     manage: permissions.data?.some(p => p.permission === 'ads_management' && p.status === 'granted') ?? permissions.error,
-    campaigns: Array.isArray(campaigns) ? campaigns.reduce((counts, c) => {
-      const key = c.status + (/estado:on/i.test(c.name) ? '_tagged' : '_other');
-      counts[key] = (counts[key] || 0) + 1;
-      return counts;
-    }, {}) : campaigns,
-    rules: Array.isArray(rules) ? rules.filter(r => r.status === 'ENABLED').map(r => [
-      r.execution_spec?.execution_type, r.schedule_spec?.schedule?.map(s => [s.days, s.start_minute, s.end_minute]),
-      r.evaluation_spec?.filters?.filter(f => ['current_time','campaign_group_name','name','updated_time'].includes(f.field.toLowerCase())),
-    ]) : rules,
+    campaigns: Array.isArray(campaigns) ? campaigns.length : campaigns,
+    rules: Array.isArray(rules) ? rules.filter(r => r.status === 'ENABLED').map(r => [r.execution_spec?.execution_type, r.schedule_spec]) : rules,
   };
 }
 
