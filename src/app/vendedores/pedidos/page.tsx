@@ -1,6 +1,13 @@
 "use client";
 
 import { AdvertisingSource, EMPLOYEE_WITHDRAWAL_SOURCE, advertisingSourcesForChannel } from "@/lib/advertisingSources";
+import {
+  WillOrderPricingMode,
+  applyWillPricingToOrderItems,
+  buildWillQtySignature,
+  detectWillCapacity,
+  resolveWillPricingSummary,
+} from "@/lib/willPricing";
 import { regularDeliveryWindow } from '@/lib/dates/regularDelivery';
 import { EMPLOYEE_WITHDRAWAL_PAYMENT } from '@/lib/employeeWithdrawals';
 import { isServiceProduct } from '@/lib/serviceProducts';
@@ -659,6 +666,9 @@ export default function PedidosPage() {
 
   const isWholesaleContext = selectedChannels.length === 1 && selectedChannels[0] === 'mayoristas';
   const isWholesaleForm = activeTab === 'form' && isWholesaleContext;
+  const [formPricingMode, setFormPricingMode] = useState<WillOrderPricingMode>('minorista');
+  const skipNextWillAutoPricingRef = useRef(false);
+  const isFormWholesalePricing = isWholesaleContext || formPricingMode === 'mayorista';
 
   // Item Discounts Accordion State in Page Summary
   const [openItemDiscountIds, setOpenItemDiscountIds] = useState<Record<string, boolean>>({});
@@ -1655,6 +1665,46 @@ export default function PedidosPage() {
 
   const [flete, setFlete] = useState("");
   const isPickup = selectedAddressId === PICKUP_ADDRESS_ID;
+  const selectedLocalityObj = useMemo(
+    () => localities.find(l => l.id === localidadId),
+    [localities, localidadId]
+  );
+  const isWillPickup = Boolean(
+    !isViaCargo && (
+      isPickup ||
+      ['depósito', 'deposito'].includes((selectedLocalityObj?.name || '').trim().toLowerCase()) ||
+      flete.trim().toLowerCase().includes('retiro')
+    )
+  );
+  const willQtySignature = useMemo(() => buildWillQtySignature(orderItems), [orderItems]);
+  const willPricingSummary = useMemo(() => {
+    let totalWillUnits = 0;
+    for (const item of orderItems) {
+      if (detectWillCapacity(item) !== null) {
+        totalWillUnits += Math.max(0, Number(item.quantity) || 0);
+      }
+    }
+    return resolveWillPricingSummary({
+      mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
+      totalWillUnits,
+      isPickup: isWillPickup,
+    });
+  }, [orderItems, isFormWholesalePricing, isWillPickup]);
+
+  useEffect(() => {
+    if (activeTab !== 'form') return;
+    if (isEditingRef.current) return;
+    if (skipNextWillAutoPricingRef.current) {
+      skipNextWillAutoPricingRef.current = false;
+      return;
+    }
+    if (!willQtySignature) return;
+    const mode: WillOrderPricingMode = isFormWholesalePricing ? 'mayorista' : 'minorista';
+    setOrderItems(prev => {
+      const result = applyWillPricingToOrderItems(prev, { mode, isPickup: isWillPickup });
+      return result.changed ? result.items : prev;
+    });
+  }, [activeTab, isFormWholesalePricing, isWillPickup, willQtySignature]);
   const usesClientRecipient = isViaCargo && viaCargo.same_as_client === true;
   const viaCargoRecipient = resolveViaCargoRecipient(viaCargo, { name: isNewClient ? newClientName : cliente, document: newClientTaxId, phone: newClientPhones[0] || '' });
   const composedDeliveryDetail = deliveryDetailForShipping(deliveryDetail, postalCode, isViaCargo ? viaCargoRecipient : null);
@@ -2028,6 +2078,7 @@ export default function PedidosPage() {
     max_delivery_date?: string;
     order_date?: string;
     seller_id?: string;
+    channel?: string;
     status?: string;
     total_amount?: number;
     payment_method_id?: string;
@@ -3827,6 +3878,7 @@ export default function PedidosPage() {
           max_delivery_date: order.max_delivery_date ? order.max_delivery_date.split('T')[0] : "",
           order_date: order.order_date ? order.order_date.split('T')[0] : "",
           seller_id: order.seller_id,
+          channel: order.channel,
           status: order.status,
           total_amount: order.total_amount,
           payment_method_id: order.payment_method_id,
@@ -3863,6 +3915,12 @@ export default function PedidosPage() {
       setHoldReason(order.hold_reason || "");
       setHoldProductId(order.hold_product_id || "");
       setOrderCategory(order.category || "auto");
+      skipNextWillAutoPricingRef.current = true;
+      setFormPricingMode(
+        order.totals?.pricing_mode === 'mayorista' || (!isWholesaleContext && order.channel === 'mayorista')
+          ? 'mayorista'
+          : 'minorista'
+      );
       setCommercialBrand(
         order.commercial_brand === 'aquafort' || order.commercial_brand === 'zono'
           ? order.commercial_brand
@@ -3948,6 +4006,7 @@ export default function PedidosPage() {
     setOrderDiscountValue(0);
     setOrderDiscounts([]);
     setOrderCategory("auto");
+    setFormPricingMode('minorista');
     setCommercialBrand(isWholesaleContext || FACUNDO_SELLER_IDS.includes(currentUserId) ? 'aquafort' : 'zono');
     setSelectedSellerId(currentUserId);
     if (currentUserId) {
@@ -4212,7 +4271,7 @@ export default function PedidosPage() {
       whaticket_link: whaticketLink || "",
       seller_name: sellerObj?.full_name || "Equipo Zono",
       status: orderStatus || "Pendiente",
-      channel: isWholesaleContext ? 'mayorista' : 'minorista',
+      channel: isFormWholesalePricing ? 'mayorista' : 'minorista',
       commercial_brand: commercialBrand,
       advertising_source_name: advertisingSources.find(a => a.id === selectedAdvertisingSourceId)?.name,
       order_medium_name: orderMediums.find(m => m.id === selectedOrderMediumId)?.name,
@@ -5541,8 +5600,17 @@ export default function PedidosPage() {
                 iva_amount: p.ivaValue || 0,
                 taxable_base: p.taxableBase || p.baseAmount
               })),
-              payment_timing: paymentTiming
+              payment_timing: paymentTiming,
+              pricing_mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
+              will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null
             },
+            ...(!isWholesaleContext
+              ? {
+                  channel: formPricingMode === 'mayorista'
+                    ? 'mayorista'
+                    : (originalOrderSnapshot?.channel === 'mayorista' ? 'vendedor_externo' : (originalOrderSnapshot?.channel || 'vendedor_externo'))
+                }
+              : {}),
             payment_status: paymentTiming === 'paid' ? 'Abonado' : (paymentTiming === 'partial' ? 'Seniado' : 'Pendiente'),
             logistics_zone_id: savedZoneId,
             advertising_source_id: selectedAdvertisingSourceId || null,
@@ -5776,9 +5844,11 @@ export default function PedidosPage() {
               iva_amount: p.ivaValue || 0,
               taxable_base: p.taxableBase || p.baseAmount
             })),
-            payment_timing: paymentTiming
+            payment_timing: paymentTiming,
+            pricing_mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
+            will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null
           },
-          channel: isWholesaleContext ? 'mayorista' : 'vendedor_externo',
+          channel: isFormWholesalePricing ? 'mayorista' : 'vendedor_externo',
           commercial_brand: commercialBrand,
           payment_status: paymentTiming === 'paid' ? 'Abonado' : (paymentTiming === 'partial' ? 'Seniado' : 'Pendiente'),
           logistics_zone_id: savedZoneId,
@@ -6104,7 +6174,9 @@ export default function PedidosPage() {
       } else {
         setOrderSaveNotice(isWholesaleContext && !FACUNDO_SELLER_IDS.includes(seller_id)
           ? 'Pedido mayorista guardado en el ERP. Los avisos de Telegram se procesan en segundo plano. Podés cargar el siguiente pedido.'
-          : 'Pedido guardado. Las planillas y Telegram se procesan en segundo plano. Podés cargar el siguiente pedido.');
+          : formPricingMode === 'mayorista'
+            ? 'Pedido en Modo Mayorista guardado correctamente (podés verlo activando el filtro Mayoristas). Podés cargar el siguiente pedido.'
+            : 'Pedido guardado. Las planillas y Telegram se procesan en segundo plano. Podés cargar el siguiente pedido.');
         window.dispatchEvent(new Event('order-sync-updated'));
       }
 
@@ -6253,6 +6325,7 @@ export default function PedidosPage() {
       setOrderDiscountValue(0);
       setOrderDiscounts([]);
       setOrderCategory("auto");
+      setFormPricingMode('minorista');
       setCommercialBrand(isWholesaleContext || FACUNDO_SELLER_IDS.includes(seller_id) ? 'aquafort' : 'zono');
 
       editingOrderIdRef.current = null;
@@ -6304,7 +6377,7 @@ export default function PedidosPage() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-black text-slate-900 tracking-tight">
-                  {editingOrderId ? "Modificar Pedido" : (isWholesaleContext ? "Carga de Pedido Mayorista" : "Carga de Nuevo Pedido")}
+                  {editingOrderId ? "Modificar Pedido" : (isFormWholesalePricing ? "Carga de Pedido Mayorista" : "Carga de Nuevo Pedido")}
                 </h1>
                 {!editingOrderId && !isWholesaleContext && (
                   <a href="/vendedores/retiros-empleados" className="text-xs font-semibold text-blue-700 underline">
@@ -6316,9 +6389,9 @@ export default function PedidosPage() {
                     Modo Edición
                   </span>
                 )}
-                {isWholesaleContext && (
-                  <span className="bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                    Modo Mayorista
+                {isFormWholesalePricing && (
+                  <span className="bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-bold border border-emerald-200">
+                    Modo Mayorista{willPricingSummary.isWholesaleTierActive ? ` · ${willPricingSummary.shortLabel}` : ''}
                   </span>
                 )}
               </div>
@@ -6432,9 +6505,45 @@ export default function PedidosPage() {
 
             {/* Origen y Canal de Venta (Mostrado en primer lugar) */}
             <div className="space-y-4 md:col-span-2 lg:col-span-3 bg-slate-50/90 p-4 rounded-xl border border-slate-200/95">
-              <h3 className="flex items-center gap-1.5 font-black text-slate-800 border-b border-slate-200/60 pb-1.5 mb-3 text-xs uppercase tracking-wider">
-                <Target className="w-4 h-4 text-brand-500" /> Origen y Canal de Venta
-              </h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 pb-2 mb-3">
+                <h3 className="flex items-center gap-1.5 font-black text-slate-800 text-xs uppercase tracking-wider">
+                  <Target className="w-4 h-4 text-brand-500" /> Origen y Canal de Venta
+                </h3>
+                {!isWholesaleContext && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      Modo de venta:
+                    </span>
+                    <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs">
+                      <button
+                        type="button"
+                        onClick={() => setFormPricingMode('minorista')}
+                        className={cn(
+                          "px-3 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer",
+                          formPricingMode === 'minorista'
+                            ? "bg-brand-600 text-white shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        )}
+                      >
+                        Minorista
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormPricingMode('mayorista')}
+                        className={cn(
+                          "px-3 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer flex items-center gap-1",
+                          formPricingMode === 'mayorista'
+                            ? "bg-emerald-600 text-white shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        )}
+                      >
+                        <Layers className="w-3 h-3" />
+                        <span>Mayorista (Escala auto)</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Fila Superior: Códigos y Datos Generales */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start pb-3 border-b border-slate-200/70">
@@ -7630,6 +7739,58 @@ export default function PedidosPage() {
                   </div>
 
                   <TankBaseWarning items={orderItems} onReview={() => openOrderProductPicker("visual")} />
+                  {(willPricingSummary.totalWillUnits > 0 || formPricingMode === 'mayorista') && (
+                    <div
+                      className={cn(
+                        "rounded-xl border px-3 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2",
+                        willPricingSummary.isWholesaleTierActive
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                          : formPricingMode === 'mayorista'
+                            ? "border-amber-300 bg-amber-50 text-amber-950"
+                            : "border-blue-200 bg-blue-50/70 text-blue-950"
+                      )}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 font-black text-[11px]">
+                          <Layers className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {willPricingSummary.isWholesaleTierActive
+                              ? `Escala Mayorista Will automática: ${willPricingSummary.tierLabel}`
+                              : formPricingMode === 'mayorista'
+                                ? `Modo Mayorista activo · ${willPricingSummary.totalWillUnits} u. Will (${willPricingSummary.isPickup ? 'Retiro Depósito' : 'Envío Gratis'})`
+                                : `Termotanques Will (${willPricingSummary.totalWillUnits} u.) · ${willPricingSummary.tierLabel}`}
+                          </span>
+                          {willPricingSummary.totalWillUnits > 0 && willPricingSummary.isPickup && (
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[9.5px] font-black text-white">
+                              Retiro -{formatPrice(willPricingSummary.pickupDiscountPerUnit)}/u.
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] font-semibold opacity-90">
+                          {willPricingSummary.isWholesaleTierActive
+                            ? (willPricingSummary.nextTierLabel
+                                ? `${willPricingSummary.totalWillUnits} unidades combinables aplicadas. Sumá ${willPricingSummary.unitsToNextTier} u. más para bajar a ${willPricingSummary.nextTierLabel}.`
+                                : `${willPricingSummary.totalWillUnits} unidades combinables aplicadas en la escala máxima (12+ u.).`)
+                            : formPricingMode === 'mayorista'
+                              ? (willPricingSummary.totalWillUnits === 0
+                                  ? 'Agregá Termotanques Will (desde 3 u. combinables) para aplicar la escala mayorista automáticamente.'
+                                  : `Faltan ${willPricingSummary.unitsToNextTier} u. Will para activar ${willPricingSummary.nextTierLabel} (por ahora rige lista minorista).`)
+                              : (willPricingSummary.totalWillUnits >= 3
+                                  ? `Llevás ${willPricingSummary.totalWillUnits} u. Will: podés pasar a Modo Mayorista para aplicar ${willPricingSummary.nextTierLabel}.`
+                                  : 'Las escalas mayoristas Will aplican desde 3 unidades combinables (25, 50, 80 y 100 L).')}
+                        </p>
+                      </div>
+                      {!isWholesaleContext && formPricingMode === 'minorista' && willPricingSummary.totalWillUnits >= 3 && (
+                        <button
+                          type="button"
+                          onClick={() => setFormPricingMode('mayorista')}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] shrink-0 transition-all shadow-xs cursor-pointer"
+                        >
+                          Activar Modo Mayorista
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {/* Estado vacío con botón para abrir modal */}
                   {orderItems.length === 0 ? (
                     <div
