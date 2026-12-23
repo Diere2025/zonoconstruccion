@@ -3,6 +3,7 @@ import { buildRechargeSuggestion, suggestionUnavailable } from '../../src/lib/me
 const rechargeChatId = '-5047377786';
 const timezone = 'America/Argentina/Buenos_Aires';
 const defaultClaimsDigestUrl = 'https://erp.zono.com.ar/api/admin/claims/daily-digest';
+const defaultSupplierCmvDigestUrl = 'https://erp.zono.com.ar/api/admin/supplier-accounts/cmv-daily-digest';
 
 async function sendTelegram(token, payload) {
   try {
@@ -76,11 +77,59 @@ export class DailyDelivery {
     return Response.json({ skipped: true, reason: body.reason || 'nothing_pending', counts: body.counts });
   }
 
+  async handleSupplierCmvDigest(now) {
+    const secret = (this.env.SUPPLIER_CMV_DIGEST_SECRET || this.env.CLAIMS_DIGEST_SECRET || '').trim();
+    if (!secret) {
+      return Response.json({ skipped: true, reason: 'secret_not_configured' });
+    }
+    const previous = await this.storage.get('delivery');
+    if (previous?.state === 'sent' || previous?.state === 'skipped') {
+      return Response.json({ skipped: true, state: previous.state });
+    }
+    if (previous?.state === 'attempted' && now.getTime() - previous.at < 240000) {
+      return Response.json({ skipped: true, state: 'attempted' });
+    }
+    const claimed = await this.storage.transaction(async tx => {
+      const current = await tx.get('delivery');
+      if (current?.state === 'sent' || current?.state === 'skipped') return false;
+      if (current?.state === 'attempted' && now.getTime() - current.at < 240000) return false;
+      await tx.put('delivery', { state: 'attempted', at: now.getTime() });
+      return true;
+    });
+    if (!claimed) return Response.json({ skipped: true });
+
+    const endpoint = (this.env.SUPPLIER_CMV_DIGEST_URL || defaultSupplierCmvDigestUrl).trim();
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-claims-digest-secret': secret,
+      },
+      body: JSON.stringify({ dryRun: false, forceSend: false }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(25000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.ok !== true) {
+      await this.storage.put('delivery', { state: 'rejected', code: response.status, at: now.getTime() });
+      throw new Error(`Falló el aviso diario de CMV por proveedor (HTTP ${response.status}).`);
+    }
+    if (body.sent) {
+      await this.storage.put('delivery', { state: 'sent', sentCount: body.sentCount, at: now.getTime() });
+      return Response.json({ sent: true, sentCount: body.sentCount });
+    }
+    await this.storage.put('delivery', { state: 'skipped', reason: body.reason || 'nothing_to_send', at: now.getTime() });
+    return Response.json({ skipped: true, reason: body.reason || 'nothing_to_send' });
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const now = new Date(Number(url.searchParams.get('at')));
     if (url.pathname === '/claims-digest') {
       return this.handleClaimsDigest(now);
+    }
+    if (url.pathname === '/supplier-cmv-digest') {
+      return this.handleSupplierCmvDigest(now);
     }
     if (url.pathname !== '/sugerir') {
       return Response.json({ error: 'Aviso deshabilitado.' }, { status: 404 });
@@ -128,11 +177,21 @@ const worker = {
     const scheduled = new Date(controller.scheduledTime);
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(scheduled);
     const part = type => parts.find(p => p.type === type).value;
-    if (part('hour') !== '09' || Number(part('minute')) % 5 !== 0) {
+    const hour = part('hour');
+    if ((hour !== '09' && hour !== '10') || Number(part('minute')) % 5 !== 0) {
       throw new Error('Horario de aviso inválido.');
     }
     const day = `${part('year')}-${part('month')}-${part('day')}`;
     if (new Date(day).getUTCDay() === 0) return;
+
+    if (hour === '10') {
+      if (!(env.SUPPLIER_CMV_DIGEST_SECRET || env.CLAIMS_DIGEST_SECRET)) return;
+      const cmvDelivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('supplier-cmv-digest:' + day));
+      const response = await cmvDelivery.fetch('https://daily-delivery.internal/supplier-cmv-digest?at=' + scheduled.getTime());
+      if (!response.ok) throw new Error('Falló el aviso diario de CMV por proveedor.');
+      console.log('Aviso diario CMV proveedor:', await response.json());
+      return;
+    }
 
     const tasks = [
       (async () => {

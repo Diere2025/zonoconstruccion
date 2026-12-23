@@ -15,6 +15,7 @@ import SupplierRecordedHistory from './SupplierRecordedHistory';
 import OperationEditor from './operations/OperationEditor';
 import SupplierCutover from './SupplierCutover';
 import SupplierSheetQueue from './SupplierSheetQueue';
+import SupplierCmvDailyAlert from './SupplierCmvDailyAlert';
 
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -241,6 +242,7 @@ export default function SupplierAccounts() {
           {tab==='payables'&&supplierExtensionsEnabled&&<SupplierPayables supplierId={supplierId} configured={!!detail.start} revision={revision}
             onPay={(purchaseId,amount,currency)=>setPaying({supplierId,purchaseId,amount,currency})}/>}
           {tab==='tools'&&extensionsEnabled&&<>
+            <SupplierSection title="Aviso diario a Gerencia por CMV entregado"><SupplierCmvDailyAlert supplierId={supplierId}/></SupplierSection>
             <SupplierSection title="Revisar planillas y equivalencias"><SupplierImportReview suppliers={suppliers}/></SupplierSection>
             {supplierExtensionsEnabled&&<>
               {detail.start&&<>

@@ -9,8 +9,8 @@ preview_urls = false
 enabled = true
 
 [triggers]
-# 09:00 Buenos Aires, with recovery checks during the hour. The worker skips Sundays.
-crons = ["*/5 12 * * *"]
+# 09:00 Buenos Aires (Meta balance + claims digest) and 10:00 Buenos Aires (supplier CMV digest), with recovery checks during each hour. The worker skips Sundays.
+crons = ["*/5 12 * * *", "*/5 13 * * *"]
 
 [vars]
 META_API_VERSION = "v21.0"
