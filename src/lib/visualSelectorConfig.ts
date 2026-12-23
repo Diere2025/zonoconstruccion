@@ -117,17 +117,17 @@ export function moveSubgroupToTopLevel(config: VisualCatalogConfig, familyId: st
 
 export function promoteTermotanqueLines(config: VisualCatalogConfig): VisualCatalogConfig {
   let result = config;
-  for (const name of ['universal', 'cooper']) {
+  for (const name of ['universal', 'will', 'cooper']) {
     const parent = result.families.find(family => family.id === 'termotanques' || family.name.trim().toLowerCase() === 'termotanques');
     const line = parent?.subgroups.find(subgroup => subgroup.id === name || subgroup.name.trim().toLowerCase() === name);
     if (parent && line) result = moveSubgroupToTopLevel(result, parent.id, line.id);
   }
-  const cooperIndex = result.families.findIndex(family => family.directLine && family.name.trim().toLowerCase() === 'cooper');
+  const willIndex = result.families.findIndex(family => family.directLine && ['will', 'cooper'].includes(family.name.trim().toLowerCase()));
   const universalIndex = result.families.findIndex(family => family.directLine && family.name.trim().toLowerCase() === 'universal');
-  if (cooperIndex >= 0 && universalIndex >= 0 && cooperIndex > universalIndex) {
+  if (willIndex >= 0 && universalIndex >= 0 && willIndex > universalIndex) {
     const families = [...result.families];
-    const [cooper] = families.splice(cooperIndex, 1);
-    families.splice(universalIndex, 0, cooper);
+    const [willLine] = families.splice(willIndex, 1);
+    families.splice(universalIndex, 0, willLine);
     result = { ...result, families };
   }
   return result;
@@ -647,11 +647,11 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
       matchFn: (name: string) => name.includes('universal') && (name.includes('termo') || name.includes('tue'))
     },
     {
-      id: 'cooper',
-      name: 'Cooper',
-      description: 'Línea Cooper de Gran Rendimiento',
-      imageUrl: 'https://placehold.co/400x400/0ea5e9/ffffff?text=Termotanque+Cooper',
-      matchFn: (name: string) => name.includes('cooper') && (name.includes('termo') || name.includes('tce'))
+      id: 'will',
+      name: 'Will',
+      description: 'Línea Will de Gran Rendimiento',
+      imageUrl: 'https://placehold.co/400x400/0ea5e9/ffffff?text=Termotanque+Will',
+      matchFn: (name: string) => (name.includes('will') || name.includes('cooper')) && (name.includes('termo') || name.includes('tce'))
     }
   ];
 

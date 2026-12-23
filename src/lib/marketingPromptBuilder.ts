@@ -1,6 +1,6 @@
 export const CAMPAIGN_OPTIONS = [
   { value: 'all', label: 'Todas las campañas' },
-  { value: 'cooper', label: 'Termotanques Cooper' },
+  { value: 'cooper', label: 'Termotanques Will' },
   { value: 'universal', label: 'Termotanques Universal' },
   { value: 'bio500', label: 'Biofort Combo 500 L' },
   { value: 'bioauto', label: 'Biofort Autolimpiable' },

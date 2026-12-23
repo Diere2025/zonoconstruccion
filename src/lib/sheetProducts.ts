@@ -154,10 +154,10 @@ export const VALID_SHEET_PRODUCTS: readonly string[] = [
   "Colombraro - Tapa Cesto Ratan Rectangular Blanco (6079)",
   "Colombraro - Tapa Cesto Ratan Rectangular Negro (6079)",
   "Cono Biodigestor",
-  "Cooper - Termotanque ELÉCTRICO 100L (TCE100) Sup/Inf",
-  "Cooper - Termotanque ELÉCTRICO 25L (TCE25) Sup/Inf",
-  "Cooper - Termotanque ELÉCTRICO 50L (TCE50) Sup/Inf",
-  "Cooper - Termotanque ELÉCTRICO 80L (TCE80) Sup/Inf",
+  "Will - Termotanque ELÉCTRICO 100L (TCE100) Sup/Inf",
+  "Will - Termotanque ELÉCTRICO 25L (TCE25) Sup/Inf",
+  "Will - Termotanque ELÉCTRICO 50L (TCE50) Sup/Inf",
+  "Will - Termotanque ELÉCTRICO 80L (TCE80) Sup/Inf",
   "Daewoo - Bomba Presurizadora 9M (DAEPRES100)",
   "Daewoo - Compresor 2HP 24L (DAC24D)",
   "Daewoo - Sierra Ingletedora (DAMS255C)",
@@ -493,6 +493,12 @@ export function normalizeProductNameForSheet(name: string, sku?: string): string
   }
   if (lowerName.includes('sombrero') && lowerName.includes('110')) {
     return 'Awaduct - Sombrero 110';
+  }
+  if ((lowerName.includes('cooper') || lowerName.includes('will')) && (lowerName.includes('termotanque') || lowerName.includes('tce'))) {
+    if (lowerName.includes('100')) return 'Will - Termotanque ELÉCTRICO 100L (TCE100) Sup/Inf';
+    if (lowerName.includes('80')) return 'Will - Termotanque ELÉCTRICO 80L (TCE80) Sup/Inf';
+    if (lowerName.includes('50')) return 'Will - Termotanque ELÉCTRICO 50L (TCE50) Sup/Inf';
+    if (lowerName.includes('25')) return 'Will - Termotanque ELÉCTRICO 25L (TCE25) Sup/Inf';
   }
 
   // 4. Si el SKU es un código o nombre real no automático y el nombre es genérico (ej. "varios"), usar SKU

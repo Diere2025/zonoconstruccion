@@ -49,15 +49,15 @@ function resolveTermotanqueCategory(items?: TelegramOrderItem[] | null): string 
       catText.includes('termotanque');
     if (!isTermotanque) continue;
     const isUniversal = /\buniversal\b|\btue?\d+/.test(nameText);
-    const isCooper = /\bcooper\b|\btce\d+/.test(nameText);
-    if (isUniversal && !isCooper) universalQty += qty;
-    else if (isCooper && !isUniversal) cooperQty += qty;
+    const isWill = /\bwill\b|\bcooper\b|\btce\d+/.test(nameText);
+    if (isUniversal && !isWill) universalQty += qty;
+    else if (isWill && !isUniversal) cooperQty += qty;
   }
   if (universalQty > 0 && cooperQty === 0) return 'TERMOTANQUES UNIVERSAL';
-  if (cooperQty > 0 && universalQty === 0) return 'TERMOTANQUES COOPER';
+  if (cooperQty > 0 && universalQty === 0) return 'TERMOTANQUES WILL';
   if (universalQty > 0 && cooperQty > 0) {
     if (universalQty > cooperQty) return 'TERMOTANQUES UNIVERSAL';
-    if (cooperQty > universalQty) return 'TERMOTANQUES COOPER';
+    if (cooperQty > universalQty) return 'TERMOTANQUES WILL';
   }
   return 'TERMOTANQUES';
 }

@@ -97,7 +97,7 @@ const deduceCategoryFromTitle = (title: string, brand?: string): string => {
   if (/membrana\s+techos?\b/.test(lower)) return 'MEPS';
   if (lower.includes('membrana') || lower.includes('latex') || lower.includes('látex') || lower.includes('pintura')) return 'Pinturas';
   if (lower.includes('bomba') || lower.includes('compresor') || lower.includes('cargador')) return 'Herramientas';
-  if (brand && (brand.toLowerCase() === 'cooper' || brand.toLowerCase() === 'sirena')) return 'Hogar';
+  if (brand && (brand.toLowerCase() === 'will' || brand.toLowerCase() === 'cooper' || brand.toLowerCase() === 'sirena')) return 'Hogar';
   return 'Otros';
 };
 
