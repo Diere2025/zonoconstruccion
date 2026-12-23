@@ -35,7 +35,7 @@ test('Christmas 2026 alarms pause only enabled campaigns and resume once, retryi
   for (const { id } of zonoAccounts) {
     account = id;
     const map = new Map();
-    let alarm = null;
+    let alarm = Date.parse('2026-12-24T17:00:00-03:00');
     const db = {
       get: key => map.get(key), put: (key, value) => map.set(key, value), delete: key => map.delete(key),
       list: ({ prefix }) => new Map([...map].filter(([key]) => key.startsWith(prefix))),
@@ -46,7 +46,10 @@ test('Christmas 2026 alarms pause only enabled campaigns and resume once, retryi
     calls.length = 0;
     await armHoliday(db, 'fake', id);
     await armHoliday(db, 'fake', id);
-    assert.equal(alarm, Date.parse('2026-12-24T20:00:00Z'));
+    assert.equal(alarm, Date.parse('2026-12-24T19:00:00Z'));
+    now = alarm - 1;
+    await runHoliday(db, 'fake');
+    assert.equal(alarm, Date.parse('2026-12-24T19:00:00Z'));
     assert.deepEqual(calls, []);
     now = alarm;
     await runHoliday(db, 'fake');

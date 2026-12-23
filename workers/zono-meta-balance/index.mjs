@@ -1,5 +1,5 @@
-import { buildRechargeSuggestion, suggestionUnavailable } from '../../src/lib/metaZonoBalance.mjs';
-import { runHoliday } from './holiday.mjs';
+import { buildRechargeSuggestion, suggestionUnavailable, zonoAccounts } from '../../src/lib/metaZonoBalance.mjs';
+import { armHoliday, runHoliday } from './holiday.mjs';
 
 const rechargeChatId = '-5047377786';
 const timezone = 'America/Argentina/Buenos_Aires';
@@ -129,6 +129,9 @@ export class DailyDelivery {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === '/arm-holiday') {
+      return Response.json(await armHoliday(this.storage, this.env.META_ZONO_ACCESS_TOKEN, url.searchParams.get('account')));
+    }
     const now = new Date(Number(url.searchParams.get('at')));
     if (url.pathname === '/claims-digest') {
       return this.handleClaimsDigest(now);
@@ -180,7 +183,16 @@ export class DailyDelivery {
 const worker = {
   async scheduled(controller, env) {
     const scheduled = new Date(controller.scheduledTime);
-    if (controller.cron === '* * 23 12 *') return; // Ignore old bootstrap events during propagation.
+    if (controller.cron === '* * 23 12 *') {
+      if (scheduled.getUTCFullYear() !== 2026) return;
+      await Promise.all(zonoAccounts.map(async ({ id }) => {
+        const stub = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('holiday-2026:' + id));
+        const result = await stub.fetch('https://daily-delivery.internal/arm-holiday?account=' + id);
+        const { account, alarm, manage, campaigns } = await result.json();
+        console.log('ZONO holiday check', JSON.stringify({ account, alarm, manage, campaigns }));
+      }));
+      return;
+    }
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(scheduled);
     const part = type => parts.find(p => p.type === type).value;
     const hour = part('hour');

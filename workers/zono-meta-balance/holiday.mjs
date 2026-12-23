@@ -1,6 +1,6 @@
 import { zonoAccounts } from '../../src/lib/metaZonoBalance.mjs';
 
-const pauseAt = Date.parse('2026-12-24T17:00:00-03:00');
+const pauseAt = Date.parse('2026-12-24T16:00:00-03:00');
 const resumeAt = Date.parse('2026-12-26T06:00:00-03:00');
 const retryUntil = resumeAt + 6 * 3600000;
 const minute = 60000;
@@ -51,7 +51,7 @@ export async function armHoliday(storage, token, account) {
   const previous = await storage.get('holidayAccount');
   if (previous && previous !== account) throw Error('Wrong account');
   if (!previous) await storage.put('holidayAccount', account);
-  if (await storage.getAlarm() === null) await storage.setAlarm(pauseAt);
+  if (await storage.getAlarm() !== pauseAt) await storage.setAlarm(pauseAt);
   const [access, permissions, campaigns, rules] = await Promise.all([
     graph(token, account, { fields: 'account_status,user_tasks,timezone_name' }).catch(e => ({ error: e.message })),
     graph(token, 'me/permissions').catch(e => ({ error: e.message })),
