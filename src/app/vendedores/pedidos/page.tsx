@@ -5,6 +5,12 @@ import { regularDeliveryWindow } from '@/lib/dates/regularDelivery';
 import { EMPLOYEE_WITHDRAWAL_PAYMENT } from '@/lib/employeeWithdrawals';
 import { isServiceProduct } from '@/lib/serviceProducts';
 import { sellerFirstName, cancellationReasonText } from "@/lib/orderNotificationText";
+import {
+  canSellerAccessOrder,
+  getAccessibleOrderSellerIds,
+  isModifyingOtherSellerOrder,
+  isSharedRetailPeerSeller,
+} from "@/lib/sellerOrderAccess";
 import PaymentMethodSelector from "@/components/vendedores/PaymentMethodSelector";
 import TankBaseWarning from "@/components/vendedores/TankBaseWarning";
 import { isCuotaSimplePaymentMethod, isRetiredPaymentMethod } from "@/lib/cuotaSimple";
@@ -1384,6 +1390,18 @@ export default function PedidosPage() {
     });
   }, [sellersList, selectedSellerId, role, currentSeller, currentUserId]);
 
+  const canViewPeerOrders = useMemo(
+    () => role !== 'admin' && isSharedRetailPeerSeller(currentUserId || currentSeller?.id),
+    [role, currentUserId, currentSeller]
+  );
+
+  const visibleFilterSellers = useMemo(() => {
+    if (role === 'admin') return assignableSellers;
+    if (!canViewPeerOrders) return [];
+    const allowedIds = new Set(getAccessibleOrderSellerIds(currentUserId || currentSeller?.id, true));
+    return assignableSellers.filter(s => allowedIds.has(s.id));
+  }, [role, canViewPeerOrders, assignableSellers, currentUserId, currentSeller]);
+
   // Default Order Medium to Whaticket
   useEffect(() => {
     if (isEditingRef.current || editingOrderIdRef.current) return;
@@ -2026,12 +2044,22 @@ export default function PedidosPage() {
   }
 
   const [originalOrderSnapshot, setOriginalOrderSnapshot] = useState<OrderSnapshot | null>(null);
+  const editingOrderOwnerId = originalOrderSnapshot?.seller_id || (editingOrderId ? selectedSellerId : '');
+  const isEditingOtherSellerOrder = useMemo(
+    () => Boolean(editingOrderId) && isModifyingOtherSellerOrder(currentUserId, editingOrderOwnerId, role),
+    [editingOrderId, currentUserId, editingOrderOwnerId, role]
+  );
+  const editingOrderOwnerName = useMemo(() => {
+    if (!editingOrderOwnerId) return 'otro/a vendedor/a';
+    return sellersList.find(s => s.id === editingOrderOwnerId)?.full_name || 'otro/a vendedor/a';
+  }, [editingOrderOwnerId, sellersList]);
   const [showEditConfirmModal, setShowEditConfirmModal] = useState(false);
   const [logisticsObservation, setLogisticsObservation] = useState("");
   const [editChangesSummary, setEditChangesSummary] = useState<string[]>([]);
   const [showModificationSuccessModal, setShowModificationSuccessModal] = useState(false);
   const [modificationSheetWarning, setModificationSheetWarning] = useState('');
   const [modificationNoticeStatus, setModificationNoticeStatus] = useState<{pending?: boolean; ticketId?: string}>({});
+  const [lastModifiedOtherSellerInfo, setLastModifiedOtherSellerInfo] = useState<{ ownerName: string; modifierName: string } | null>(null);
 
   const [showOrderHistoryModal, setShowOrderHistoryModal] = useState(false);
   const [selectedOrderForHistory, setSelectedOrderForHistory] = useState<any>(null);
@@ -2206,6 +2234,8 @@ export default function PedidosPage() {
   const buildCopyableModificationMessage = (params: {
     legacyCode: string;
     sellerName?: string;
+    modifiedByName?: string;
+    modifiedOtherSeller?: boolean;
     changes: string[];
     logisticsObservation?: string;
     operationalSync?: {
@@ -2217,6 +2247,10 @@ export default function PedidosPage() {
     const firstName = sellerFirstName(params.sellerName);
     const sellerTag = firstName ? ` (${firstName})` : '';
     lines.push(`📝 **MODIFICADO: ${params.legacyCode}${sellerTag}**`);
+    if (params.modifiedOtherSeller) {
+      const modifierLabel = params.modifiedByName ? ` por **${params.modifiedByName}**` : '';
+      lines.push(`⚠️ **Atención:** Se modificó el pedido de otro/a vendedor/a (modificado${modifierLabel}).`);
+    }
     lines.push(``);
     lines.push(`🔄 **CAMBIOS REALIZADOS:**`);
     params.changes.forEach(change => {
@@ -2382,11 +2416,20 @@ export default function PedidosPage() {
 
       // 3. Registrar en order_history
       try {
+        const modifierFullName =
+          sellersList.find(s => s.id === currentUserId)?.full_name ||
+          currentSeller?.full_name ||
+          userData?.user?.user_metadata?.full_name ||
+          sellerFullName;
+        const canceledOtherSeller = isModifyingOtherSellerOrder(currentUserId, cancelingOrder.seller_id, role);
+        const historyReason = canceledOtherSeller
+          ? `Anulación: ${trimmedReason} [Se modificó el pedido de otro/a vendedor/a: ${sellerFullName} (anulado por ${modifierFullName})]`
+          : `Anulación: ${trimmedReason}`;
         await supabase.from('order_history').insert({
           order_id: cancelingOrder.id,
           changed_by_id: currentUserId,
-          changed_by_name: sellerFullName,
-          change_reason: `Anulación: ${trimmedReason}`,
+          changed_by_name: modifierFullName,
+          change_reason: historyReason,
           original_data: cancelingOrder,
           modified_data: {
             status: 'Cancelado',
@@ -3240,23 +3283,27 @@ export default function PedidosPage() {
             .order('created_at', { ascending: false });
           query = historicalOnly ? query.not(orderHistoryField, 'is', null) : query.is(orderHistoryField, null);
 
-          const facundoIds = ['3820a0fe-bb0a-4a84-ad85-79e49868cad7', '54b9ce55-7354-4b39-9886-314aa79f6aa6'];
-          const ludmilaIds = ['54b2d319-8f6f-47ff-b794-b7731978410a', '8207801b-b6cb-48cc-af0f-d2f9f2c98032'];
-          const effectiveUserSellerIds = facundoIds.includes(currentUid)
-            ? facundoIds
-            : (ludmilaIds.includes(currentUid) ? ludmilaIds : [currentUid]);
+          const ownSellerIds = getAccessibleOrderSellerIds(currentUid, false);
+          const accessibleSellerIds = getAccessibleOrderSellerIds(currentUid, true);
 
           const isOnlyWholesale = selectedChannels.length === 1 && selectedChannels[0] === 'mayoristas';
-          if (listType === 'mis_pedidos' || role !== 'admin') {
-            if (!isOnlyWholesale) {
-              query = query.in('seller_id', effectiveUserSellerIds);
+          if (role === 'admin') {
+            if (listType === 'mis_pedidos' && !isOnlyWholesale) {
+              query = query.in('seller_id', ownSellerIds);
             }
-          }
-
-          // When an administrator chooses a seller in the list filter, constrain
-          // the database query itself instead of only changing the select label.
-          if (sellerFilter !== 'todos') {
-            query = query.eq('seller_id', sellerFilter);
+            // When an administrator chooses a seller in the list filter, constrain
+            // the database query itself instead of only changing the select label.
+            if (sellerFilter !== 'todos') {
+              query = query.eq('seller_id', sellerFilter);
+            }
+          } else if (!isOnlyWholesale) {
+            if (sellerFilter !== 'todos' && accessibleSellerIds.includes(sellerFilter)) {
+              query = query.eq('seller_id', sellerFilter);
+            } else if (listType === 'todos' && isSharedRetailPeerSeller(currentUid)) {
+              query = query.in('seller_id', accessibleSellerIds);
+            } else {
+              query = query.in('seller_id', ownSellerIds);
+            }
           }
 
           // Apply client type filter at query level
@@ -3402,11 +3449,7 @@ export default function PedidosPage() {
         .limit(40);
 
       if (role !== 'admin') {
-        const facundoIds = ['3820a0fe-bb0a-4a84-ad85-79e49868cad7', '54b9ce55-7354-4b39-9886-314aa79f6aa6'];
-        const ludmilaIds = ['54b2d319-8f6f-47ff-b794-b7731978410a', '8207801b-b6cb-48cc-af0f-d2f9f2c98032'];
-        const effectiveUserSellerIds = facundoIds.includes(currentUid)
-          ? facundoIds
-          : (ludmilaIds.includes(currentUid) ? ludmilaIds : [currentUid]);
+        const effectiveUserSellerIds = getAccessibleOrderSellerIds(currentUid, true);
         q = q.in('seller_id', effectiveUserSellerIds);
       }
 
@@ -3454,7 +3497,7 @@ export default function PedidosPage() {
       setOrderSaveNotice('No se pudo cargar el pedido para editarlo. Actualizá la lista y reintentá.');
       return;
     }
-    if (role !== 'admin' && order.seller_id !== authenticatedUserId) {
+    if (role !== 'admin' && !canSellerAccessOrder(authenticatedUserId, order.seller_id)) {
       setOrderSaveNotice('Sólo podés abrir pedidos asignados a tu usuario.');
       return;
     }
@@ -3757,9 +3800,9 @@ export default function PedidosPage() {
         editingOrderIdRef.current = null;
         setEditingOrderId(null);
         setOriginalOrderSnapshot(null);
-        setSelectedSellerId(currentUserId);
-        if (currentUserId) {
-          generateNextLegacyCode(currentUserId);
+        setSelectedSellerId(authenticatedUserId);
+        if (authenticatedUserId) {
+          generateNextLegacyCode(authenticatedUserId);
         } else {
           setLegacyCode("");
         }
@@ -5258,11 +5301,13 @@ export default function PedidosPage() {
       if (editingOrderId && role !== 'admin') {
         const { data: editableOrder, error: editableOrderError } = await supabase
           .from('orders').select('seller_id').eq('id', editingOrderId).maybeSingle();
-        if (editableOrderError || editableOrder?.seller_id !== loggedInUserId) {
+        if (editableOrderError || !canSellerAccessOrder(loggedInUserId, editableOrder?.seller_id)) {
           throw new Error('No podés modificar un pedido asignado a otra vendedora.');
         }
-      }
-      if (role !== 'admin' && seller_id !== loggedInUserId) {
+        if (seller_id !== editableOrder?.seller_id) {
+          throw new Error('No podés reasignar el pedido a otra vendedora.');
+        }
+      } else if (role !== 'admin' && seller_id !== loggedInUserId) {
         throw new Error('No podés guardar pedidos a nombre de otra vendedora.');
       }
 
@@ -5834,12 +5879,21 @@ export default function PedidosPage() {
       if (editingOrderId) {
         // 1. Guardar historial de modificación en order_history
         const modificationId = crypto.randomUUID();
+        const orderOwnerSellerId = originalOrderSnapshot?.seller_id || seller_id;
+        const orderOwnerName =
+          sellersList.find(s => s.id === orderOwnerSellerId)?.full_name ||
+          (orderOwnerSellerId === loggedInUserId ? (currentSeller?.full_name || userData.user.user_metadata?.full_name) : '') ||
+          'Vendedor';
+        const modifierFullName =
+          sellersList.find(s => s.id === loggedInUserId)?.full_name ||
+          currentSeller?.full_name ||
+          userData.user.user_metadata?.full_name ||
+          'Vendedor';
+        const modifiedOtherSeller = isModifyingOtherSellerOrder(loggedInUserId, orderOwnerSellerId, role);
+        setLastModifiedOtherSellerInfo(
+          modifiedOtherSeller ? { ownerName: orderOwnerName, modifierName: modifierFullName } : null
+        );
         try {
-          let sellerFullName = sellersList.find(s => s.id === seller_id)?.full_name;
-          if (!sellerFullName) {
-            sellerFullName = (seller_id === loggedInUserId ? (currentSeller?.full_name || userData.user.user_metadata?.full_name) : '') || 'Vendedor';
-          }
-
           const modifiedSnapshot = {
             sync_monitor: true,
             id: editingOrderId,
@@ -5857,7 +5911,7 @@ export default function PedidosPage() {
             initial_delivery_date: entregaInicial,
             max_delivery_date: entregaMaxima,
             order_date: fechaPedido,
-            seller_id: seller_id,
+            seller_id: orderOwnerSellerId,
             status: orderData.status,
             total_amount: total,
             payment_method_id: paymentsList[0]?.payment_method_id,
@@ -5873,12 +5927,17 @@ export default function PedidosPage() {
             totals: { total, freight: shippingAmount, subtotal }
           };
 
+          const baseChangeReason = logisticsObservation.trim() || 'Modificación de pedido';
+          const changeReasonWithPeerNote = modifiedOtherSeller
+            ? `${baseChangeReason} [Se modificó el pedido de otro/a vendedor/a: ${orderOwnerName} (modificado por ${modifierFullName})]`
+            : baseChangeReason;
+
           await supabase.from('order_history').insert({
             id: modificationId,
             order_id: editingOrderId,
             changed_by_id: userData.user.id,
-            changed_by_name: sellerFullName,
-            change_reason: logisticsObservation.trim() || 'Modificación de pedido',
+            changed_by_name: modifierFullName,
+            change_reason: changeReasonWithPeerNote,
             original_data: originalOrderSnapshot,
             modified_data: modifiedSnapshot,
             changed_at: new Date().toISOString()
@@ -5951,10 +6010,12 @@ export default function PedidosPage() {
             body: JSON.stringify({
               // El código permanece en la planilla que lo originó. Si cambia
               // la atribución comercial, sólo cambia el nombre de vendedor.
-              sellerId: originalOrderSnapshot?.seller_id || seller_id,
+              sellerId: orderOwnerSellerId,
               orderId: editingOrderId,
               modificationId,
-              notifyLogistics: isLogisticallyRelevantChange(editChangesSummary, logisticsObservation),
+              notifyLogistics: isLogisticallyRelevantChange(editChangesSummary, logisticsObservation) || modifiedOtherSeller,
+              modifiedByName: modifierFullName,
+              modifiedOtherSeller,
               changes: editChangesSummary,
               legacyCode: effectiveLegacyCode || orderData.legacy_code || legacyCode || '',
               order: sheetOrderPayload,
@@ -5999,18 +6060,21 @@ export default function PedidosPage() {
 
         const copyMsg = buildCopyableModificationMessage({
           legacyCode: effectiveLegacyCode || orderData.legacy_code || legacyCode || 'S/C',
-          sellerName: sellerFullName,
+          sellerName: orderOwnerName,
+          modifiedByName: modifierFullName,
+          modifiedOtherSeller,
           changes: editChangesSummary,
           logisticsObservation: logisticsObservation.trim(),
           operationalSync
         }) + (sheetSyncWarning ? `\n\n❌ Planillas: ${sheetSyncWarning}` : '');
 
-        // Enviar automáticamente a Telegram SOLO si hay cambios que afectan a Logística
+        // Enviar automáticamente a Telegram si hay cambios que afectan a Logística
+        // o si se modificó el pedido de otro/a vendedor/a.
         const hasOperationalSyncFailure = !!sheetSyncWarning || (!!operationalSync &&
           (!operationalSync.central?.success || !operationalSync.deliveriesCurrent?.success));
         const shouldNotifyLogistics = !!(serverModificationNotice?.sent || serverModificationNotice?.pending) || (isWholesaleContext
-          ? isLogisticallyRelevantChange(editChangesSummary, logisticsObservation)
-          : !operationalSyncSkipped && (isLogisticallyRelevantChange(editChangesSummary, logisticsObservation) || hasOperationalSyncFailure));
+          ? (isLogisticallyRelevantChange(editChangesSummary, logisticsObservation) || modifiedOtherSeller)
+          : !operationalSyncSkipped && (isLogisticallyRelevantChange(editChangesSummary, logisticsObservation) || modifiedOtherSeller || hasOperationalSyncFailure));
         setIsLogisticallyRelevant(shouldNotifyLogistics);
 
         let telegramSuccess = serverModificationNotice?.sent === true;
@@ -6305,17 +6369,20 @@ export default function PedidosPage() {
 
             <div className="flex bg-slate-200/50 p-0.5 rounded-xl">
               <button
-                onClick={() => setListType('mis_pedidos')}
+                onClick={() => {
+                  setListType('mis_pedidos');
+                  if (canViewPeerOrders) setSellerFilter('todos');
+                }}
                 className={`px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${listType === 'mis_pedidos' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
               >
                 Mis Pedidos
               </button>
-              {role === 'admin' && (
+              {(role === 'admin' || canViewPeerOrders) && (
                 <button
                   onClick={() => setListType('todos')}
                   className={`px-3 py-1.5 rounded-lg font-bold text-xs transition-all ${listType === 'todos' ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                 >
-                  Todos los Pedidos
+                  {role === 'admin' ? 'Todos los Pedidos' : 'Jazmín y Ludmila'}
                 </button>
               )}
             </div>
@@ -6331,8 +6398,14 @@ export default function PedidosPage() {
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4.5 h-4.5 text-amber-500 shrink-0 animate-pulse" />
                 <div>
-                  <span className="font-black text-amber-900 uppercase">Modo Edición Activado</span>
-                  <p className="text-[10px] text-amber-700 font-bold mt-0.5">Estás modificando un pedido existente. Al guardar se actualizarán los datos del pedido y del stock reservado.</p>
+                  <span className="font-black text-amber-900 uppercase">
+                    {isEditingOtherSellerOrder ? 'Modo Edición · Pedido de otro/a vendedor/a' : 'Modo Edición Activado'}
+                  </span>
+                  <p className="text-[10px] text-amber-700 font-bold mt-0.5">
+                    {isEditingOtherSellerOrder
+                      ? `Estás modificando un pedido de ${editingOrderOwnerName}. Al guardar se actualizará el pedido y se emitirá un aviso aclarando que se modificó el pedido de otro/a vendedor/a.`
+                      : 'Estás modificando un pedido existente. Al guardar se actualizarán los datos del pedido y del stock reservado.'}
+                  </p>
                 </div>
               </div>
               <button
@@ -8924,19 +8997,25 @@ export default function PedidosPage() {
               )}
 
               {/* Filtro de Vendedor */}
-              {(role === 'admin' || assignableSellers.length > 0) && (
+              {(role === 'admin' || canViewPeerOrders) && visibleFilterSellers.length > 0 && (
                 <div className="relative shrink-0 w-full sm:w-48">
                   <select
                     value={sellerFilter}
-                    onChange={(e) => setSellerFilter(e.target.value)}
+                    onChange={(e) => {
+                      const nextSeller = e.target.value;
+                      setSellerFilter(nextSeller);
+                      if (canViewPeerOrders && nextSeller !== 'todos') {
+                        setListType('todos');
+                      }
+                    }}
                     className={`w-full px-3 py-1 rounded-xl border font-bold text-[10px] uppercase tracking-wider outline-none cursor-pointer transition-all h-[28px] ${
                       sellerFilter !== 'todos'
                         ? "bg-indigo-50 border-indigo-200 text-indigo-700 shadow-sm"
                         : "bg-white border-slate-200 text-slate-600 hover:text-slate-800"
                     }`}
                   >
-                    <option value="todos">👤 Todos los Vendedores</option>
-                    {assignableSellers.map((s) => (
+                    <option value="todos">{role === 'admin' ? '👤 Todos los Vendedores' : '👤 Jazmín y Ludmila'}</option>
+                    {visibleFilterSellers.map((s) => (
                       <option key={s.id} value={s.id}>
                         👤 {s.full_name || s.email}
                       </option>
@@ -9920,6 +9999,17 @@ export default function PedidosPage() {
 
             {/* Body */}
             <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {isEditingOtherSellerOrder && (
+                <div className="p-3.5 bg-amber-50 rounded-2xl border-2 border-amber-300 flex items-start gap-2.5 text-xs text-amber-950">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-black">Atención: estás modificando el pedido de otro/a vendedor/a ({editingOrderOwnerName}).</p>
+                    <p className="text-[11px] font-medium text-amber-900 mt-0.5">
+                      Al confirmar, el aviso de modificación aclarará que se modificó el pedido de otro/a vendedor/a y quedará registrado en el historial.
+                    </p>
+                  </div>
+                </div>
+              )}
               <TankBaseWarning items={orderItems} onReview={() => { setShowEditConfirmModal(false); openOrderProductPicker("visual"); }} />
               {/* Resumen de cambios detectados */}
               <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80">
@@ -9968,10 +10058,14 @@ export default function PedidosPage() {
                   </span>
                 </div>
 
-                {isLogisticallyRelevantChange(editChangesSummary, logisticsObservation) ? (
+                {isLogisticallyRelevantChange(editChangesSummary, logisticsObservation) || isEditingOtherSellerOrder ? (
                   <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-2 text-[11px] text-emerald-800 font-medium">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>🚚 <strong>Afecta a Logística:</strong> Se notificará automáticamente al grupo de Telegram.</span>
+                    <span>
+                      {isEditingOtherSellerOrder
+                        ? '⚠️ Se notificará automáticamente al grupo de Telegram aclarando que se modificó el pedido de otro/a vendedor/a.'
+                        : <>🚚 <strong>Afecta a Logística:</strong> Se notificará automáticamente al grupo de Telegram.</>}
+                    </span>
                   </div>
                 ) : (
                   <div className="p-2.5 bg-slate-100 rounded-xl border border-slate-200 flex items-center gap-2 text-[11px] text-slate-600 font-medium">
@@ -10042,6 +10136,17 @@ export default function PedidosPage() {
 
             {/* Body */}
             <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {lastModifiedOtherSellerInfo && (
+                <div role="alert" className="p-3.5 bg-amber-50 rounded-2xl border-2 border-amber-300 flex items-start gap-2.5 text-xs text-amber-950">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-black">Se modificó el pedido de otro/a vendedor/a</p>
+                    <p className="text-[11px] font-medium text-amber-900 mt-0.5">
+                      Este pedido pertenece a <strong>{lastModifiedOtherSellerInfo.ownerName}</strong> y fue modificado por <strong>{lastModifiedOtherSellerInfo.modifierName}</strong>.
+                    </p>
+                  </div>
+                </div>
+              )}
               <div className="text-sm text-slate-700">
                   {isLogisticallyRelevant ? (
                     notifiedLogistics ? (

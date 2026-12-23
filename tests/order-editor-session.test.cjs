@@ -4,6 +4,15 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 
+const accessExports = {};
+vm.runInNewContext(
+  ts.transpileModule(fs.readFileSync('src/lib/sellerOrderAccess.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText,
+  { exports: accessExports }
+);
+const { canSellerAccessOrder, JAZMIN_SELLER_ID, LUDMILA_SELLER_IDS, isModifyingOtherSellerOrder, getAccessibleOrderSellerIds } = accessExports;
+
 const source = fs.readFileSync('src/app/vendedores/pedidos/page.tsx', 'utf8');
 const ast = ts.createSourceFile('orders.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let handler;
@@ -29,6 +38,7 @@ async function check({ currentUserId = '', userId = 'jazmin', role = 'seller', s
   const record = stored === undefined ? { id: 'order-1', seller_id: sellerId, status: 'Pendiente' } : stored;
   const open = vm.runInNewContext(opening, {
     currentUserId, role,
+    canSellerAccessOrder,
     captureOrder: order => { state.loadedOrder = order; },
     supabase: { auth: { getUser: async () => {
       if (throws) throw new Error('Network failure');
@@ -125,4 +135,18 @@ test('the current cancelled status prevents editing even if the summary was pend
 test('administrators retain access with a verified session', async () => {
   assert.equal((await check({ role: 'admin', userId: 'admin' })).result, 'allowed');
   assert.equal((await check({ role: 'admin', userId: null })).result, undefined);
+});
+
+test('Jazmín and Ludmila can open each other orders but not third-party sellers', async () => {
+  const ludmilaId = LUDMILA_SELLER_IDS[0];
+  assert.equal((await check({ userId: JAZMIN_SELLER_ID, sellerId: ludmilaId })).result, 'allowed');
+  assert.equal((await check({ userId: ludmilaId, sellerId: JAZMIN_SELLER_ID })).result, 'allowed');
+  assert.equal((await check({ userId: JAZMIN_SELLER_ID, sellerId: 'anabel-id' })).result, undefined);
+  assert.equal((await check({ userId: 'anabel-id', sellerId: JAZMIN_SELLER_ID })).result, undefined);
+  assert.equal(isModifyingOtherSellerOrder(JAZMIN_SELLER_ID, ludmilaId, 'seller'), true);
+  assert.equal(isModifyingOtherSellerOrder(ludmilaId, JAZMIN_SELLER_ID, 'seller'), true);
+  assert.equal(isModifyingOtherSellerOrder(ludmilaId, LUDMILA_SELLER_IDS[1], 'seller'), false);
+  assert.equal(isModifyingOtherSellerOrder('admin-id', ludmilaId, 'admin'), false);
+  assert.deepEqual(Array.from(getAccessibleOrderSellerIds(JAZMIN_SELLER_ID, true)), [JAZMIN_SELLER_ID, ...LUDMILA_SELLER_IDS]);
+  assert.deepEqual(Array.from(getAccessibleOrderSellerIds(JAZMIN_SELLER_ID, false)), [JAZMIN_SELLER_ID]);
 });

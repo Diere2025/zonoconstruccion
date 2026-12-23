@@ -59,3 +59,12 @@ test('mensajes largos mantienen ticket, estados y HTML completo dentro del lími
  const message=f.lib.buildOrderModificationNotice(f.notice);assert.ok(message.length<=4096);assert.match(message,/Ticket #1234/);
  assert.equal((message.match(/<b>/g)||[]).length,(message.match(/<\/b>/g)||[]).length);
 });
+test('aclara cuando se modificó el pedido de otro/a vendedor/a',()=>{
+ const f=fixture();f.notice.new_codes=[];f.notice.details.sellerName='Ludmila Krenz';
+ f.notice.details.modifiedOtherSeller=true;f.notice.details.modifiedByName='Jazmín Sánchez';
+ f.notice.details.changes=['📅 Fecha de Entrega: 2026-12-24 → 2026-12-26'];
+ const message=f.lib.buildOrderModificationNotice(f.notice);
+ assert.match(message,/Se modificó el pedido de otro\/a vendedor\/a/);
+ assert.match(message,/Jazmín Sánchez/);
+ assert.match(message,/Vendedor\/a: Ludmila Krenz/);
+});

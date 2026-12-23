@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const noticeResults: Record<string, {success?: boolean; skipped?: boolean; message?: string}> = {};
   try {
     const body = await req.json();
-    const { action, sellerId, legacyCode, orderId, order, logisticsObservation, cancelReason, sheetStatus } = body as {
+    const { action, sellerId, legacyCode, orderId, order, logisticsObservation, cancelReason, sheetStatus, modifiedByName, modifiedOtherSeller } = body as {
       action?: 'update' | 'cancel';
       sellerId: string;
       legacyCode: string;
@@ -34,6 +34,8 @@ export async function POST(req: NextRequest) {
       logisticsObservation?: string;
       cancelReason?: string;
       sheetStatus?: string;
+      modifiedByName?: string;
+      modifiedOtherSeller?: boolean;
     };
 
     if (!sellerId || !legacyCode) {
@@ -96,8 +98,10 @@ export async function POST(req: NextRequest) {
     resolvedLegacyCode = dbOrder.legacy_code || legacyCode;
     noticeId = typeof body.modificationId === 'string' ? body.modificationId : crypto.randomUUID();
     const monitor = await supabaseAdmin.rpc('start_order_modification_notice', {
-      p_id:noticeId,p_order:dbOrder.id,p_code:resolvedLegacyCode,p_notify:body.notifyLogistics === true,
-      p_details:{clientName:order.clientName,sellerName:order.sellerName,items:(order.items || []).map(item=>({name:item.name,quantity:item.quantity})),
+      p_id:noticeId,p_order:dbOrder.id,p_code:resolvedLegacyCode,p_notify:body.notifyLogistics === true || modifiedOtherSeller === true,
+      p_details:{clientName:order.clientName,sellerName:order.sellerName,
+        ...(modifiedOtherSeller === true ? { modifiedOtherSeller: true, modifiedByName: typeof modifiedByName === 'string' ? modifiedByName : '' } : {}),
+        items:(order.items || []).map(item=>({name:item.name,quantity:item.quantity})),
         changes:Array.isArray(body.changes) ? body.changes.filter((change: unknown)=>typeof change==='string') : [],observation:logisticsObservation || ''}
     });
     if (monitor.error) throw new Error(`No se pudo registrar el seguimiento de la modificación: ${monitor.error.message}`);

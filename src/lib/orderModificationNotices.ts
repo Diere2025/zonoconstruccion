@@ -4,7 +4,7 @@ import { splitOrderCodes } from './orderSync';
 type Notice = {
   id: string; lease: string; original_code: string; code: string; new_codes: string[];
   failures: string[]; telegram_error: string; ticket_id?: string; ticket_number?: number;
-  details: { clientName?: string; sellerName?: string; changes?: string[]; observation?: string;
+  details: { clientName?: string; sellerName?: string; modifiedByName?: string; modifiedOtherSeller?: boolean; changes?: string[]; observation?: string;
     items?: Array<{name: string; quantity: number}> };
   results: Record<string, {success?: boolean; skipped?: boolean; message?: string}>;
 };
@@ -16,6 +16,10 @@ export function buildOrderModificationNotice(notice: Notice): string {
   const title = failed ? '🚨 MODIFICACIÓN CON FALLAS' : notice.new_codes.length ? '⚠️ NUEVO CÓDIGO POR MODIFICACIÓN' : '📝 PEDIDO MODIFICADO';
   const lines = [`<b>${title}</b>`, `Pedido original: <b>${escape(notice.original_code)}</b>`,
     `Cliente: ${escape(notice.details.clientName)}`, `Vendedor/a: ${escape(notice.details.sellerName)}`];
+  if (notice.details.modifiedOtherSeller) {
+    const modifier = notice.details.modifiedByName ? ` por <b>${escape(notice.details.modifiedByName)}</b>` : '';
+    lines.push(`⚠️ <b>Atención:</b> Se modificó el pedido de otro/a vendedor/a (modificado${modifier}).`);
+  }
   const codes = splitOrderCodes(notice.code);
   for (const code of notice.new_codes) {
     const index = codes.indexOf(code);
