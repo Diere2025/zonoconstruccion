@@ -375,7 +375,7 @@ test('Monday includes Saturday and Sunday, even across month boundaries, Sunday 
 test('09:00 runs once per day for Cargas Publi and 10:00 report is disabled', async t => {
   const { default: worker, DailyDelivery } = await import('../workers/zono-meta-balance/index.mjs');
   const wranglerConfig = fs.readFileSync('workers/zono-meta-balance/wrangler.toml', 'utf8');
-  assert.match(wranglerConfig, /crons = \["\*\/5 12 \* \* \*"\]/);
+  assert.match(wranglerConfig, /crons = \["\*\/5 12 \* \* \*", "\*\/5 13 \* \* \*"/);
   assert.doesNotMatch(wranglerConfig, /0 13 \* \* \*/);
   const sent = [];
   const objects = new Map();
@@ -410,7 +410,7 @@ test('09:00 runs once per day for Cargas Publi and 10:00 report is disabled', as
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chat_id, '-5047377786');
   assert.match(sent[0].text, /alias para transferir \$525\.000/);
-  await assert.rejects(run('2026-12-19T13:00:00Z'), /Horario de aviso inválido/);
+  await run('2026-12-19T13:00:00Z'); // Supplier digest slot, no balance report.
   assert.equal(sent.length, 1);
 });
 
