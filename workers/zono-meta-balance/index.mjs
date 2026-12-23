@@ -2,6 +2,7 @@ import { buildRechargeSuggestion, suggestionUnavailable } from '../../src/lib/me
 
 const rechargeChatId = '-5047377786';
 const timezone = 'America/Argentina/Buenos_Aires';
+const defaultClaimsDigestUrl = 'https://erp.zono.com.ar/api/admin/claims/daily-digest';
 
 async function sendTelegram(token, payload) {
   try {
@@ -31,15 +32,62 @@ function canSend(previous, timestamp) {
 export class DailyDelivery {
   constructor(ctx, env) { this.storage = ctx.storage; this.env = env; }
 
+  async handleClaimsDigest(now) {
+    if (!this.env.CLAIMS_DIGEST_SECRET) {
+      return Response.json({ skipped: true, reason: 'secret_not_configured' });
+    }
+    const previous = await this.storage.get('delivery');
+    if (previous?.state === 'sent' || previous?.state === 'skipped') {
+      return Response.json({ skipped: true, state: previous.state });
+    }
+    if (previous?.state === 'attempted' && now.getTime() - previous.at < 240000) {
+      return Response.json({ skipped: true, state: 'attempted' });
+    }
+    const claimed = await this.storage.transaction(async tx => {
+      const current = await tx.get('delivery');
+      if (current?.state === 'sent' || current?.state === 'skipped') return false;
+      if (current?.state === 'attempted' && now.getTime() - current.at < 240000) return false;
+      await tx.put('delivery', { state: 'attempted', at: now.getTime() });
+      return true;
+    });
+    if (!claimed) return Response.json({ skipped: true });
+
+    const endpoint = (this.env.CLAIMS_DIGEST_URL || defaultClaimsDigestUrl).trim();
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-claims-digest-secret': this.env.CLAIMS_DIGEST_SECRET.trim(),
+      },
+      body: JSON.stringify({ dryRun: false, forceIncludeEmpty: false }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.ok !== true) {
+      await this.storage.put('delivery', { state: 'rejected', code: response.status, at: now.getTime() });
+      throw new Error(`Falló el resumen diario de reclamos (HTTP ${response.status}).`);
+    }
+    if (body.sent) {
+      await this.storage.put('delivery', { state: 'sent', messageId: body.messageId, at: now.getTime() });
+      return Response.json({ sent: true, messageId: body.messageId, counts: body.counts });
+    }
+    await this.storage.put('delivery', { state: 'skipped', reason: body.reason || 'nothing_pending', at: now.getTime() });
+    return Response.json({ skipped: true, reason: body.reason || 'nothing_pending', counts: body.counts });
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
+    const now = new Date(Number(url.searchParams.get('at')));
+    if (url.pathname === '/claims-digest') {
+      return this.handleClaimsDigest(now);
+    }
     if (url.pathname !== '/sugerir') {
       return Response.json({ error: 'Aviso deshabilitado.' }, { status: 404 });
     }
     if (!this.env.META_ZONO_ACCESS_TOKEN || !this.env.LOGISTICS_TELEGRAM_BOT_TOKEN) {
       throw new Error('Faltan secretos del Worker.');
     }
-    const now = new Date(Number(url.searchParams.get('at')));
     const previous = await this.storage.get('delivery');
     if (!canSend(previous, now.getTime())) {
       return Response.json({ skipped: true, state: previous.state });
@@ -85,10 +133,32 @@ const worker = {
     }
     const day = `${part('year')}-${part('month')}-${part('day')}`;
     if (new Date(day).getUTCDay() === 0) return;
-    const delivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('sugerir:' + day));
-    const response = await delivery.fetch('https://daily-delivery.internal/sugerir?at=' + scheduled.getTime());
-    if (!response.ok) throw new Error('Falló el aviso de saldo diario.');
-    console.log('Aviso de saldo:', await response.json());
+
+    const tasks = [
+      (async () => {
+        const delivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('sugerir:' + day));
+        const response = await delivery.fetch('https://daily-delivery.internal/sugerir?at=' + scheduled.getTime());
+        if (!response.ok) throw new Error('Falló el aviso de saldo diario.');
+        console.log('Aviso de saldo:', await response.json());
+      })(),
+    ];
+
+    if (env.CLAIMS_DIGEST_SECRET) {
+      tasks.push(
+        (async () => {
+          const claimsDelivery = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('claims-digest:' + day));
+          const response = await claimsDelivery.fetch('https://daily-delivery.internal/claims-digest?at=' + scheduled.getTime());
+          if (!response.ok) throw new Error('Falló el resumen diario de reclamos.');
+          console.log('Resumen diario reclamos:', await response.json());
+        })()
+      );
+    }
+
+    const results = await Promise.allSettled(tasks);
+    const rejected = results.find(r => r.status === 'rejected');
+    if (rejected && rejected.status === 'rejected') {
+      throw rejected.reason;
+    }
   },
 };
 

@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { captureSupportTelegramGroup, handleSupportTelegramCommand } from '@/lib/support/telegram';
 import { buildRechargeReply, buildRechargeSuggestion, buildZonoTelegramReport, zonoAccounts } from '@/lib/metaZonoBalance.mjs';
 import { createMetaServiceClient, extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
+import {
+  buildPostventaDailyDigest,
+  getClaimsTelegramTarget,
+  loadPostventaDigestSnapshot,
+} from '@/lib/postventa/dailyDigest';
 
 export const runtime = 'edge';
 export const dynamic = 'force-dynamic';
@@ -157,6 +162,45 @@ async function captureClaimsTelegramGroup(update: TelegramUpdate): Promise<boole
   return true;
 }
 
+async function handleClaimsDigestCommand(update: TelegramUpdate): Promise<boolean> {
+  const message = update.message;
+  const chat = message?.chat;
+  const text = message?.text?.trim() || '';
+  if (!chat || !['group', 'supergroup'].includes(chat.type || '')) return false;
+  if (!/^\/(?:pendientes|resumen_reclamos|estado_reclamos)(?:@ModificacionesZono_Bot)?\s*$/i.test(text)) {
+    return false;
+  }
+
+  const chatId = String(chat.id || '');
+  const db = createMetaServiceClient();
+  if (!db) return false;
+  const target = await getClaimsTelegramTarget(db);
+  if (!target.chatId || target.chatId !== chatId) return false;
+
+  const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
+  if (!botToken) return false;
+
+  const snapshot = await loadPostventaDigestSnapshot(db);
+  const digest = buildPostventaDailyDigest(snapshot, {
+    now: new Date(),
+    forceIncludeEmpty: true,
+  });
+
+  await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text: digest.html,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      ...(message?.message_id ? { reply_to_message_id: message.message_id } : {}),
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  return true;
+}
+
 async function sendAccountReply(chatId: string, showHistory: boolean, replyToMessageId?: number, rechargeText?: string, grouped = false) {
   const zonoToken = process.env.META_ZONO_ACCESS_TOKEN;
   const botToken = process.env.LOGISTICS_TELEGRAM_BOT_TOKEN;
@@ -224,6 +268,7 @@ export async function POST(request: Request) {
 
   try {
     if (await captureClaimsTelegramGroup(update)) return NextResponse.json({ ok: true });
+    if (await handleClaimsDigestCommand(update)) return NextResponse.json({ ok: true });
   } catch (err) {
     console.warn('[Claims Telegram webhook capture]', err);
   }
