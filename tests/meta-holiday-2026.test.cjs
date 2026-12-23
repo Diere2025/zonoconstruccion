@@ -11,6 +11,11 @@ test('Christmas 2026 alarms pause only enabled campaigns and resume once, retryi
   let account;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const edge = url.pathname.split('/').pop();
+    if (edge === 'permissions') return Response.json({ data: [{ permission: 'ads_management', status: 'granted' }] });
+    if (edge === 'adrules_library') return Response.json({ data: [{
+      id: '55', status: 'ENABLED', execution_spec: { execution_type: 'UNPAUSE' },
+      schedule_spec: { schedule: [{ start_minute: 330, days: [5] }] },
+    }] });
     if (options.method === 'POST') {
       const status = options.body.get('status');
       calls.push([edge, status]);
@@ -45,7 +50,7 @@ test('Christmas 2026 alarms pause only enabled campaigns and resume once, retryi
     assert.deepEqual(calls, []);
     now = alarm;
     await runHoliday(db, 'fake');
-    assert.deepEqual(calls, [['1', 'PAUSED'], ['3', 'PAUSED']]);
+    assert.deepEqual(calls, [['55', 'DISABLED'], ['1', 'PAUSED'], ['3', 'PAUSED']]);
     now = Date.parse('2026-12-26T08:59:59Z');
     await runHoliday(db, 'fake');
     assert.equal(alarm, Date.parse('2026-12-26T09:00:00Z'));
@@ -59,6 +64,6 @@ test('Christmas 2026 alarms pause only enabled campaigns and resume once, retryi
     await runHoliday(db, 'fake');
     now = Date.parse('2027-12-24T20:00:00Z');
     await runHoliday(db, 'fake');
-    assert.deepEqual(calls.slice(2), [['1', 'ACTIVE'], ['1', 'ACTIVE']]);
+    assert.deepEqual(calls.slice(3), [['55', 'ENABLED'], ['1', 'ACTIVE'], ['1', 'ACTIVE']]);
   }
 });

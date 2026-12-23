@@ -66,6 +66,17 @@ export async function armHoliday(storage, token, account) {
   };
 }
 
+async function holdMorningRule(storage, token, account) {
+  if (await storage.get('heldRule')) return;
+  const rules = await list(token, account + '/adrules_library', { fields: 'id,status,execution_spec,schedule_spec' });
+  const morning = rules.filter(r => r.status === 'ENABLED' && r.execution_spec?.execution_type === 'UNPAUSE'
+    && r.schedule_spec?.schedule?.some(s => s.start_minute === 330 && s.days.some(d => d === 5 || d === 6)));
+  if (morning.length !== 1 || !/^\d+$/.test(morning[0].id)) return;
+  const id = morning[0].id;
+  await graph(token, id, {}, 'DISABLED');
+  await storage.put('heldRule', id);
+}
+
 export async function runHoliday(storage, token) {
   const account = await storage.get('holidayAccount');
   const now = Date.now();
@@ -75,6 +86,27 @@ export async function runHoliday(storage, token) {
   // Book the next check before contacting Meta so a network outage cannot lose the restart.
   const pausing = now < resumeAt;
   await storage.setAlarm(pausing ? Math.min(now + 5 * minute, resumeAt) : now + minute);
+  if (pausing && !await storage.get('canManage')) {
+    const permissions = await graph(token, 'me/permissions');
+    if (!permissions.data?.some(p => p.permission === 'ads_management' && p.status === 'granted')) {
+      console.warn('ZONO holiday: missing ads_management', account);
+      return;
+    }
+    await storage.put('canManage', true);
+  }
+  if (pausing && now < resumeAt - 30 * minute) {
+    try { await holdMorningRule(storage, token, account); }
+    catch (e) { console.error('ZONO holiday: morning rule', account, e.message); }
+  }
+  if (!pausing) {
+    const rule = await storage.get('heldRule');
+    if (rule) {
+      try {
+        await graph(token, rule, {}, 'ENABLED');
+        await storage.delete('heldRule');
+      } catch (e) { console.error('ZONO holiday: restore rule', account, e.message); }
+    }
+  }
   const targets = pausing
     ? (await active(token, account)).filter(c => c.status === 'ACTIVE').map(c => c.id)
     : [...(await storage.list({ prefix: 'paused:' })).values()];
@@ -103,7 +135,7 @@ export async function runHoliday(storage, token) {
     }));
   }
   if (pausing && failures) await storage.setAlarm(Math.min(Date.now() + minute, resumeAt));
-  if (!pausing && !failures) {
+  if (!pausing && !failures && !await storage.get('heldRule')) {
     await storage.put('completed', true);
     await storage.deleteAlarm();
   }
