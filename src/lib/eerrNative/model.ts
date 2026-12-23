@@ -49,7 +49,9 @@ export function validateProvisions(value:unknown):Provisions {
 }
 const cents=(x:number)=>{if(!Number.isFinite(x))throw new Error('Importe inválido en la fuente.');return Math.round(x*100);};
 const excluded=new Set(['Recaudación','Cobranza','cobro_pedido','devolucion_reembolso','Proveedores','Proveedores (Deuda)','Movimiento de cuentas','Fondos a rendir','Extracciones','Socios','1.Inicial Caja','Compra de dólares','Cambio de moneda','Ajustes de saldo','Compra de maquinaria','Compra de rodado','Compra de muebles y equipos','Deuda Bancaria','Deuda bancaria']);
+export const SCRAP_RECOVERY_CATEGORY = 'Otros ingresos / recupero de scrap';
 export type CurrencyExchangeResult = { id: string; day: string; code: string; concept: string; amountArs: number; category?: string };
+export type ScrapRecoveryIncome = { id: string; day: string; reference: string; supplierName: string; amount: number; currency: string; note: string };
 
 export type ResolvedExchangeAccounting = {
  effectiveStatus: ExchangeStatus;
@@ -305,7 +307,7 @@ export function resolveExchangeAccounting(
  };
 }
 
-export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={},exchangeContexts:ReadonlyMap<string,LinkedExchangeContext>=new Map(),pureReturns:PureReturnImpact[]=[]) {
+export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={},exchangeContexts:ReadonlyMap<string,LinkedExchangeContext>=new Map(),pureReturns:PureReturnImpact[]=[],scrapRecoveries:ScrapRecoveryIncome[]=[]) {
  const fromPayroll=(category:string)=>Object.hasOwn(payroll,category);
  const monthlyCosts={...provisions};
  for(const [category,amount] of Object.entries(payroll)){
@@ -560,6 +562,27 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
    entries.push({day:fx.day,kind:'expense',category,amount:amount/100,reference:fx.code,source:'Compra / Venta de Moneda Extranjera',note:fx.concept});
   }
  }
+ for (const scrap of scrapRecoveries) {
+  const d = daily.get(scrap.day);
+  if (!d) continue;
+  if (scrap.currency && scrap.currency !== 'ARS') {
+   issues.push({reference:scrap.reference,reason:'Recupero de scrap en moneda distinta de ARS: requiere conversión documentada.'});
+   continue;
+  }
+  if (!Number.isFinite(scrap.amount) || scrap.amount <= 0) continue;
+  const amount = cents(scrap.amount);
+  if (!amount) continue;
+  d.otherIncome += amount;
+  entries.push({
+   day:scrap.day,
+   kind:'other-income',
+   category:SCRAP_RECOVERY_CATEGORY,
+   amount:amount/100,
+   reference:scrap.reference,
+   source:scrap.supplierName ? `Nota de crédito proveedor · ${scrap.supplierName}` : 'Nota de crédito proveedor (recupero de scrap)',
+   note:scrap.note || 'Compensación / recupero de scrap',
+  });
+ }
  const workingDays = period(month, p.end).days.filter(day => new Date(day + 'T00:00:00Z').getUTCDay() !== 0);
  const workingDaysThroughCutoff = workingDays.filter(day => day <= p.cutoff);
  for(const [category,v] of Object.entries(monthlyCosts)){
@@ -580,7 +603,8 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  const totals={revenue:sum('revenue')/100,cmv:sum('cmv')/100,expenses:sum('expenses')/100,otherIncome:sum('otherIncome')/100,result:hasIssues?null:identifiedBalance,identifiedBalance};
  const hasFxLoss = entries.some(e => e.kind === 'expense' && e.category === fxDiffCategory);
  const groups=[...expenseCategories,tiktokCategory,...(hasFxLoss?[fxDiffCategory]:[])].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:fromPayroll(category)?'Liquidación de sueldos':category===fxDiffCategory?'Diferencia de cambio':category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
- return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,returns,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye de lunes a sábado hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Los cambios y devoluciones acreditan el costo restituido o recupero según el destino y responsable de la mercadería devuelta.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
+ const hasScrapRecovery = entries.some(e => e.kind === 'other-income' && e.category === SCRAP_RECOVERY_CATEGORY);
+ return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,returns,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye de lunes a sábado hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),...(hasScrapRecovery?['Las notas de crédito de proveedores marcadas como recupero de scrap se imputan automáticamente en «Otros ingresos / recupero de scrap» por su importe neto sin IVA.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Los cambios y devoluciones acreditan el costo restituido o recupero según el destino y responsable de la mercadería devuelta.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
 }
 
 /** Chart values retain identified amounts even when the full result is pending. */

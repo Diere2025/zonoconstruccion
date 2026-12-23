@@ -122,3 +122,29 @@ test('historical CAMB without return_items surfaces delivery_detail, condition h
  assert.equal(ret.context.detailHint.suggestedStatus,'restocked');
  assert.equal(ret.context.detailHint.suggestFullRestoredCost,true);
 });
+test('supplier scrap recovery credit notes flow automatically into EERR API using net amount and skipping voided bills',async()=>{
+ const a=api({
+  fixtures:{
+   supplier_service_documents:[
+    {
+     bill_id:'b1',document_type:'Nota de Crédito',description:'Canje scrap 400kg',eerr_impact:'scrap_recovery',eerr_amount:320000,
+     bill:{id:'b1',number:'Nota de Crédito · SCRAP-0001',bill_date:'2026-10-08',currency:'ARS',declared_total:387200,status:'Conciliado',supplier:{name:'Proveedor Scrap'}},
+    },
+    {
+     bill_id:'b2',document_type:'Nota de Crédito',description:'Anulada',eerr_impact:'scrap_recovery',eerr_amount:50000,
+     bill:{id:'b2',number:'Nota de Crédito · SCRAP-0002',bill_date:'2026-10-09',currency:'ARS',declared_total:50000,status:'Anulado',supplier:{name:'Proveedor Scrap'}},
+    },
+   ],
+  },
+ });
+ const res=await a.GET(request());
+ assert.equal(res.status,200);
+ const body=await res.json();
+ assert.equal(body.totals.otherIncome,320000);
+ assert.equal(body.totals.result,320000);
+ const entry=body.entries.find(e=>e.category==='Otros ingresos / recupero de scrap');
+ assert.ok(entry);
+ assert.equal(entry.reference,'NC SCRAP-0001');
+ assert.equal(entry.amount,320000);
+ assert.match(entry.source,/Proveedor Scrap/);
+});

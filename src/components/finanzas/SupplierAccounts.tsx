@@ -10,7 +10,7 @@ import SupplierPaymentDetail from './SupplierPaymentDetail';
 import SupplierPayables from './SupplierPayables';
 import SupplierOpeningDetail from './SupplierOpeningDetail';
 import SupplierOpeningApplications from './SupplierOpeningApplications';
-import SupplierServices from './SupplierServices';
+import SupplierServices,{type ScrapCreditPrefill} from './SupplierServices';
 import SupplierRecordedHistory from './SupplierRecordedHistory';
 import OperationEditor from './operations/OperationEditor';
 import SupplierCutover from './SupplierCutover';
@@ -34,9 +34,24 @@ const input = 'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm bg-wh
 const extensionsEnabled=process.env.NEXT_PUBLIC_SUPPLIER_CC_EXTENSIONS!=='0';
 const pilotSuppliers=(process.env.NEXT_PUBLIC_SUPPLIER_CC_PILOT_IDS||'').split(',').map(id=>id.trim()).filter(Boolean);
 
-function SupplierSection({title,children}:{title:string;children:ReactNode}) {
-  const [open,setOpen]=useState(false);
-  return <details className="rounded-lg border [&[open]>summary>svg]:rotate-180" onToggle={e=>setOpen(e.currentTarget.open)}>
+type PendingScrapItem={
+  receptionId:string;
+  purchaseId:string;
+  supplierId:string;
+  supplierName:string;
+  deliverySlipNumber:string;
+  receptionDate:string;
+  currency:'ARS'|'USD';
+  amount:number;
+  pendingAmount:number;
+  ocCodes:string;
+  notes:string;
+};
+
+function SupplierSection({title,children,forceOpen}:{title:string;children:ReactNode;forceOpen?:boolean}) {
+  const [open,setOpen]=useState(Boolean(forceOpen));
+  useEffect(()=>{if(forceOpen)setOpen(true);},[forceOpen]);
+  return <details open={open} className="rounded-lg border [&[open]>summary>svg]:rotate-180" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-sm font-medium">
       {title}<ChevronDown aria-hidden="true" className="h-4 w-4"/>
     </summary>
@@ -75,6 +90,8 @@ export default function SupplierAccounts() {
   const [paying,setPaying]=useState<{supplierId:string;purchaseId?:string;amount?:string;currency?:string}|null>(null);
   const [viewingPayment,setViewingPayment]=useState<{id:string;code:string}|null>(null);
   const [revision,setRevision]=useState(0);
+  const [scrapPending,setScrapPending]=useState<PendingScrapItem[]>([]);
+  const [scrapPrefill,setScrapPrefill]=useState<ScrapCreditPrefill|null>(null);
   const activeSupplier=useRef(supplierId);activeSupplier.current=supplierId;
   const periodParams={...(from?{from}:{}),...(to?{to}:{})};
   const ledgerParams=new URLSearchParams({supplierId,view:mode,currency,page:String(page),q:search,...periodParams}).toString();
@@ -93,10 +110,19 @@ export default function SupplierAccounts() {
       }
     } finally {if(sequence===summaryRequest.current&&activeCutoff.current===to)setLoading(false);}
   }, [api,to]);
+  const loadScrapPending = useCallback(async () => {
+    try {
+      const res = await api('/api/admin/supplier-accounts?view=scrapPending');
+      setScrapPending(Array.isArray(res?.items) ? res.items : []);
+    } catch {
+      // Non-blocking: do not disrupt supplier ledger if migration is not yet applied
+    }
+  }, [api]);
   useEffect(() => { let active = true;
     loadSummary().catch(e => { if (active) setError(e.message); });
+    void loadScrapPending();
     return () => { active = false; };
-  }, [loadSummary]);
+  }, [loadSummary, loadScrapPending]);
   useEffect(() => {
     if(entryQuery===search)return;
     const timer=setTimeout(()=>{setSearch(entryQuery);setPage(0);},250);
@@ -112,11 +138,24 @@ export default function SupplierAccounts() {
     return ()=>{active=false;};
   },[api,supplierId,ledgerParams,requestKey]);
 
-  function selectSupplier(id:string) {
-    if(id===supplierId)return;
+  function selectSupplier(id:string, initialTab:SupplierTab='statement') {
+    if(id===supplierId){setTab(initialTab);return;}
     setSupplierId(id);setDetail(null);setChoice(null);setViewingPayment(null);setPaying(null);setEditStart(false);setError('');setLedgerError('');
-    setLedgerLoading(!!id);setPage(0);setEntryQuery('');setSearch('');setTab('statement');setMode('current');
+    setLedgerLoading(!!id);setPage(0);setEntryQuery('');setSearch('');setTab(initialTab);setMode('current');
     setStartDate(treasuryToday());setOpeningArs('0');setOpeningUsd('0');setStartNotes('');
+  }
+  function openScrapCreditForm(item:PendingScrapItem) {
+    setScrapPrefill({
+      key:`${item.receptionId}:${Date.now()}`,
+      receptionId:item.receptionId,
+      purchaseId:item.purchaseId,
+      deliverySlipNumber:item.deliverySlipNumber,
+      receptionDate:item.receptionDate,
+      currency:item.currency,
+      amount:item.amount,
+      notes:item.notes,
+    });
+    selectSupplier(item.supplierId,'tools');
   }
   function editOpening(start:AccountStart|null) {
     setStartDate(start?.start_date||treasuryToday());
@@ -125,7 +164,7 @@ export default function SupplierAccounts() {
   }
   async function refreshSupplier(id:string) {
     if(activeSupplier.current===id)setRevision(v=>v+1);
-    await loadSummary();
+    await Promise.all([loadSummary(), loadScrapPending()]);
   }
 
   async function mutate(body: object) {
@@ -176,7 +215,41 @@ export default function SupplierAccounts() {
       {(!supplierId||tab==='statement')&&<SupplierAccountExport params={exportParams.toString()} filters={{supplier:selected?.name,from,to,currency,view:mode,query:search,dashboard:dashboardView}}
         disabled={supplierId?changingLedger||!detail||!!ledgerError:loading||summaryCutoff!==to}/>}
     </div>
-    {supplierId&&<button type="button" onClick={()=>selectSupplier('')} className="text-sm text-brand-700 underline">Volver al estado general</button>}
+    {supplierId&&<button type="button" onClick={()=>{setScrapPrefill(null);selectSupplier('');}} className="text-sm text-brand-700 underline">Volver al estado general</button>}
+    {(()=>{
+      const visiblePending=supplierId?scrapPending.filter(item=>item.supplierId===supplierId):scrapPending;
+      if(!visiblePending.length)return null;
+      return <section aria-label="Pendientes de Nota de Crédito por canje de scrap" className="rounded-xl border border-violet-200 bg-violet-50/70 p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-bold text-violet-950">Pendientes de Nota de Crédito por canje de scrap ({visiblePending.length})</h4>
+            <p className="text-xs text-violet-900">Recepciones marcadas por Compras como mercadería por entrega de scrap. Cargá la Nota de Crédito para cancelar la cuenta corriente e imputar automáticamente el recupero en el EERR.</p>
+          </div>
+        </div>
+        <div className="space-y-2">
+          {visiblePending.map(item=><div key={item.receptionId} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-violet-200 bg-white px-3 py-2.5 text-xs">
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-semibold text-slate-900">
+                {!supplierId&&<span className="text-violet-900">{item.supplierName} · </span>}
+                Remito {item.deliverySlipNumber||item.receptionId.slice(0,8).toUpperCase()} · {item.receptionDate?displayReportDate(item.receptionDate):'Sin fecha'}
+                {item.ocCodes&&<span className="font-normal text-slate-600"> · {item.ocCodes}</span>}
+              </p>
+              <p className="text-slate-600">
+                Importe recepción: <strong className="text-slate-900">{money(item.amount,item.currency)}</strong>
+                {item.pendingAmount>0&&<span> · Pendiente: {money(item.pendingAmount,item.currency)}</span>}
+                {item.notes&&<span> · {item.notes}</span>}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link className="text-xs text-brand-700 underline" target="_blank" rel="noopener noreferrer" href={`/admin/compras?tab=receptions&reception=${item.receptionId}`}>Ver recepción ↗</Link>
+              <button type="button" onClick={()=>openScrapCreditForm(item)} className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800">
+                Cargar Nota de Crédito
+              </button>
+            </div>
+          </div>)}
+        </div>
+      </section>;
+    })()}
     {!supplierId
       ? (loading||summaryCutoff!==to)&&!error?<p role="status" className="p-6 text-sm text-slate-500">Cargando estado general…</p>
         : summaryCutoff===to&&<SupplierAccountsDashboard suppliers={suppliers} to={to} view={dashboardView} onViewChange={setDashboardView} months={inactivityMonths}
@@ -249,7 +322,7 @@ export default function SupplierAccounts() {
                 <SupplierSection title="Composición del saldo inicial"><SupplierOpeningDetail supplierId={supplierId} revision={revision}/></SupplierSection>
                 <SupplierSection title="Aplicar pagos y créditos a apertura"><SupplierOpeningApplications supplierId={supplierId} revision={revision} onChanged={()=>refreshSupplier(supplierId)}/></SupplierSection>
               </>}
-              <SupplierSection title="Servicios y ajustes sin recepción"><SupplierServices supplierId={supplierId} onChanged={()=>refreshSupplier(supplierId)}/></SupplierSection>
+              <SupplierSection title="Servicios y ajustes sin recepción" forceOpen={Boolean(scrapPrefill)}><SupplierServices supplierId={supplierId} prefill={scrapPrefill} onPrefillConsumed={()=>setScrapPrefill(null)} onOpenApplications={()=>setTab('payments')} onChanged={()=>refreshSupplier(supplierId)}/></SupplierSection>
               <SupplierSection title="Estado registrado a fecha"><SupplierRecordedHistory supplierId={supplierId}/></SupplierSection>
               <SupplierSection title="Puesta al día desde planilla"><SupplierCutover supplierId={supplierId} onChanged={()=>refreshSupplier(supplierId)}/></SupplierSection>
               <SupplierSection title="Sincronización de recepciones"><SupplierSheetQueue supplierId={supplierId}/></SupplierSection>

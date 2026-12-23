@@ -4,7 +4,7 @@ import {costDatabase,readCosts} from '@/lib/costs/server';
 import {GET as marginReport} from '../../rentabilidad-diaria/route';
 import {partnerAssignments} from '@/lib/financialOperations/partnerReporting';
 import {readBatches} from '@/lib/financialOperations/readBatches';
-import {buildReport,displayDate,localToday,localYesterday,period,validateProvisions,type CurrencyExchangeResult,type Movement,type Sale} from '@/lib/eerrNative/model';
+import {buildReport,displayDate,localToday,localYesterday,period,validateProvisions,type CurrencyExchangeResult,type Movement,type Sale,type ScrapRecoveryIncome} from '@/lib/eerrNative/model';
 import {analyzeExchangeDetail,validateExchangeReview,type ExchangeReview,type FactoryDisposition,type FaultResponsibility,type LinkedExchangeContext,type LinkedReturnedItem,type PureReturnImpact} from '@/lib/eerrNative/exchanges';
 import {metaCostStart} from '@/lib/eerrNative/advertising';
 import {readAdvertising} from '@/lib/eerrNative/advertisingServer';
@@ -158,9 +158,48 @@ type ExchangeOrderDetailRow = {
     }
     return list;
   };
+  const fetchScrapRecoveries=async()=>{
+    const list:ScrapRecoveryIncome[]=[];
+    for(let offset=0;;offset+=500){
+      const r=await db.from('supplier_service_documents')
+        .select('bill_id,document_type,description,eerr_impact,eerr_amount,bill:supplier_bills!inner(id,number,bill_date,currency,declared_total,status,supplier:suppliers(name))')
+        .eq('document_type','Nota de Crédito')
+        .eq('eerr_impact','scrap_recovery')
+        .eq('bill.status','Conciliado')
+        .gte('bill.bill_date',p.start)
+        .lte('bill.bill_date',p.cutoff)
+        .order('bill_id')
+        .range(offset,offset+499);
+      if(r.error){
+        if(['42P01','PGRST205','42703'].includes(r.error.code||''))break;
+        throw new Error(r.error.message);
+      }
+      for(const row of r.data||[]){
+        const bill=Array.isArray(row.bill)?row.bill[0]:row.bill;
+        if(!bill||bill.status!=='Conciliado')continue;
+        const day=String(bill.bill_date||'');
+        if(!day||day<p.start||day>p.cutoff)continue;
+        const supplier=Array.isArray(bill.supplier)?bill.supplier[0]:bill.supplier;
+        const amount=Number(row.eerr_amount??bill.declared_total??0);
+        if(!Number.isFinite(amount)||amount<=0)continue;
+        const cleanNumber=String(bill.number||'').replace(/^Nota de Crédito\s*·\s*/i,'').trim()||String(bill.id||'').slice(0,8);
+        list.push({
+          id:String(row.bill_id),
+          day,
+          reference:`NC ${cleanNumber}`,
+          supplierName:String(supplier?.name||'').trim(),
+          amount,
+          currency:String(bill.currency||'ARS'),
+          note:String(row.description||'').trim()||'Recupero de scrap',
+        });
+      }
+      if((r.data||[]).length<500)break;
+    }
+    return list;
+  };
 
   // Wave 1: run all independent data sources in parallel
-  const [marginResponse,config,advertising,raw,payroll,exchangeResults,compMovements]=await Promise.all([
+  const [marginResponse,config,advertising,raw,payroll,exchangeResults,compMovements,scrapRecoveries]=await Promise.all([
     marginReport(new Request(marginUrl,{headers:request.headers})),
     db.from('eerr_monthly_provisions').select('provisions,version,updated_at').eq('month',p.start).maybeSingle(),
     p.start>=metaCostStart?readAdvertising(db,request,p.days):undefined,
@@ -168,6 +207,7 @@ type ExchangeOrderDetailRow = {
     db.from('payroll_months').select('costs,closed').eq('month',p.month).maybeSingle(),
     fetchFxOps(),
     fetchCompOps(),
+    fetchScrapRecoveries(),
   ]);
   const margin=await marginResponse.json();if(!marginResponse.ok)throw new Error(margin.error||'No se pudo leer rentabilidad.');
   const missingMigration=!!config.error&&['42P01','PGRST205'].includes(config.error.code);if(config.error&&!missingMigration)throw new Error(config.error.message);
@@ -553,7 +593,7 @@ type ExchangeOrderDetailRow = {
   });
   movements.push(...compMovements);
   const provisions=validateProvisions(config.data?.provisions||{});
-  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults,payroll.data?.closed?payroll.data.costs:{},exchangeContexts,pureReturns);
+  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults,payroll.data?.closed?payroll.data.costs:{},exchangeContexts,pureReturns,scrapRecoveries);
   if(missingPayroll)report.notices.push('El módulo de sueldos aún no está instalado. Se mantienen las precargas y los movimientos.');
   else if(payroll.data?.closed===false)report.notices.push('Hay una liquidación en borrador. El EERR usa las precargas y los movimientos hasta que confirmes el período.');
   const allExclusions=(margin.exclusions||[]) as {code:string;reason:string;scope:string;affectsResult?:boolean}[];

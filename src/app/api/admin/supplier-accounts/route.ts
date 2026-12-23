@@ -41,10 +41,115 @@ const failure = (error: unknown, status = 500) => {
 
 const invalidAccountRequest = (message:string) => Object.assign(new Error(message),{status:400});
 
+async function readPendingScrapReceptions(db: SupabaseClient, supplierId?: string | null) {
+  let recQuery = db
+    .from('purchase_receptions')
+    .select('id, supplier_id, delivery_slip_number, reception_date, currency, notes, is_scrap_exchange, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_orders(purchase_orders(oc_code))')
+    .eq('is_scrap_exchange', true)
+    .order('reception_date', { ascending: false })
+    .order('id');
+  if (supplierId) recQuery = recQuery.eq('supplier_id', supplierId);
+  let receptions: any[] = [];
+  try {
+    receptions = await allRows<any>(recQuery);
+  } catch (err: any) {
+    if (['42P01', '42703', 'PGRST205'].includes(err?.code || '')) return [];
+    throw err;
+  }
+  if (!receptions.length) return [];
+
+  const recIds = receptions.map(r => r.id);
+  const purchases: any[] = [];
+  for (let i = 0; i < recIds.length; i += 200) {
+    const chunk = recIds.slice(i, i + 200);
+    const { data, error } = await db
+      .from('supplier_purchases')
+      .select('id, supplier_id, purchase_reception_id, invoice_number, total_amount, paid_amount, credit_applied_amount, currency, status, document_type')
+      .in('purchase_reception_id', chunk)
+      .neq('status', 'Anulado')
+      .neq('document_type', 'Nota de Crédito');
+    if (error) throw error;
+    purchases.push(...(data || []));
+  }
+  const purchaseByReception = new Map<string, any>();
+  for (const p of purchases) {
+    if (p.purchase_reception_id && !purchaseByReception.has(p.purchase_reception_id)) {
+      purchaseByReception.set(p.purchase_reception_id, p);
+    }
+  }
+  const purchaseIds = [...new Set(purchases.map(p => p.id))];
+  const coveredPurchaseIds = new Set<string>();
+  for (let i = 0; i < purchaseIds.length; i += 200) {
+    const chunk = purchaseIds.slice(i, i + 200);
+    const { data, error } = await db
+      .from('supplier_service_documents')
+      .select('linked_purchase_id, document_type, bill:supplier_bills!inner(status)')
+      .eq('document_type', 'Nota de Crédito')
+      .in('linked_purchase_id', chunk);
+    if (error && !['42P01', '42703', 'PGRST205'].includes(error.code || '')) throw error;
+    for (const row of data || []) {
+      const bill = Array.isArray((row as any).bill) ? (row as any).bill[0] : (row as any).bill;
+      if (bill && bill.status !== 'Anulado' && row.linked_purchase_id) {
+        coveredPurchaseIds.add(row.linked_purchase_id);
+      }
+    }
+  }
+
+  const fmtDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const items: Array<{
+    receptionId: string;
+    purchaseId: string;
+    supplierId: string;
+    supplierName: string;
+    deliverySlipNumber: string;
+    receptionDate: string;
+    currency: 'ARS' | 'USD';
+    amount: number;
+    pendingAmount: number;
+    ocCodes: string;
+    notes: string;
+  }> = [];
+
+  for (const rec of receptions) {
+    const purchase = purchaseByReception.get(rec.id);
+    if (!purchase || coveredPurchaseIds.has(purchase.id)) continue;
+    const total = Number(purchase.total_amount || 0);
+    const applied = Number(purchase.paid_amount || 0) + Number(purchase.credit_applied_amount || 0);
+    const pendingAmount = Math.max(0, Math.round((total - applied) * 100) / 100);
+    const codes = new Set<string>();
+    const mainPo = Array.isArray(rec.purchase_orders) ? rec.purchase_orders[0] : rec.purchase_orders;
+    if (mainPo?.oc_code) codes.add(mainPo.oc_code);
+    for (const link of rec.purchase_reception_orders || []) {
+      const po = Array.isArray(link.purchase_orders) ? link.purchase_orders[0] : link.purchase_orders;
+      if (po?.oc_code) codes.add(po.oc_code);
+    }
+    const supplier = Array.isArray(rec.supplier) ? rec.supplier[0] : rec.supplier;
+    const recDate = rec.reception_date ? fmtDay.format(new Date(rec.reception_date)) : '';
+    items.push({
+      receptionId: rec.id,
+      purchaseId: purchase.id,
+      supplierId: rec.supplier_id,
+      supplierName: String(supplier?.name || 'Proveedor'),
+      deliverySlipNumber: String(rec.delivery_slip_number || purchase.invoice_number || '').trim(),
+      receptionDate: recDate,
+      currency: purchase.currency === 'USD' ? 'USD' : 'ARS',
+      amount: Math.round(total * 100) / 100,
+      pendingAmount,
+      ocCodes: [...codes].join(', '),
+      notes: String(rec.notes || '').trim(),
+    });
+  }
+  return items;
+}
+
 async function readAccounts(db: SupabaseClient, params: URLSearchParams) {
     const supplierId = params.get('supplierId');
     const from = params.get('from') || undefined, to = params.get('to') || undefined;
     if ((from && !isAccountDate(from)) || (to && !isAccountDate(to)) || (from && to && from > to)) throw invalidAccountRequest('Período de cuenta corriente inválido.');
+    if (params.get('view') === 'scrapPending') {
+      if (supplierId && !isUuid(supplierId)) throw invalidAccountRequest('Proveedor inválido.');
+      return { items: await readPendingScrapReceptions(db, supplierId) };
+    }
     if (!supplierId) {
       if(params.get('view')==='dashboard'){
         const [suppliers,settings]=await Promise.all([
@@ -185,6 +290,11 @@ export async function POST(request: Request) {
         p_notes: String(body.notes || ''), p_items: body.items, p_user: user.id
       });
       if (error) throw error;
+      if (typeof body.scrapExchange === 'boolean') {
+        const recId = String(data || body.id);
+        const flagRes = await db.from('purchase_receptions').update({ is_scrap_exchange: body.scrapExchange }).eq('id', recId);
+        if (flagRes.error && !['42703', 'PGRST204'].includes(flagRes.error.code || '')) throw flagRes.error;
+      }
 
       let sheetSynced = false;
       let sheetSyncWarning: string | null = null;
@@ -220,6 +330,10 @@ export async function POST(request: Request) {
         p_reason: String(body.reason || '')
       });
       if (error) throw error;
+      if (typeof body.scrapExchange === 'boolean') {
+        const flagRes = await db.from('purchase_receptions').update({ is_scrap_exchange: body.scrapExchange }).eq('id', body.id);
+        if (flagRes.error && !['42703', 'PGRST204'].includes(flagRes.error.code || '')) throw flagRes.error;
+      }
 
       let sheetSynced = false;
       let sheetSyncWarning: string | null = null;

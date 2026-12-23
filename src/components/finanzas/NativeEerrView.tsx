@@ -176,6 +176,7 @@ export default function NativeEerrView(){
      <ul className="list-disc space-y-1 pl-5">{data.notices.map(note => <li key={note}>{note}</li>)}</ul>
      <p>{data.advertising?'El consumo de Meta toma el costo y el fee de las recargas utilizadas. Los consumos de Redot se clasifican según su destino.':'Publicidad toma movimientos de caja o la precarga mensual del período.'}</p>
      <p>Las comisiones por pagos con tarjeta vía Payway se registran como «PAYNORTH - Fee» en «Costo Financiera», con la fecha del movimiento de caja.</p>
+     <p>Las notas de crédito de proveedores marcadas como recupero de scrap en Cuentas Corrientes se suman automáticamente en «Otros ingresos / recupero de scrap» por su importe neto sin IVA.</p>
      {data.migrationNotice && <p className="font-medium">{data.migrationNotice}</p>}
      {data.totals.result===null&&<p>Resultado parcial calculado con los importes identificados. Quedan {data.issues.length} incidencias por conciliar.{data.missingCosts>0&&` Hay ${data.missingCosts} pedidos con CMV incompleto.`}</p>}
     </div>
@@ -257,7 +258,7 @@ export default function NativeEerrView(){
 
    <section {...panelProps('daily')} className="space-y-4">
    <NativeEerrCharts days={data.days} partial={data.totals.result===null}/>
-    <h2 className="mb-3 font-semibold">Resultado diario</h2><div className="overflow-x-auto"><table className="mt-3 w-full text-sm"><thead><tr><th className="text-left">Fecha</th><th>Ventas</th><th>CMV identificado</th><th>Gastos</th><th>Rendimientos</th><th>Saldo diario identificado</th></tr></thead><tbody>{data.days.map(d=><tr key={d.day} className="border-b text-right"><td className="py-2 text-left">{displayDate(d.day)}</td><td>{money(d.revenue)}</td><td>{money(d.cmv)}</td><td>{money(d.expenses)}</td><td>{money(d.otherIncome)}</td><td>{money(d.result)}</td></tr>)}</tbody></table></div>
+    <h2 className="mb-3 font-semibold">Resultado diario</h2><div className="overflow-x-auto"><table className="mt-3 w-full text-sm"><thead><tr><th className="text-left">Fecha</th><th>Ventas</th><th>CMV identificado</th><th>Gastos</th><th>Otros ingresos</th><th>Saldo diario identificado</th></tr></thead><tbody>{data.days.map(d=><tr key={d.day} className="border-b text-right"><td className="py-2 text-left">{displayDate(d.day)}</td><td>{money(d.revenue)}</td><td>{money(d.cmv)}</td><td>{money(d.expenses)}</td><td>{money(d.otherIncome)}</td><td>{money(d.result)}</td></tr>)}</tbody></table></div>
    </section>
 
    <section {...panelProps('included')}>

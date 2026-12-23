@@ -464,6 +464,7 @@ export default function ComprasAdminPage() {
   const [editRecReason, setEditRecReason] = useState("");
   const [editRecUpdateStock, setEditRecUpdateStock] = useState(false);
   const [editRecAlignPO, setEditRecAlignPO] = useState(false);
+  const [editRecScrapExchange, setEditRecScrapExchange] = useState(false);
   const [editRecItems, setEditRecItems] = useState<any[]>([]);
   const [editRecError, setEditRecError] = useState("");
 
@@ -529,6 +530,7 @@ export default function ComprasAdminPage() {
   const [receptionItems, setReceptionItems] = useState<any[]>([]); // { poItemId, productId, productName, quantityOrdered, quantityReceivedPrior, quantityReceivedNew, unitCost }
   const [receptionUpdateStock, setReceptionUpdateStock] = useState(false);
   const [receptionAlignPO, setReceptionAlignPO] = useState(false);
+  const [receptionScrapExchange, setReceptionScrapExchange] = useState(false);
 
   // Importer States
   // --- Purchase Calculator States ---
@@ -1083,7 +1085,7 @@ export default function ComprasAdminPage() {
           .order("oc_code", { ascending: false, nullsFirst: false }),
         supabase
           .from("purchase_receptions")
-          .select("id, reception_date, supplier_id, delivery_slip_number, purchase_order_id, notes, created_at, created_by, impacts_stock, currency, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(purchase_order_items(purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))")
+          .select("id, reception_date, supplier_id, delivery_slip_number, purchase_order_id, notes, created_at, created_by, impacts_stock, is_scrap_exchange, currency, supplier:suppliers(name), purchase_orders!purchase_receptions_purchase_order_id_fkey(oc_code), purchase_reception_items(purchase_order_items(purchase_orders(oc_code))), purchase_reception_orders(purchase_order_id, purchase_orders(oc_code))")
           .order("reception_date", { ascending: false, nullsFirst: false }),
         supabase
           .from("cash_registers")
@@ -2098,7 +2100,7 @@ export default function ComprasAdminPage() {
       if (orders.some(po => !items.some(item => item.poId === po.id))) { alert('Alguna OC ya no tiene cantidades pendientes. Actualizá el listado.'); return; }
       setReceptionSupplierId(orders[0].supplier_id); setModalSupplierSearchText(orders[0].supplier?.name || '');
       setReceptionSlipNumber(''); setReceptionNotes('Recepción de ' + orders.map(po => po.oc_code).join(', '));
-      setReceptionPOIds(orders.map(po => po.id)); setModalOCSearchText(''); setReceptionAlignPO(false); setReceptionItems(items);
+      setReceptionPOIds(orders.map(po => po.id)); setModalOCSearchText(''); setReceptionAlignPO(false); setReceptionScrapExchange(false); setReceptionItems(items);
       setShowNewReceptionModal(true);
     } catch (error: any) { alert('Error al cargar las OCs: ' + error.message); }
     finally { receptionOrderLoading.current = false; setReceptionOrdersLoading(false); }
@@ -2175,6 +2177,7 @@ export default function ComprasAdminPage() {
     setEditRecReason("");
     setEditRecUpdateStock(rec.impacts_stock !== false);
     setEditRecAlignPO(false);
+    setEditRecScrapExchange(Boolean(rec.is_scrap_exchange));
     setEditRecError("");
     setEditRecItems([]);
     setShowEditReceptionModal(true);
@@ -2242,6 +2245,7 @@ export default function ComprasAdminPage() {
           currency: editRecCurrency,
           stock: editRecUpdateStock,
           close: editRecAlignPO,
+          scrapExchange: editRecScrapExchange,
           notes: editRecNotes,
           reason: editRecReason,
           items: activeItems.map(i => ({
@@ -2302,7 +2306,7 @@ export default function ComprasAdminPage() {
         const resData: any = await receiptApi.current('/api/admin/supplier-accounts', { method: 'POST', body: JSON.stringify({
           action: 'receipt', id: receiptRequestId.current, supplierId: receptionSupplierId,
           poIds: receptionPOIds, slip: receptionSlipNumber, date: receptionDate, currency: receptionCurrency,
-          stock: receptionUpdateStock, close: receptionAlignPO, notes: receptionNotes,
+          stock: receptionUpdateStock, close: receptionAlignPO, scrapExchange: receptionScrapExchange, notes: receptionNotes,
           items: activeItems.map(i => ({ poItemId: i.poItemId || null, productId: i.productId || null,
             productName: i.productName, quantity: i.quantityReceivedNew, unitCost: i.unitCost }))
         }) });
@@ -2319,11 +2323,11 @@ export default function ComprasAdminPage() {
         try { await receiptApi.current('/api/admin/supplier-receipt-files', {method: 'POST', body: form}); }
         catch (error: any) { throw new Error('La recepción y la deuda ya están guardadas. No se pudieron adjuntar los archivos: ' + error.message + ' Podés reintentar sin duplicar la recepción.'); }
       }
-      alert("Recepción y deuda registradas." + (receptionUpdateStock ? " Se incrementó el stock físico." : " Sin modificar stock físico.") + sheetNotice);
+      alert("Recepción y deuda registradas." + (receptionUpdateStock ? " Se incrementó el stock físico." : " Sin modificar stock físico.") + (receptionScrapExchange ? " Quedó marcada como pendiente de Nota de Crédito por scrap en Tesorería." : "") + sheetNotice);
       setShowNewReceptionModal(false);
       setSelectedReceiptPOIds([]);
       setReceptionSupplierId(""); setReceptionSlipNumber(""); setReceptionPOIds([]);
-      setReceptionNotes(""); setReceptionItems([]); setModalSupplierSearchText(""); setModalOCSearchText("");
+      setReceptionNotes(""); setReceptionItems([]); setReceptionScrapExchange(false); setModalSupplierSearchText(""); setModalOCSearchText("");
       setPoItemsMap({});
       await loadAllData(true);
     } catch (err: any) { alert("Error al registrar la recepción: " + err.message); }
@@ -6777,6 +6781,7 @@ export default function ComprasAdminPage() {
                 setReceptionItems([]);
                 setReceptionUpdateStock(false);
                 setReceptionAlignPO(false);
+                setReceptionScrapExchange(false);
                 setModalSupplierSearchText("");
                 setModalOCSearchText("");
                 setShowNewReceptionModal(true);
@@ -6807,7 +6812,14 @@ export default function ComprasAdminPage() {
                   ) : (
                     receptions.map(rec => (
                       <tr key={rec.id} className="hover:bg-slate-50/50 transition-colors">
-                        <td className="p-4 text-brand-600 font-black">{rec.delivery_slip_number || `Remito-${rec.id.substring(0,8).toUpperCase()}`}</td>
+                        <td className="p-4 text-brand-600 font-black">
+                          <div>{rec.delivery_slip_number || `Remito-${rec.id.substring(0,8).toUpperCase()}`}</div>
+                          {rec.is_scrap_exchange && (
+                            <span className="mt-1 inline-flex items-center rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-black text-violet-800">
+                              Canje scrap · NC Tesorería
+                            </span>
+                          )}
+                        </td>
                         <td className="p-4 font-normal">{formatDateDDMMYYYY(rec.reception_date)}</td>
                         <td className="p-4 text-slate-900">{rec.supplier?.name}</td>
                         <td className="p-4 text-slate-700">{receptionOrderCodes(rec)}</td>
@@ -6882,6 +6894,13 @@ export default function ComprasAdminPage() {
                       <p>Nro Remito: <span className="text-slate-900">{selectedReception.delivery_slip_number || 'S/D'}</span></p>
                       <p>Stock: <span className="text-slate-900">{selectedReception.impacts_stock === false ? "Sin impacto" : "Con impacto"}</span> · Moneda: {selectedReception.currency || "ARS"}</p>
                       <p>OC Relacionada: <span className="text-slate-900">{receptionOrderCodes(selectedReception)}</span></p>
+                      {selectedReception.is_scrap_exchange && (
+                        <p className="col-span-2">
+                          <span className="inline-flex items-center rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-black text-violet-800">
+                            Canje por entrega de scrap · Genera pendiente de Nota de Crédito en Tesorería
+                          </span>
+                        </p>
+                      )}
                       {selectedReception.notes && <p className="col-span-2 font-normal">Notas: {selectedReception.notes}</p>}
                     </div>
 
@@ -7205,6 +7224,27 @@ export default function ComprasAdminPage() {
                         </span>
                       </div>
                     )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-3 bg-violet-50/70 border border-violet-200 rounded-2xl gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        id="editRecScrapExchangeCheck"
+                        checked={editRecScrapExchange}
+                        onChange={(e) => setEditRecScrapExchange(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded text-violet-600 focus:ring-violet-500 border-violet-300 cursor-pointer"
+                      />
+                      <label htmlFor="editRecScrapExchangeCheck" className="text-xs font-bold text-violet-950 cursor-pointer select-none">
+                        Mercadería por canje / entrega de scrap (pendiente Nota de Crédito en Tesorería)
+                        <span className="block text-[11px] text-violet-800 font-normal mt-0.5">
+                          Cargá los artículos a su valor real; Tesorería verá un pendiente para cargar la Nota de Crédito y reflejar el recupero en el EERR.
+                        </span>
+                      </label>
+                    </div>
+                    <span className={`text-[10px] font-black px-2.5 py-1 rounded-full border shrink-0 ${editRecScrapExchange ? 'bg-violet-100 text-violet-900 border-violet-300' : 'bg-white text-slate-500 border-slate-200'}`}>
+                      {editRecScrapExchange ? 'Canje Scrap · Pendiente NC' : 'Compra Habitual'}
+                    </span>
                   </div>
 
                   <div className="border-t pt-4 space-y-3">
@@ -7540,6 +7580,30 @@ export default function ComprasAdminPage() {
                 </span>
               </div>
             )}
+
+            {/* Switch / Checkbox de Canje por Scrap */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-3.5 bg-violet-50/70 border border-violet-200 rounded-2xl gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <input
+                  type="checkbox"
+                  id="scrapExchangeCheck"
+                  checked={receptionScrapExchange}
+                  onChange={(e) => setReceptionScrapExchange(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 sm:mt-0 rounded text-violet-600 focus:ring-violet-500 border-violet-300 cursor-pointer"
+                />
+                <label htmlFor="scrapExchangeCheck" className="text-xs font-bold text-violet-950 cursor-pointer select-none">
+                  Mercadería por canje / entrega de scrap (pendiente Nota de Crédito en Tesorería)
+                  <span className="block text-[11px] text-violet-800 font-normal mt-0.5">
+                    Cargá los artículos a su valor real. Tesorería / Administración verá un pendiente para emitir la Nota de Crédito e imputar el recupero de scrap en el EERR.
+                  </span>
+                </label>
+              </div>
+              <span className={`text-[10px] font-black px-2.5 py-1 rounded-full border shrink-0 ${
+                receptionScrapExchange ? 'bg-violet-100 text-violet-900 border-violet-300' : 'bg-white text-slate-500 border-slate-200'
+              }`}>
+                {receptionScrapExchange ? 'Canje Scrap · Pendiente NC' : 'Compra Habitual'}
+              </span>
+            </div>
 
             <div className="border-t pt-4 space-y-4">
               <div className="flex justify-between items-center">

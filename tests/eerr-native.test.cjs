@@ -224,3 +224,29 @@ test('ARS Meta accounts 1-ZONO and 2-ZONO impute directly in pesos plus 5% recha
  assert.equal(withIssue.totals.result,null);
  assert.ok(withIssue.issues.some(i=>i.reference==='Publicidad Meta (1-ZONO)'));
 });
+test('scrap recovery credit notes add dedicated other-income line in EERR report and matrix without mixing with interest',()=>{
+ const exportsMatrix={};
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/eerrNative/matrix.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:exportsMatrix,require:(id)=>{if(id==='./model')return exportsModel;throw new Error(id);},Intl,Date,Set,Map,Number,Object,Array,Error});
+ const interest=movement({day:'2026-10-02',category:'Intereses ganados',concept:'MP - Intereses Ganados',type:'ingreso',amount:1500});
+ const scrap=[
+  {id:'s1',day:'2026-10-05',reference:'NC SCRAP-001',supplierName:'Polímeros SA',amount:250000,currency:'ARS',note:'Canje 500kg scrap'},
+  {id:'s2',day:'2026-10-06',reference:'NC SCRAP-USD',supplierName:'Polímeros SA',amount:100,currency:'USD',note:'En dólares'},
+ ];
+ const report=buildReport('2026-10',[sale({day:'2026-10-05',sales:400000,freightCharged:0,surchargesCharged:0,cost:250000,knownCost:250000})],[interest],{},'2026-10-31',undefined,new Map(),undefined,[],{},new Map(),[],scrap);
+ assert.equal(report.totals.otherIncome,251500);
+ assert.equal(report.totals.identifiedBalance,401500);
+ assert.equal(report.totals.result,null);
+ assert.ok(report.issues.some(i=>i.reference==='NC SCRAP-USD'&&/ARS/.test(i.reason)));
+ const scrapEntry=report.entries.find(e=>e.category==='Otros ingresos / recupero de scrap');
+ assert.ok(scrapEntry);
+ assert.equal(scrapEntry.amount,250000);
+ assert.equal(scrapEntry.reference,'NC SCRAP-001');
+ const matrix=exportsMatrix.buildMatrix(report);
+ const section8=matrix.find(g=>g.title.startsWith('8.'));
+ const interestRow=section8.rows.find(r=>r.label==='Intereses ganados');
+ const scrapRow=section8.rows.find(r=>r.label==='Otros ingresos / recupero de scrap');
+ assert.equal(interestRow.total,1500);
+ assert.equal(scrapRow.total,250000);
+ assert.equal(scrapRow.values[4],250000);
+ assert.equal(interestRow.values[4],0);
+});
