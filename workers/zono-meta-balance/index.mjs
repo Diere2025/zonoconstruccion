@@ -188,8 +188,8 @@ const worker = {
       await Promise.all(zonoAccounts.map(async ({ id }) => {
         const stub = env.DAILY_DELIVERY.get(env.DAILY_DELIVERY.idFromName('holiday-2026:' + id));
         const result = await stub.fetch('https://daily-delivery.internal/arm-holiday?account=' + id);
-        const { account, alarm, manage, campaigns } = await result.json();
-        console.log('ZONO holiday check', JSON.stringify({ account, alarm, manage, campaigns }));
+        const { account, alarm, manage, campaigns, rules } = await result.json();
+        console.log('ZONO holiday check', JSON.stringify({ account, alarm, manage, campaigns, rules }));
       }));
       return;
     }
