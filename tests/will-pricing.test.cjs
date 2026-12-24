@@ -137,3 +137,64 @@ test('mayorista mode combines capacities across models and auto-selects Escala 1
   assert.equal(esc3Pickup.items[1].customPrice, 192900);
   assert.equal(esc3Pickup.items[2].customPrice, 221900);
 });
+
+test('calculates Will scale and pickup discount breakdown accurately for quotes and receipts', () => {
+  // 2x50L + 1x80L = 3 u. -> Escala 1 delivery
+  const esc1Applied = lib.applyWillPricingToOrderItems([item50, item80], { mode: 'mayorista', isPickup: false });
+  const bd1 = lib.calculateWillPricingBreakdown(esc1Applied.items, { mode: 'mayorista', isPickup: false });
+  // List: 2*249900 + 284900 = 784700; Applied: 2*224900 + 256900 = 706700; Discount: 78000
+  assert.equal(bd1.tierId, 'escala_1');
+  assert.equal(bd1.listSubtotal, 784700);
+  assert.equal(bd1.appliedSubtotal, 706700);
+  assert.equal(bd1.scaleDiscountAmount, 78000);
+  assert.equal(bd1.pickupDiscountAmount, 0);
+  assert.equal(bd1.totalDiscountAmount, 78000);
+  assert.equal(bd1.hasDiscount, true);
+  assert.equal(lib.shouldDisplayWillPricingInDocument(bd1), true);
+  assert.equal(bd1.itemsByKey[item50.id].listUnitPrice, 249900);
+  assert.equal(bd1.itemsByKey[item50.id].appliedUnitPrice, 224900);
+  assert.equal(bd1.itemsByKey[item50.id].totalDiscountPerUnit, 25000);
+
+  // Escala 1 + Retiro Depósito (-$10.000/u. extra)
+  const esc1Pickup = lib.applyWillPricingToOrderItems([item50, item80], { mode: 'mayorista', isPickup: true });
+  const bd1Pickup = lib.calculateWillPricingBreakdown(esc1Pickup.items, { mode: 'mayorista', isPickup: true });
+  assert.equal(bd1Pickup.scaleDiscountAmount, 78000);
+  assert.equal(bd1Pickup.pickupDiscountAmount, 30000);
+  assert.equal(bd1Pickup.totalDiscountAmount, 108000);
+
+  // Saved order inference from order_items (unit_price + product_id) + savedTierLabel
+  const inferred = lib.resolveWillPricingBreakdownFromOrder({
+    items: [
+      { product_id: item50.id, product_name: item50.name, quantity: 3, unit_price: 214900 },
+    ],
+    channel: 'mayorista',
+    pricingMode: 'mayorista',
+    savedTierLabel: 'Escala 1 · 3 a 5 u. · Retiro Depósito',
+  });
+  assert.equal(inferred.tierId, 'escala_1');
+  assert.equal(inferred.isPickup, true);
+  assert.equal(inferred.scaleDiscountAmount, 75000);
+  assert.equal(inferred.pickupDiscountAmount, 30000);
+  assert.equal(inferred.totalDiscountAmount, 105000);
+
+  // Minorista delivery (no discount) should NOT clutter document
+  const minoristaDelivery = lib.resolveWillPricingBreakdownFromOrder({
+    items: [{ product_id: item50.id, product_name: item50.name, quantity: 1, unit_price: 249900 }],
+    channel: 'vendedor_externo',
+    pricingMode: 'minorista',
+  });
+  assert.equal(minoristaDelivery.hasDiscount, false);
+  assert.equal(lib.shouldDisplayWillPricingInDocument(minoristaDelivery), false);
+
+  // Mayorista mode below threshold (2 u.) should still display in document so scale status is visible
+  const mayoristaBelow = lib.resolveWillPricingBreakdownFromOrder({
+    items: [{ product_id: item50.id, product_name: item50.name, quantity: 2, unit_price: 249900 }],
+    channel: 'mayorista',
+    pricingMode: 'mayorista',
+  });
+  assert.equal(mayoristaBelow.isWholesaleTierActive, false);
+  assert.equal(mayoristaBelow.hasDiscount, false);
+  assert.equal(lib.shouldDisplayWillPricingInDocument(mayoristaBelow), true);
+  assert.equal(lib.formatWillDiscountPercent(10), '10%');
+  assert.equal(lib.formatWillDiscountPercent(13.8), '13,8%');
+});

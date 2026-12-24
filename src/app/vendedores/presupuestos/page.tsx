@@ -15,6 +15,17 @@ import PrintableBudgetModal from "@/components/vendedores/PrintableBudgetModal";
 import { evaluateDiscountSuggestions, DiscountSuggestion } from "@/lib/discountRules";
 import { parseWhatsAppBudget, matchParsedItemsToProducts, parsePrice, isDiscountItem } from "@/lib/whatsappBudgetParser";
 import { defaultQuoteValidity, saveSalesQuote } from "@/lib/salesQuotes";
+import {
+  WillOrderPricingMode,
+  applyWillPricingToOrderItems,
+  buildWillQtySignature,
+  calculateWillPricingBreakdown,
+  detectWillCapacity,
+  formatWillDiscountPercent,
+  getWillItemDetail,
+  resolveWillPricingSummary,
+  shouldDisplayWillPricingInDocument,
+} from "@/lib/willPricing";
 
 interface QuoteItem extends Product {
   quantity: number;
@@ -126,6 +137,36 @@ export default function PresupuestosPage() {
   const [isFreeShipping, setIsFreeShipping] = useState(true);
   const [shippingCost, setShippingCost] = useState<number>(0);
   const [includeIVA, setIncludeIVA] = useState(false);
+  const [pricingMode, setPricingMode] = useState<WillOrderPricingMode>('minorista');
+  const [isWillPickup, setIsWillPickup] = useState(false);
+
+  const willQtySignature = useMemo(() => buildWillQtySignature(quoteItems), [quoteItems]);
+  const willPricingSummary = useMemo(() => {
+    let totalWillUnits = 0;
+    for (const item of quoteItems) {
+      if (detectWillCapacity(item) !== null) {
+        totalWillUnits += Math.max(0, Number(item.quantity) || 0);
+      }
+    }
+    return resolveWillPricingSummary({
+      mode: pricingMode,
+      totalWillUnits,
+      isPickup: isWillPickup,
+    });
+  }, [quoteItems, pricingMode, isWillPickup]);
+
+  const willPricingBreakdown = useMemo(
+    () => calculateWillPricingBreakdown(quoteItems, { mode: pricingMode, isPickup: isWillPickup }),
+    [quoteItems, pricingMode, isWillPickup]
+  );
+
+  useEffect(() => {
+    if (!willQtySignature) return;
+    setQuoteItems(prev => {
+      const result = applyWillPricingToOrderItems(prev, { mode: pricingMode, isPickup: isWillPickup });
+      return result.changed ? result.items : prev;
+    });
+  }, [pricingMode, isWillPickup, willQtySignature]);
 
   // Global Budget Discount States
   const [orderDiscountType, setOrderDiscountType] = useState<'percentage' | 'fixed'>('percentage');
@@ -689,7 +730,7 @@ export default function PresupuestosPage() {
     let itemDiscounts = 0;
     let hasDisc = false;
 
-    quoteItems.forEach(item => {
+    quoteItems.forEach((item, index) => {
       const isDisc = isDiscountItem(item) || item.customPrice < 0;
       if (isDisc) {
         const discVal = Math.abs(item.customPrice * item.quantity);
@@ -699,7 +740,9 @@ export default function PresupuestosPage() {
         }
         return;
       }
-      const base = item.basePrice !== undefined ? item.basePrice : (item.price || item.customPrice);
+      const willDetail = getWillItemDetail(willPricingBreakdown, item, index);
+      const rawBase = item.basePrice !== undefined ? item.basePrice : (item.price || item.customPrice);
+      const base = Math.max(rawBase, willDetail?.listUnitPrice || 0);
       if (base > item.customPrice && item.customPrice > 0) {
         hasDisc = true;
         listPrice += base * item.quantity;
@@ -714,7 +757,7 @@ export default function PresupuestosPage() {
       totalItemDiscountAmount: itemDiscounts,
       hasAnyItemDiscount: hasDisc && itemDiscounts > 0
     };
-  }, [quoteItems]);
+  }, [quoteItems, willPricingBreakdown]);
 
   const orderDiscountAmount = useMemo(() => {
     if (!orderDiscountValue || orderDiscountValue <= 0) return 0;
@@ -734,13 +777,26 @@ export default function PresupuestosPage() {
   const totalSavings = totalItemDiscountAmount + orderDiscountAmount;
 
   const generateWhatsAppText = () => {
+    const showWill = shouldDisplayWillPricingInDocument(willPricingBreakdown);
     let text = `*Zono Construcción y Hogar*\n`;
-    text += `_Presupuesto Detallado_\n\n`;
+    text += `_Presupuesto Detallado_\n`;
+    if (showWill) {
+      if (willPricingBreakdown.isWholesaleTierActive) {
+        text += `📊 *Escala Mayorista Will:* ${willPricingBreakdown.tierLabel} (${willPricingBreakdown.totalWillUnits} u.)\n`;
+      } else if (willPricingBreakdown.mode === 'mayorista') {
+        text += `📊 *Modo Mayorista Will:* ${willPricingBreakdown.tierLabel} (sin descuento por escala)\n`;
+      } else if (willPricingBreakdown.hasDiscount) {
+        text += `📊 *Condición Will:* ${willPricingBreakdown.tierLabel}\n`;
+      }
+    }
+    text += `\n`;
     
-    quoteItems.forEach(item => {
+    quoteItems.forEach((item, index) => {
       const internalName = (item.sku && !item.sku.startsWith("AUTO-")) ? item.sku : item.name;
       const isDisc = isDiscountItem(item);
-      const base = item.basePrice !== undefined ? item.basePrice : (item.price || item.customPrice);
+      const willDetail = showWill ? getWillItemDetail(willPricingBreakdown, item, index) : undefined;
+      const rawBase = item.basePrice !== undefined ? item.basePrice : (item.price || item.customPrice);
+      const base = Math.max(rawBase, willDetail?.listUnitPrice || 0);
       const isDiscounted = !isDisc && base > item.customPrice && item.customPrice > 0;
 
       if (isDisc) {
@@ -753,12 +809,15 @@ export default function PresupuestosPage() {
           text += `🔸 1x *${internalName}* (Incluido en el Kit)\n`;
         }
       } else if (isDiscounted) {
-        const discPct = item.discountValue || (base > 0 ? Math.round(((base - item.customPrice) / base) * 100) : 0);
+        const discPct = base > 0 ? Math.round(((base - item.customPrice) / base) * 100) : (item.discountValue || 0);
+        const scaleNote = willDetail && willDetail.totalDiscountPerUnit > 0
+          ? `${willPricingBreakdown.isWholesaleTierActive ? willPricingBreakdown.shortLabel : 'Retiro'} · *${discPct}% OFF*`
+          : `*${discPct}% OFF*`;
         if (item.quantity > 1) {
-          text += `🔸 ${item.quantity}x *${internalName}* a ${formatPrice(item.customPrice)} c/u (~${formatPrice(base)}~ | *${discPct}% OFF*)\n`;
+          text += `🔸 ${item.quantity}x *${internalName}* a ${formatPrice(item.customPrice)} c/u (~${formatPrice(base)}~ | ${scaleNote})\n`;
           text += `   Subtotal: ${formatPrice(item.customPrice * item.quantity)}\n`;
         } else {
-          text += `🔸 1x *${internalName}* a ${formatPrice(item.customPrice)} (~${formatPrice(base)}~ | *${discPct}% OFF*)\n`;
+          text += `🔸 1x *${internalName}* a ${formatPrice(item.customPrice)} (~${formatPrice(base)}~ | ${scaleNote})\n`;
         }
       } else {
         if (item.quantity > 1) {
@@ -771,7 +830,20 @@ export default function PresupuestosPage() {
     });
     
     text += `➖\n`;
-    if (hasAnyItemDiscount && totalItemDiscountAmount > 0) {
+    if (showWill && willPricingBreakdown.hasDiscount) {
+      text += `*Precio Lista Minorista:* ${formatPrice(totalListPrice)}\n`;
+      if (willPricingBreakdown.scaleDiscountAmount > 0) {
+        text += `🏷️ *Desc. ${willPricingBreakdown.shortLabel}:* -${formatPrice(willPricingBreakdown.scaleDiscountAmount)}\n`;
+      }
+      if (willPricingBreakdown.pickupDiscountAmount > 0) {
+        text += `🏷️ *Desc. Retiro Depósito Will:* -${formatPrice(willPricingBreakdown.pickupDiscountAmount)}\n`;
+      }
+      const otherItemDiscounts = Math.max(0, totalItemDiscountAmount - willPricingBreakdown.scaleDiscountAmount - willPricingBreakdown.pickupDiscountAmount);
+      if (otherItemDiscounts > 0) {
+        text += `🏷️ *Descuento Adicional Productos:* -${formatPrice(otherItemDiscounts)}\n`;
+      }
+      text += `*Subtotal Productos:* ${formatPrice(itemsGrossSubtotal)}\n`;
+    } else if (hasAnyItemDiscount && totalItemDiscountAmount > 0) {
       text += `*Precio de Lista:* ${formatPrice(totalListPrice)}\n`;
       text += `🏷️ *Descuento Aplicado:* -${formatPrice(totalItemDiscountAmount)}\n`;
       text += `*Subtotal Productos:* ${formatPrice(itemsGrossSubtotal)}\n`;
@@ -784,7 +856,9 @@ export default function PresupuestosPage() {
       text += `*Subtotal con Descuento:* ${formatPrice(subtotal)}\n`;
     }
 
-    if (isFreeShipping) {
+    if (isWillPickup) {
+      text += `*Entrega:* Retiro en Depósito (Paso del Rey)\n`;
+    } else if (isFreeShipping) {
       text += `*Envío:* Gratis\n`;
     } else if (shippingCost > 0) {
       text += `*Envío:* ${formatPrice(shippingCost)}\n`;
@@ -820,7 +894,7 @@ export default function PresupuestosPage() {
   };
 
   const buildMinoristaQuote = (status: 'draft' | 'sent' | 'accepted') => ({
-    channel: 'minorista' as const,
+    channel: pricingMode,
     customerName: clientName,
     customerPhone: clientPhone,
     subtotal: itemsGrossSubtotal,
@@ -837,7 +911,10 @@ export default function PresupuestosPage() {
       cardInstallments,
       cardSurcharge,
       isFreeShipping,
+      isWillPickup,
       includeIVA,
+      pricing_mode: pricingMode,
+      will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null,
       source: 'cotizador_minorista'
     },
     notes: kitDetailText,
@@ -912,7 +989,8 @@ export default function PresupuestosPage() {
       orderDiscountValue,
       paymentType,
       cardInstallments,
-      cardSurcharge
+      cardSurcharge,
+      pricingMode
     };
     sessionStorage.setItem('preloaded_budget', JSON.stringify(budgetData));
     router.push('/vendedores/pedidos?tab=form&client_type=minoristas');
@@ -1019,14 +1097,110 @@ export default function PresupuestosPage() {
           <h1 className="text-lg font-black text-slate-900 tracking-tight">Armador de Presupuestos</h1>
           <p className="text-[11px] text-slate-400 font-semibold">Cotizá rápido y enviá la propuesta lista por WhatsApp.</p>
         </div>
-        <Button 
-          onClick={() => setShowImportModal(true)}
-          className="flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-sm w-fit"
-        >
-          <Download className="w-3.5 h-3.5" />
-          Importar Mensaje / WhatsApp
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setPricingMode('minorista')}
+              className={cn(
+                "px-3 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer",
+                pricingMode === 'minorista'
+                  ? "bg-brand-600 text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              )}
+            >
+              Minorista
+            </button>
+            <button
+              type="button"
+              onClick={() => setPricingMode('mayorista')}
+              className={cn(
+                "px-3 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer flex items-center gap-1",
+                pricingMode === 'mayorista'
+                  ? "bg-emerald-600 text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              )}
+            >
+              <Layers className="w-3 h-3" />
+              <span>Mayorista (Escala auto)</span>
+            </button>
+          </div>
+          <Button 
+            onClick={() => setShowImportModal(true)}
+            className="flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-sm w-fit"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Importar Mensaje / WhatsApp
+          </Button>
+        </div>
       </div>
+
+      {(willPricingSummary.totalWillUnits > 0 || pricingMode === 'mayorista') && (
+        <div
+          className={cn(
+            "rounded-xl border px-3.5 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2",
+            willPricingSummary.isWholesaleTierActive
+              ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+              : pricingMode === 'mayorista'
+                ? "border-amber-300 bg-amber-50 text-amber-950"
+                : "border-blue-200 bg-blue-50/70 text-blue-950"
+          )}
+        >
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 font-black text-[11px]">
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {willPricingSummary.isWholesaleTierActive
+                  ? `Escala Mayorista Will automática: ${willPricingSummary.tierLabel}`
+                  : pricingMode === 'mayorista'
+                    ? `Modo Mayorista activo · ${willPricingSummary.totalWillUnits} u. Will (${willPricingSummary.isPickup ? 'Retiro Depósito' : 'Envío Gratis'})`
+                    : `Termotanques Will (${willPricingSummary.totalWillUnits} u.) · ${willPricingSummary.tierLabel}`}
+              </span>
+              {willPricingBreakdown.hasDiscount && (
+                <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[9.5px] font-black text-white">
+                  Ahorro -{formatPrice(willPricingBreakdown.totalDiscountAmount)} (-{formatWillDiscountPercent(willPricingBreakdown.discountPercentage)})
+                </span>
+              )}
+            </div>
+            <p className="text-[10.5px] font-semibold opacity-90">
+              {willPricingSummary.isWholesaleTierActive
+                ? (willPricingSummary.nextTierLabel
+                    ? `${willPricingSummary.totalWillUnits} u. combinables aplicadas. Sumá ${willPricingSummary.unitsToNextTier} u. más para bajar a ${willPricingSummary.nextTierLabel}.`
+                    : `${willPricingSummary.totalWillUnits} u. combinables aplicadas en la escala máxima (12+ u.).`)
+                : pricingMode === 'mayorista'
+                  ? (willPricingSummary.totalWillUnits === 0
+                      ? 'Agregá Termotanques Will (desde 3 u. combinables) para aplicar la escala mayorista automáticamente.'
+                      : `Faltan ${willPricingSummary.unitsToNextTier} u. Will para activar ${willPricingSummary.nextTierLabel} (por ahora rige lista minorista).`)
+                  : (willPricingSummary.totalWillUnits >= 3
+                      ? `Llevás ${willPricingSummary.totalWillUnits} u. Will: podés pasar a Modo Mayorista para aplicar ${willPricingSummary.nextTierLabel}.`
+                      : 'Las escalas mayoristas Will aplican desde 3 unidades combinables (25, 50, 80 y 100 L).')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-1.5 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isWillPickup}
+                onChange={(e) => {
+                  setIsWillPickup(e.target.checked);
+                  if (e.target.checked) setIsFreeShipping(true);
+                }}
+                className="w-3.5 h-3.5 rounded text-emerald-600 cursor-pointer"
+              />
+              <span>Retiro Depósito (-{formatPrice(willPricingSummary.pickupDiscountPerUnit)}/u.)</span>
+            </label>
+            {pricingMode === 'minorista' && willPricingSummary.totalWillUnits >= 3 && (
+              <button
+                type="button"
+                onClick={() => setPricingMode('mayorista')}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] transition-all shadow-xs cursor-pointer"
+              >
+                Activar Mayorista
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Left Col: Builder */}
@@ -1450,7 +1624,11 @@ export default function PresupuestosPage() {
                 )}
 
                 {/* 2. PRODUCTOS ESTÁNDAR / INDIVIDUALES */}
-                {standardItems.map(item => (
+                {standardItems.map((item, idx) => {
+                  const willDetail = getWillItemDetail(willPricingBreakdown, item, idx);
+                  const effectiveListPrice = Math.max(item.basePrice ?? item.customPrice, willDetail?.listUnitPrice || 0);
+                  const hasWillDiscount = Boolean(willDetail && willDetail.totalDiscountPerUnit > 0);
+                  return (
                   <div 
                     key={item.id} 
                     className="bg-white border border-slate-200 hover:border-brand-300 rounded-xl p-2.5 shadow-xs transition-all relative group flex flex-col justify-between gap-2 animate-in fade-in zoom-in-95 duration-150"
@@ -1465,13 +1643,19 @@ export default function PresupuestosPage() {
                           <span className="text-[11px] font-black text-slate-800">
                             Total: {formatPrice(item.customPrice * item.quantity)}
                           </span>
-                          {item.basePrice && item.basePrice > item.customPrice && (
+                          {effectiveListPrice > item.customPrice && (
                             <>
                               <span className="text-[10px] text-slate-400 line-through font-semibold">
-                                {formatPrice(item.basePrice * item.quantity)}
+                                {formatPrice(effectiveListPrice * item.quantity)}
                               </span>
-                              <span className="text-[9px] font-black text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
-                                {item.discountValue || Math.round(((item.basePrice - item.customPrice) / item.basePrice) * 100)}% OFF
+                              <span className={`text-[9px] font-black px-1.5 py-0.2 rounded border ${
+                                hasWillDiscount
+                                  ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                  : 'text-amber-700 bg-amber-50 border-amber-200'
+                              }`}>
+                                {hasWillDiscount
+                                  ? `${willPricingBreakdown.isWholesaleTierActive ? willPricingBreakdown.shortLabel : 'Retiro'} · ${Math.round(((effectiveListPrice - item.customPrice) / effectiveListPrice) * 100)}% OFF`
+                                  : `${item.discountValue || Math.round(((effectiveListPrice - item.customPrice) / effectiveListPrice) * 100)}% OFF`}
                               </span>
                             </>
                           )}
@@ -1605,7 +1789,8 @@ export default function PresupuestosPage() {
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
 
                 {/* 3. BONIFICACIONES Y DESCUENTOS */}
                 {discountItems.map(item => (
@@ -1670,19 +1855,37 @@ export default function PresupuestosPage() {
           </div>
 
           <div className="border-t border-slate-100 pt-4 space-y-2.5 mb-4">
-            {/* Si hay descuentos por producto / combo */}
+            {/* Si hay descuentos por producto / combo / escala Will */}
             {hasAnyItemDiscount && (
               <>
                 <div className="flex justify-between text-xs font-medium text-slate-400">
-                  <span>Precio de Lista:</span>
+                  <span>{willPricingBreakdown.hasDiscount ? 'Precio Lista Minorista:' : 'Precio de Lista:'}</span>
                   <span className="line-through">{formatPrice(totalListPrice)}</span>
                 </div>
-                <div className="flex justify-between text-xs font-bold text-amber-800 bg-amber-50/90 px-2.5 py-1.5 rounded-lg border border-amber-200">
-                  <span className="flex items-center gap-1">
-                    <Tag className="w-3.5 h-3.5 text-amber-600" /> Descuento Productos / Combo:
-                  </span>
-                  <span>-{formatPrice(totalItemDiscountAmount)}</span>
-                </div>
+                {willPricingBreakdown.scaleDiscountAmount > 0 && (
+                  <div className="flex justify-between text-xs font-bold text-emerald-800 bg-emerald-50/90 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                    <span className="flex items-center gap-1">
+                      <Layers className="w-3.5 h-3.5 text-emerald-600" /> Desc. {willPricingBreakdown.shortLabel} ({willPricingBreakdown.totalWillUnits} u.):
+                    </span>
+                    <span>-{formatPrice(willPricingBreakdown.scaleDiscountAmount)}</span>
+                  </div>
+                )}
+                {willPricingBreakdown.pickupDiscountAmount > 0 && (
+                  <div className="flex justify-between text-xs font-bold text-emerald-800 bg-emerald-50/90 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                    <span className="flex items-center gap-1">
+                      <Tag className="w-3.5 h-3.5 text-emerald-600" /> Desc. Retiro Depósito Will:
+                    </span>
+                    <span>-{formatPrice(willPricingBreakdown.pickupDiscountAmount)}</span>
+                  </div>
+                )}
+                {Math.max(0, totalItemDiscountAmount - willPricingBreakdown.scaleDiscountAmount - willPricingBreakdown.pickupDiscountAmount) > 0 && (
+                  <div className="flex justify-between text-xs font-bold text-amber-800 bg-amber-50/90 px-2.5 py-1.5 rounded-lg border border-amber-200">
+                    <span className="flex items-center gap-1">
+                      <Tag className="w-3.5 h-3.5 text-amber-600" /> Descuento Productos / Combo:
+                    </span>
+                    <span>-{formatPrice(Math.max(0, totalItemDiscountAmount - willPricingBreakdown.scaleDiscountAmount - willPricingBreakdown.pickupDiscountAmount))}</span>
+                  </div>
+                )}
               </>
             )}
 
@@ -2093,6 +2296,7 @@ export default function PresupuestosPage() {
         totalItemDiscountAmount={totalItemDiscountAmount}
         totalListPrice={totalListPrice}
         kitDetailText={kitDetailText}
+        willPricingBreakdown={willPricingBreakdown}
       />
     </div>
   );

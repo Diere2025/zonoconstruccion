@@ -1,11 +1,21 @@
 "use client";
 
-import { AdvertisingSource, EMPLOYEE_WITHDRAWAL_SOURCE, advertisingSourcesForChannel } from "@/lib/advertisingSources";
+import {
+  AdvertisingSource,
+  EMPLOYEE_WITHDRAWAL_SOURCE,
+  advertisingSourcesForChannel,
+  formatAdvertisingSourceOptionLabel,
+  partitionAdvertisingSources,
+} from "@/lib/advertisingSources";
 import {
   WillOrderPricingMode,
   applyWillPricingToOrderItems,
   buildWillQtySignature,
+  calculateWillPricingBreakdown,
   detectWillCapacity,
+  formatWillDiscountPercent,
+  getWillItemDetail,
+  resolveWillPricingBreakdownFromOrder,
   resolveWillPricingSummary,
 } from "@/lib/willPricing";
 import { regularDeliveryWindow } from '@/lib/dates/regularDelivery';
@@ -1349,6 +1359,10 @@ export default function PedidosPage() {
       ? sources.filter(source => source.name === FACUNDO_RETAIL_SOURCE)
       : sources;
   }, [advertisingSources, isWholesaleContext, isFacundoSelectedSeller]);
+  const { meta: metaAdvertisingSources, other: otherAdvertisingSources } = useMemo(
+    () => partitionAdvertisingSources(filteredAdvertisingSources),
+    [filteredAdvertisingSources]
+  );
   const [orderMediums, setOrderMediums] = useState<OrderMedium[]>([
     { id: "e9654dad-9352-4f31-8f01-b12c57289993", name: "Whaticket", requires_phone_line: false, is_active: true },
     { id: "8111f489-b970-40f8-9754-4636df1ab7ed", name: "WhatsApp", requires_phone_line: true, is_active: true },
@@ -1690,6 +1704,13 @@ export default function PedidosPage() {
       isPickup: isWillPickup,
     });
   }, [orderItems, isFormWholesalePricing, isWillPickup]);
+  const willPricingBreakdown = useMemo(
+    () => calculateWillPricingBreakdown(orderItems, {
+      mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
+      isPickup: isWillPickup,
+    }),
+    [orderItems, isFormWholesalePricing, isWillPickup]
+  );
 
   useEffect(() => {
     if (activeTab !== 'form') return;
@@ -2022,6 +2043,7 @@ export default function PedidosPage() {
           if (data.paymentType) setPaymentType(data.paymentType);
           if (data.cardInstallments) setCardInstallments(data.cardInstallments);
           if (data.cardSurcharge) setCardSurcharge(data.cardSurcharge);
+          if (data.pricingMode === 'mayorista') setFormPricingMode('mayorista');
           if (data.orderDiscountType) setOrderDiscountType(data.orderDiscountType);
           if (data.orderDiscountValue !== undefined) setOrderDiscountValue(data.orderDiscountValue);
           if (Array.isArray(data.orderDiscounts) && data.orderDiscounts.length > 0) {
@@ -4173,6 +4195,16 @@ export default function PedidosPage() {
       personal_withdrawal: personalWithdrawal,
       employee_review_status: personalWithdrawal ? undefined : rawOrder.employee_review_status,
       channel: rawOrder.channel || "",
+      pricing_mode: totalsObj.pricing_mode === 'mayorista' ? 'mayorista' : 'minorista',
+      will_wholesale_tier: totalsObj.will_wholesale_tier || null,
+      will_pricing_breakdown: resolveWillPricingBreakdownFromOrder({
+        items: items || [],
+        channel: rawOrder.channel || "",
+        pricingMode: totalsObj.pricing_mode,
+        savedTierLabel: totalsObj.will_wholesale_tier,
+        freightType: rawOrder.freight_type || "",
+        locality: rawOrder.locality || "",
+      }),
       commercial_brand: rawOrder.commercial_brand || (rawOrder.channel === 'mayorista' ? 'aquafort' : 'zono'),
       advertising_source_name: advName,
       order_medium_name: medName,
@@ -4272,6 +4304,9 @@ export default function PedidosPage() {
       seller_name: sellerObj?.full_name || "Equipo Zono",
       status: orderStatus || "Pendiente",
       channel: isFormWholesalePricing ? 'mayorista' : 'minorista',
+      pricing_mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
+      will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null,
+      will_pricing_breakdown: willPricingBreakdown,
       commercial_brand: commercialBrand,
       advertising_source_name: advertisingSources.find(a => a.id === selectedAdvertisingSourceId)?.name,
       order_medium_name: orderMediums.find(m => m.id === selectedOrderMediumId)?.name,
@@ -5602,7 +5637,9 @@ export default function PedidosPage() {
               })),
               payment_timing: paymentTiming,
               pricing_mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
-              will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null
+              will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null,
+              will_pricing_discount_amount: willPricingBreakdown.hasDiscount ? willPricingBreakdown.totalDiscountAmount : 0,
+              will_pricing_discount_pct: willPricingBreakdown.hasDiscount ? willPricingBreakdown.discountPercentage : 0
             },
             ...(!isWholesaleContext
               ? {
@@ -5846,7 +5883,9 @@ export default function PedidosPage() {
             })),
             payment_timing: paymentTiming,
             pricing_mode: isFormWholesalePricing ? 'mayorista' : 'minorista',
-            will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null
+            will_wholesale_tier: willPricingSummary.totalWillUnits > 0 ? willPricingSummary.tierLabel : null,
+            will_pricing_discount_amount: willPricingBreakdown.hasDiscount ? willPricingBreakdown.totalDiscountAmount : 0,
+            will_pricing_discount_pct: willPricingBreakdown.hasDiscount ? willPricingBreakdown.discountPercentage : 0
           },
           channel: isFormWholesalePricing ? 'mayorista' : 'vendedor_externo',
           commercial_brand: commercialBrand,
@@ -6654,29 +6693,99 @@ export default function PedidosPage() {
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-col gap-1.5 items-start">
-                    {filteredAdvertisingSources.map((source) => {
-                      const isSelected = selectedAdvertisingSourceId === source.id;
-                      return (
-                        <button
-                          key={source.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedAdvertisingSourceId(source.id);
-                            if (source.name !== 'Otro') setAdvertisingSourceDetail("");
-                          }}
-                          className={cn(
-                            "w-full sm:w-auto px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer text-left border shadow-2xs",
-                            isSelected
-                              ? "bg-brand-600 text-white border-brand-600 ring-2 ring-brand-500/20 shadow-sm"
-                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300"
-                          )}
-                        >
-                          {source.name}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {metaAdvertisingSources.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-[1.35fr_1fr] gap-2.5 items-start">
+                      {/* Columna 1: Meta (sin repetir "Meta - " en cada botón) */}
+                      <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5 space-y-1.5">
+                        <div className="text-[9.5px] font-black uppercase tracking-wider text-brand-700 flex items-center gap-1.5">
+                          <span className="inline-block w-1.5 h-1.5 rounded-full bg-brand-600" />
+                          <span>Meta</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {metaAdvertisingSources.map((source) => {
+                            const isSelected = selectedAdvertisingSourceId === source.id;
+                            const displayLabel = formatAdvertisingSourceOptionLabel(source.name, { stripMetaPrefix: true });
+                            return (
+                              <button
+                                key={source.id}
+                                type="button"
+                                title={source.name}
+                                onClick={() => {
+                                  setSelectedAdvertisingSourceId(source.id);
+                                  if (source.name !== 'Otro') setAdvertisingSourceDetail("");
+                                }}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-all cursor-pointer text-left border shadow-2xs",
+                                  isSelected
+                                    ? "bg-brand-600 text-white border-brand-600 ring-2 ring-brand-500/20 shadow-sm"
+                                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300"
+                                )}
+                              >
+                                {displayLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Columna 2: Orígenes que no vienen de Meta */}
+                      {otherAdvertisingSources.length > 0 && (
+                        <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5 space-y-1.5">
+                          <div className="text-[9.5px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                            <span className="inline-block w-1.5 h-1.5 rounded-full bg-slate-400" />
+                            <span>Otros orígenes</span>
+                          </div>
+                          <div className="flex flex-col gap-1.5 items-start">
+                            {otherAdvertisingSources.map((source) => {
+                              const isSelected = selectedAdvertisingSourceId === source.id;
+                              return (
+                                <button
+                                  key={source.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedAdvertisingSourceId(source.id);
+                                    if (source.name !== 'Otro') setAdvertisingSourceDetail("");
+                                  }}
+                                  className={cn(
+                                    "px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition-all cursor-pointer text-left border shadow-2xs",
+                                    isSelected
+                                      ? "bg-brand-600 text-white border-brand-600 ring-2 ring-brand-500/20 shadow-sm"
+                                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300"
+                                  )}
+                                >
+                                  {source.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 items-start">
+                      {filteredAdvertisingSources.map((source) => {
+                        const isSelected = selectedAdvertisingSourceId === source.id;
+                        return (
+                          <button
+                            key={source.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedAdvertisingSourceId(source.id);
+                              if (source.name !== 'Otro') setAdvertisingSourceDetail("");
+                            }}
+                            className={cn(
+                              "px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer text-left border shadow-2xs",
+                              isSelected
+                                ? "bg-brand-600 text-white border-brand-600 ring-2 ring-brand-500/20 shadow-sm"
+                                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300"
+                            )}
+                          >
+                            {source.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {isWholesaleContext && advertisingSources.find(source => source.id === selectedAdvertisingSourceId)?.name === 'Otro' && (
                     <input
                       type="text"
@@ -7765,6 +7874,11 @@ export default function PedidosPage() {
                               Retiro -{formatPrice(willPricingSummary.pickupDiscountPerUnit)}/u.
                             </span>
                           )}
+                          {willPricingBreakdown.hasDiscount && (
+                            <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[9.5px] font-black text-white">
+                              Ahorro -{formatPrice(willPricingBreakdown.totalDiscountAmount)} (-{formatWillDiscountPercent(willPricingBreakdown.discountPercentage)})
+                            </span>
+                          )}
                         </div>
                         <p className="text-[10.5px] font-semibold opacity-90">
                           {willPricingSummary.isWholesaleTierActive
@@ -7874,6 +7988,8 @@ export default function PedidosPage() {
                         const rawSku = (item.sku || "").trim();
                         const isAutoSku = rawSku.toUpperCase().startsWith("AUTO-") || rawSku.toUpperCase().startsWith("AUTO_");
                         const displayName = item.is_outlet_unit ? outletOrderName(item) : (rawSku && !isAutoSku) ? rawSku : item.name;
+                        const willItemDetail = getWillItemDetail(willPricingBreakdown, item, idx);
+                        const hasWillItemDiscount = Boolean(willItemDetail && willItemDetail.totalDiscountPerUnit > 0);
 
                         return (
                           <React.Fragment key={`${item.id}-${idx}`}>
@@ -7898,19 +8014,28 @@ export default function PedidosPage() {
                                     $0
                                   </span>
                                 )}
+                                {hasWillItemDiscount && willItemDetail && (
+                                  <span className="inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded border border-emerald-300 shrink-0">
+                                    {willPricingBreakdown.isWholesaleTierActive ? willPricingBreakdown.shortLabel : 'Retiro'} · -{willItemDetail.discountPercentage}%
+                                  </span>
+                                )}
                                 {Boolean(item.discountValue && item.discountValue > 0) && (
                                   <span className="inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded border border-amber-300 shrink-0">
-                                    {item.discountType === 'percentage' ? `${item.discountValue}% OFF` : `-$${formatPrice(item.discountValue || 0)}`}
+                                    {item.discountType === 'percentage' ? `${item.discountValue}% OFF` : `-${formatPrice(item.discountValue || 0)}`}
                                   </span>
                                 )}
                                 <p className={`font-bold text-slate-800 text-xs ${item.is_outlet_unit ? "whitespace-normal break-words" : "truncate"}`} title={displayName}>
                                   {displayName}
                                 </p>
-                                {item.basePrice && item.basePrice > item.customPrice && (
+                                {hasWillItemDiscount && willItemDetail ? (
+                                  <span className="text-[10px] text-slate-400 line-through shrink-0">
+                                    {formatPrice(willItemDetail.listUnitPrice)}
+                                  </span>
+                                ) : item.basePrice && item.basePrice > item.customPrice ? (
                                   <span className="text-[10px] text-slate-400 line-through shrink-0">
                                     {formatPrice(item.basePrice)}
                                   </span>
-                                )}
+                                ) : null}
                               </div>
 
                               {/* Controles en línea compacta: [-] {qty} [+] | $ {precio} | %/$ | 🗑️ */}
@@ -8838,6 +8963,26 @@ export default function PedidosPage() {
 
                 {/* Vista de Totales */}
                 <div className="bg-white p-3 rounded-xl border border-slate-200/60 space-y-2 mt-4">
+                  {willPricingBreakdown.hasDiscount && (
+                    <>
+                      <div className="flex justify-between text-xs font-semibold text-slate-400">
+                        <span>Subtotal Lista Minorista</span>
+                        <span className="line-through">{formatPrice(itemsGrossSubtotal + willPricingBreakdown.totalDiscountAmount)}</span>
+                      </div>
+                      {willPricingBreakdown.scaleDiscountAmount > 0 && (
+                        <div className="flex justify-between text-xs font-black text-emerald-700 bg-emerald-50/80 p-1.5 rounded-lg border border-emerald-200/80">
+                          <span>Desc. {willPricingBreakdown.shortLabel} ({willPricingBreakdown.totalWillUnits} u.)</span>
+                          <span>-{formatPrice(willPricingBreakdown.scaleDiscountAmount)}</span>
+                        </div>
+                      )}
+                      {willPricingBreakdown.pickupDiscountAmount > 0 && (
+                        <div className="flex justify-between text-xs font-black text-emerald-700 bg-emerald-50/80 p-1.5 rounded-lg border border-emerald-200/80">
+                          <span>Desc. Retiro Depósito Will</span>
+                          <span>-{formatPrice(willPricingBreakdown.pickupDiscountAmount)}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
                   <div className="flex justify-between text-xs font-bold text-slate-600">
                     <span>Subtotal Artículos</span>
                     <span>{formatPrice(itemsGrossSubtotal)}</span>

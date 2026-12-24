@@ -22,6 +22,12 @@ import { formatPrice, cleanDeliveryNotes } from "@/lib/utils";
 import { PrintableOrderData } from "./PrintableOrderModal";
 import { calculateCascadingDiscounts } from "@/lib/orderDiscounts";
 import { employeeReviewLabels } from "@/lib/employeeWithdrawals";
+import {
+  formatWillDiscountPercent,
+  getWillItemDetail,
+  resolveWillPricingBreakdownFromOrder,
+  shouldDisplayWillPricingInDocument,
+} from "@/lib/willPricing";
 
 interface ViewOrderModalProps {
   isOpen: boolean;
@@ -78,6 +84,18 @@ export default function ViewOrderModal({
     : (order.payment_status === 'Abonado' ? 0 : Math.max(0, finalTotal - deposit));
 
   const isWholesale = order.channel === 'mayorista' || (order.legacy_code && (order.legacy_code.toUpperCase().startsWith("AQ-") || order.legacy_code.toUpperCase().startsWith("POW") || order.legacy_code.toUpperCase().startsWith("AQU")));
+  const willBreakdown = order.will_pricing_breakdown ?? resolveWillPricingBreakdownFromOrder({
+    items: order.order_items || [],
+    channel: order.channel,
+    pricingMode: order.pricing_mode,
+    savedTierLabel: order.will_wholesale_tier,
+    freightType: order.freight_type,
+    locality: order.locality,
+  });
+  const showWillPricing = !order.personal_withdrawal && shouldDisplayWillPricingInDocument(willBreakdown);
+  const extraWillDiscount = willBreakdown
+    ? Math.max(0, willBreakdown.totalDiscountAmount - willBreakdown.scaleDiscountAmount - willBreakdown.pickupDiscountAmount)
+    : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/70 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200">
@@ -103,6 +121,16 @@ export default function ViewOrderModal({
                 {isWholesale && (
                   <span className="text-[10px] font-black bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full border border-purple-200">
                     👑 Mayorista
+                  </span>
+                )}
+                {showWillPricing && willBreakdown && (
+                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                    willBreakdown.hasDiscount
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}>
+                    {willBreakdown.shortLabel}
+                    {willBreakdown.hasDiscount ? ` · -${formatWillDiscountPercent(willBreakdown.discountPercentage)}` : ' · Sin desc. escala'}
                   </span>
                 )}
                 <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider border ${
@@ -275,6 +303,44 @@ export default function ViewOrderModal({
 
           </div>
 
+          {/* Banner Escala Mayorista Will */}
+          {showWillPricing && willBreakdown && (
+            <div className={`rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+              willBreakdown.hasDiscount
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-amber-50 border-amber-200 text-amber-950'
+            }`}>
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-wider opacity-80">
+                  {willBreakdown.isWholesaleTierActive
+                    ? 'Escala Mayorista Will Aplicada'
+                    : willBreakdown.mode === 'mayorista'
+                      ? 'Modo Mayorista Will · Sin escala alcanzada'
+                      : 'Bonificación Retiro Depósito Will'}
+                </p>
+                <p className="font-extrabold text-xs mt-0.5">
+                  {willBreakdown.tierLabel}{willBreakdown.totalWillUnits > 0 ? ` · ${willBreakdown.totalWillUnits} u. Will` : ''}
+                </p>
+              </div>
+              <div className="sm:text-right shrink-0">
+                {willBreakdown.hasDiscount ? (
+                  <>
+                    <p className="font-mono font-black text-emerald-700">
+                      Desc. aplicado: -{formatPrice(willBreakdown.totalDiscountAmount)}
+                    </p>
+                    <p className="text-[10px] font-bold text-emerald-800">
+                      {formatWillDiscountPercent(willBreakdown.discountPercentage)} OFF s/ Lista Minorista
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] font-bold text-amber-800">
+                    Sin descuento por escala (Lista Minorista)
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Tabla de Artículos del Pedido */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
             <div className="bg-slate-900 text-white px-4 py-2.5 flex items-center justify-between">
@@ -305,6 +371,10 @@ export default function ViewOrderModal({
                     const displaySku = (item.sku && !item.sku.startsWith("AUTO-")) 
                       ? item.sku 
                       : (item.sku || item.product_name || item.name || "Producto");
+                    const willItemDetail = showWillPricing
+                      ? getWillItemDetail(willBreakdown, item, idx)
+                      : undefined;
+                    const hasWillLineDiscount = Boolean(willItemDetail && willItemDetail.totalDiscountPerUnit > 0);
 
                     return (
                       <tr key={idx} className="hover:bg-slate-50/50">
@@ -313,9 +383,28 @@ export default function ViewOrderModal({
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-extrabold text-slate-900">{displaySku}</div>
+                          {hasWillLineDiscount && willBreakdown && (
+                            <span className="inline-block mt-0.5 text-[9.5px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                              {willBreakdown.isWholesaleTierActive
+                                ? `${willBreakdown.shortLabel}${willBreakdown.isPickup ? ' · Retiro' : ''}`
+                                : 'Retiro Depósito'}
+                            </span>
+                          )}
                         </td>
                         {!order.personal_withdrawal && <><td className="py-2.5 px-3 text-right font-mono text-slate-600">
-                          {formatPrice(price)}
+                          {hasWillLineDiscount && willItemDetail && (
+                            <div className="text-[10px] text-slate-400 line-through">
+                              {formatPrice(willItemDetail.listUnitPrice)}
+                            </div>
+                          )}
+                          <div className={hasWillLineDiscount ? 'font-bold text-slate-900' : ''}>
+                            {formatPrice(price)}
+                          </div>
+                          {hasWillLineDiscount && willItemDetail && (
+                            <div className="text-[9.5px] font-bold text-emerald-700">
+                              -{formatPrice(willItemDetail.totalDiscountPerUnit)}/u. (-{willItemDetail.discountPercentage}%)
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-black text-slate-900">
                           {formatPrice(subtotal)}
@@ -408,6 +497,32 @@ export default function ViewOrderModal({
 
             {/* Totales Resumen */}
             <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2 text-xs">
+              {showWillPricing && willBreakdown && willBreakdown.hasDiscount && (
+                <>
+                  <div className="flex justify-between text-slate-400 font-semibold">
+                    <span>Subtotal Lista Minorista:</span>
+                    <span className="font-mono line-through">{formatPrice(itemsSubtotal + willBreakdown.totalDiscountAmount)}</span>
+                  </div>
+                  {willBreakdown.scaleDiscountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-bold">
+                      <span>Desc. {willBreakdown.shortLabel}:</span>
+                      <span className="font-mono">-{formatPrice(willBreakdown.scaleDiscountAmount)}</span>
+                    </div>
+                  )}
+                  {willBreakdown.pickupDiscountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-bold">
+                      <span>Desc. Retiro Depósito Will:</span>
+                      <span className="font-mono">-{formatPrice(willBreakdown.pickupDiscountAmount)}</span>
+                    </div>
+                  )}
+                  {extraWillDiscount > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-bold">
+                      <span>Bonificación Adicional Will:</span>
+                      <span className="font-mono">-{formatPrice(extraWillDiscount)}</span>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="flex justify-between text-slate-600 font-semibold">
                 <span>Subtotal Artículos:</span>
                 <span className="font-mono">{formatPrice(itemsSubtotal)}</span>

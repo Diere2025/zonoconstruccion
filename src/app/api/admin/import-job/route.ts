@@ -465,6 +465,12 @@ async function runBackgroundImportJob(jobId: string, payload: any) {
 
     const advSourcesMap = new Map();
     advertisingSources.forEach(r => advSourcesMap.set(normalizeText(r.name), r.id));
+    if (!advSourcesMap.has(normalizeText('Meta - Termotanques Cooper')) && advSourcesMap.has(normalizeText('Meta - Termotanques Will'))) {
+      advSourcesMap.set(normalizeText('Meta - Termotanques Cooper'), advSourcesMap.get(normalizeText('Meta - Termotanques Will')));
+    }
+    if (!advSourcesMap.has(normalizeText('Meta - Sillones Miami')) && advSourcesMap.has(normalizeText('Meta - Sillones Miami / Skarpo'))) {
+      advSourcesMap.set(normalizeText('Meta - Sillones Miami'), advSourcesMap.get(normalizeText('Meta - Sillones Miami / Skarpo')));
+    }
 
     const orderMediumsMap = new Map();
     (orderMediumsRes.data || []).forEach(r => orderMediumsMap.set(normalizeText(r.name), r.id));

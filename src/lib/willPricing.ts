@@ -58,18 +58,54 @@ export const WILL_PRICE_TIERS: Record<WillPricingTierId, WillTierPrices> = {
 };
 
 export interface WillPriceableItem {
-  id: string;
+  id?: string;
+  product_id?: string;
   name?: string;
+  product_name?: string;
   sku?: string;
   brand?: string | null;
   quantity: number;
   price?: number;
-  customPrice: number;
+  unit_price?: number;
+  customPrice?: number;
   basePrice?: number;
   discountType?: 'percentage' | 'fixed';
   discountValue?: number;
   is_outlet_unit?: boolean;
   isIncludedInKit?: boolean;
+}
+
+export interface WillPricingItemDetail {
+  key: string;
+  capacity: WillCapacityLiters;
+  quantity: number;
+  listUnitPrice: number;
+  tierDeliveryUnitPrice: number;
+  tierUnitPrice: number;
+  appliedUnitPrice: number;
+  scaleDiscountPerUnit: number;
+  pickupDiscountPerUnit: number;
+  totalDiscountPerUnit: number;
+  totalDiscountAmount: number;
+  discountPercentage: number;
+}
+
+export interface WillPricingBreakdown {
+  mode: WillOrderPricingMode;
+  isPickup: boolean;
+  totalWillUnits: number;
+  tierId: WillPricingTierId;
+  tierLabel: string;
+  shortLabel: string;
+  isWholesaleTierActive: boolean;
+  listSubtotal: number;
+  appliedSubtotal: number;
+  scaleDiscountAmount: number;
+  pickupDiscountAmount: number;
+  totalDiscountAmount: number;
+  discountPercentage: number;
+  hasDiscount: boolean;
+  itemsByKey: Record<string, WillPricingItemDetail>;
 }
 
 export interface WillPricingSummary {
@@ -85,14 +121,28 @@ export interface WillPricingSummary {
   nextTierLabel: string | null;
 }
 
-export function detectWillCapacity(item: Pick<WillPriceableItem, 'id' | 'name' | 'sku' | 'brand' | 'is_outlet_unit' | 'isIncludedInKit'>): WillCapacityLiters | null {
+export function getWillItemKey(item: Pick<WillPriceableItem, 'id' | 'product_id' | 'name' | 'product_name' | 'sku'>, index?: number): string {
+  return String(item.product_id || item.id || item.sku || item.product_name || item.name || index || '');
+}
+
+export function getWillItemDetail(
+  breakdown: WillPricingBreakdown | null | undefined,
+  item: WillPriceableItem,
+  index?: number
+): WillPricingItemDetail | undefined {
+  if (!breakdown || detectWillCapacity(item) === null) return undefined;
+  return breakdown.itemsByKey[getWillItemKey(item, index)];
+}
+
+export function detectWillCapacity(item: Pick<WillPriceableItem, 'id' | 'product_id' | 'name' | 'product_name' | 'sku' | 'brand' | 'is_outlet_unit' | 'isIncludedInKit'>): WillCapacityLiters | null {
   if (!item || item.is_outlet_unit || item.isIncludedInKit) return null;
 
-  if (item.id && WILL_CAPACITY_BY_PRODUCT_ID[item.id]) {
-    return WILL_CAPACITY_BY_PRODUCT_ID[item.id];
+  const candidateId = item.product_id || item.id;
+  if (candidateId && WILL_CAPACITY_BY_PRODUCT_ID[candidateId]) {
+    return WILL_CAPACITY_BY_PRODUCT_ID[candidateId];
   }
 
-  const text = `${item.name || ''} ${item.sku || ''} ${item.brand || ''}`
+  const text = `${item.product_name || ''} ${item.name || ''} ${item.sku || ''} ${item.brand || ''}`
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
@@ -224,8 +274,152 @@ export function buildWillQtySignature(items: WillPriceableItem[]): string {
   for (const item of items) {
     const cap = detectWillCapacity(item);
     if (cap !== null) {
-      entries.push(`${item.id}:${cap}:${item.quantity}`);
+      entries.push(`${getWillItemKey(item)}:${cap}:${item.quantity}`);
     }
   }
   return entries.join('|');
+}
+
+export function calculateWillPricingBreakdown(
+  items: WillPriceableItem[],
+  options: { mode: WillOrderPricingMode; isPickup: boolean }
+): WillPricingBreakdown {
+  let totalWillUnits = 0;
+  for (const item of items || []) {
+    if (detectWillCapacity(item) !== null) {
+      totalWillUnits += Math.max(0, Number(item.quantity) || 0);
+    }
+  }
+
+  const summary = resolveWillPricingSummary({
+    mode: options.mode,
+    totalWillUnits,
+    isPickup: options.isPickup,
+  });
+
+  let listSubtotal = 0;
+  let appliedSubtotal = 0;
+  let scaleDiscountAmount = 0;
+  let pickupDiscountAmount = 0;
+  const itemsByKey: Record<string, WillPricingItemDetail> = {};
+
+  (items || []).forEach((item, index) => {
+    const capacity = detectWillCapacity(item);
+    if (capacity === null) return;
+    const qty = Math.max(0, Number(item.quantity) || 0);
+    if (qty <= 0) return;
+
+    const listUnitPrice = getWillUnitPrice(capacity, 'minorista', false);
+    const tierDeliveryUnitPrice = getWillUnitPrice(capacity, summary.tierId, false);
+    const tierUnitPrice = getWillUnitPrice(capacity, summary.tierId, options.isPickup);
+    const rawApplied = item.unit_price !== undefined ? item.unit_price : item.customPrice;
+    const appliedUnitPrice = rawApplied !== undefined ? Math.max(0, Number(rawApplied) || 0) : tierUnitPrice;
+
+    const totalDiscountPerUnit = Math.max(0, listUnitPrice - appliedUnitPrice);
+    const rawScalePerUnit = Math.max(0, listUnitPrice - tierDeliveryUnitPrice);
+    const rawPickupPerUnit = options.isPickup ? Math.max(0, tierDeliveryUnitPrice - tierUnitPrice) : 0;
+
+    const effectiveScalePerUnit = Math.min(rawScalePerUnit, totalDiscountPerUnit);
+    const effectivePickupPerUnit = Math.min(rawPickupPerUnit, Math.max(0, totalDiscountPerUnit - effectiveScalePerUnit));
+
+    listSubtotal += listUnitPrice * qty;
+    appliedSubtotal += appliedUnitPrice * qty;
+    scaleDiscountAmount += effectiveScalePerUnit * qty;
+    pickupDiscountAmount += effectivePickupPerUnit * qty;
+
+    const key = getWillItemKey(item, index);
+    itemsByKey[key] = {
+      key,
+      capacity,
+      quantity: qty,
+      listUnitPrice,
+      tierDeliveryUnitPrice,
+      tierUnitPrice,
+      appliedUnitPrice,
+      scaleDiscountPerUnit: effectiveScalePerUnit,
+      pickupDiscountPerUnit: effectivePickupPerUnit,
+      totalDiscountPerUnit,
+      totalDiscountAmount: totalDiscountPerUnit * qty,
+      discountPercentage: listUnitPrice > 0 ? Math.round((totalDiscountPerUnit / listUnitPrice) * 100) : 0,
+    };
+  });
+
+  const totalDiscountAmount = Math.max(0, listSubtotal - appliedSubtotal);
+  const discountPercentage = listSubtotal > 0
+    ? Math.round((totalDiscountAmount / listSubtotal) * 1000) / 10
+    : 0;
+
+  return {
+    mode: summary.mode,
+    isPickup: summary.isPickup,
+    totalWillUnits: summary.totalWillUnits,
+    tierId: summary.tierId,
+    tierLabel: summary.tierLabel,
+    shortLabel: summary.shortLabel,
+    isWholesaleTierActive: summary.isWholesaleTierActive,
+    listSubtotal,
+    appliedSubtotal,
+    scaleDiscountAmount,
+    pickupDiscountAmount,
+    totalDiscountAmount,
+    discountPercentage,
+    hasDiscount: totalDiscountAmount > 0,
+    itemsByKey,
+  };
+}
+
+export function resolveWillPricingBreakdownFromOrder(params: {
+  items: WillPriceableItem[];
+  channel?: string | null;
+  pricingMode?: string | null;
+  savedTierLabel?: string | null;
+  freightType?: string | null;
+  locality?: string | null;
+  isPickup?: boolean;
+}): WillPricingBreakdown | null {
+  const items = params.items || [];
+  let totalWillUnits = 0;
+  for (const item of items) {
+    if (detectWillCapacity(item) !== null) {
+      totalWillUnits += Math.max(0, Number(item.quantity) || 0);
+    }
+  }
+
+  const tierText = (params.savedTierLabel || '').toLowerCase();
+  const mode: WillOrderPricingMode =
+    params.pricingMode === 'mayorista' ||
+    tierText.includes('escala') ||
+    (params.channel === 'mayorista' && totalWillUnits >= 3)
+      ? 'mayorista'
+      : 'minorista';
+
+  if (totalWillUnits === 0 && mode !== 'mayorista') {
+    return null;
+  }
+
+  const localityNorm = (params.locality || '').trim().toLowerCase();
+  const freightNorm = (params.freightType || '').trim().toLowerCase();
+  const inferredPickup = params.isPickup !== undefined
+    ? Boolean(params.isPickup)
+    : (
+        tierText.includes('retiro') ||
+        ['depósito', 'deposito'].includes(localityNorm) ||
+        freightNorm.includes('retiro')
+      );
+
+  return calculateWillPricingBreakdown(items, {
+    mode,
+    isPickup: inferredPickup,
+  });
+}
+
+export function shouldDisplayWillPricingInDocument(breakdown: WillPricingBreakdown | null | undefined): boolean {
+  if (!breakdown) return false;
+  return breakdown.mode === 'mayorista' || breakdown.hasDiscount;
+}
+
+export function formatWillDiscountPercent(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
+  const rounded = Math.round(pct * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${String(rounded).replace('.', ',')}%`;
 }

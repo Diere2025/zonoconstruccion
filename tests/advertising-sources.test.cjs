@@ -7,7 +7,13 @@ const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/advertisingSources.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: exportsObject });
-const { advertisingSourcesForChannel, sortAdvertisingSources } = exportsObject;
+const {
+  advertisingSourcesForChannel,
+  sortAdvertisingSources,
+  isMetaAdvertisingSource,
+  formatAdvertisingSourceOptionLabel,
+  partitionAdvertisingSources,
+} = exportsObject;
 const source = (id, name, channel, sort_order, is_active = true) => ({ id, name, channel, sort_order, is_active });
 
 test('new names configured in settings appear in the selected channel and saved order', () => {
@@ -33,4 +39,31 @@ test('disabled and empty options stay absent; legacy data has a compatible chann
   assert.equal(advertisingSourcesForChannel(legacy, 'minorista')[0].id, '2');
   assert.equal(advertisingSourcesForChannel(legacy, 'mayorista')[0].id, '1');
   assert.equal(sortAdvertisingSources(legacy).length, 2);
+});
+
+test('partitions Meta vs non-Meta sources and strips Meta prefix for column display', () => {
+  const sources = [
+    source('1', 'Meta - Escaleras', 'minorista', 1),
+    source('2', 'Meta - Termotanques Will', 'minorista', 2),
+    source('3', 'Derivación Will', 'ambos', 3),
+    source('4', 'Meta - Sillones Miami / Skarpo', 'minorista', 4),
+    source('5', 'Orgánico / Cliente Habitual / Recomendado', 'minorista', 5),
+    source('6', 'Mayorista', 'minorista', 6),
+  ];
+  const { meta, other } = partitionAdvertisingSources(sources);
+  assert.deepEqual(Array.from(meta, s => s.name), [
+    'Meta - Escaleras',
+    'Meta - Termotanques Will',
+    'Meta - Sillones Miami / Skarpo',
+  ]);
+  assert.deepEqual(Array.from(other, s => s.name), [
+    'Derivación Will',
+    'Orgánico / Cliente Habitual / Recomendado',
+    'Mayorista',
+  ]);
+  assert.equal(isMetaAdvertisingSource('Meta - Termotanques Will'), true);
+  assert.equal(isMetaAdvertisingSource('Derivación Will'), false);
+  assert.equal(formatAdvertisingSourceOptionLabel('Meta - Termotanques Will', { stripMetaPrefix: true }), 'Termotanques Will');
+  assert.equal(formatAdvertisingSourceOptionLabel('Meta - Sillones Miami / Skarpo', { stripMetaPrefix: true }), 'Sillones Miami / Skarpo');
+  assert.equal(formatAdvertisingSourceOptionLabel('Derivación Will', { stripMetaPrefix: true }), 'Derivación Will');
 });

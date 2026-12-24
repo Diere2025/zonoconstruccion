@@ -21,6 +21,13 @@ import { createPrintablePdf } from "@/lib/printablePdf";
 import { formatPrice } from "@/lib/utils";
 import type { OrderDiscountItem } from "@/types";
 import { calculateCascadingDiscounts } from "@/lib/orderDiscounts";
+import {
+  WillPricingBreakdown,
+  formatWillDiscountPercent,
+  getWillItemDetail,
+  resolveWillPricingBreakdownFromOrder,
+  shouldDisplayWillPricingInDocument,
+} from "@/lib/willPricing";
 
 export interface PrintableOrderItem {
   id?: string;
@@ -53,6 +60,9 @@ export interface PrintableOrderData {
   employee_review_status?: string | null;
   personal_withdrawal?: boolean;
   channel?: string;
+  pricing_mode?: 'minorista' | 'mayorista';
+  will_wholesale_tier?: string | null;
+  will_pricing_breakdown?: WillPricingBreakdown | null;
   commercial_brand?: 'zono' | 'aquafort';
   advertising_source_name?: string;
   order_medium_name?: string;
@@ -241,6 +251,19 @@ export default function PrintableOrderModal({
   const balance = order.pending_balance !== undefined 
     ? order.pending_balance 
     : (order.payment_status === 'Abonado' ? 0 : Math.max(0, finalTotal - deposit));
+
+  const willBreakdown = order.will_pricing_breakdown ?? resolveWillPricingBreakdownFromOrder({
+    items: order.order_items || [],
+    channel: order.channel,
+    pricingMode: order.pricing_mode,
+    savedTierLabel: order.will_wholesale_tier,
+    freightType: order.freight_type,
+    locality: order.locality,
+  });
+  const showWillPricing = !order.personal_withdrawal && shouldDisplayWillPricingInDocument(willBreakdown);
+  const extraWillDiscount = willBreakdown
+    ? Math.max(0, willBreakdown.totalDiscountAmount - willBreakdown.scaleDiscountAmount - willBreakdown.pickupDiscountAmount)
+    : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-sm overflow-hidden">
@@ -524,6 +547,61 @@ export default function PrintableOrderModal({
                 </div>
               </div>
 
+              {/* BANNER ESCALA MAYORISTA / DESCUENTO WILL */}
+              {showWillPricing && willBreakdown && (
+                <div
+                  style={{
+                    backgroundColor: willBreakdown.hasDiscount ? "#ecfdf5" : "#fffbeb",
+                    border: `1px solid ${willBreakdown.hasDiscount ? "#6ee7b7" : "#fde68a"}`,
+                    borderRadius: "8px",
+                    padding: "8px 12px",
+                    marginBottom: "12px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                  }}
+                >
+                  <div>
+                    <div
+                      style={{
+                        fontSize: "8.5px",
+                        fontWeight: 900,
+                        color: willBreakdown.hasDiscount ? "#047857" : "#b45309",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.5px",
+                      }}
+                    >
+                      {willBreakdown.isWholesaleTierActive
+                        ? "ESCALA MAYORISTA WILL APLICADA"
+                        : willBreakdown.mode === "mayorista"
+                          ? "MODO MAYORISTA WILL · SIN ESCALA ALCANZADA"
+                          : "BONIFICACIÓN RETIRO DEPÓSITO WILL"}
+                    </div>
+                    <div style={{ fontSize: "11px", fontWeight: 800, color: "#0f172a", marginTop: "2px" }}>
+                      {willBreakdown.tierLabel}
+                      {willBreakdown.totalWillUnits > 0 ? ` · ${willBreakdown.totalWillUnits} u. Will` : ""}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: "right", flexShrink: 0 }}>
+                    {willBreakdown.hasDiscount ? (
+                      <>
+                        <div style={{ fontSize: "11px", fontWeight: 900, color: "#047857", fontFamily: "monospace" }}>
+                          Desc. aplicado: -{formatPrice(willBreakdown.totalDiscountAmount)}
+                        </div>
+                        <div style={{ fontSize: "9px", fontWeight: 800, color: "#065f46" }}>
+                          {formatWillDiscountPercent(willBreakdown.discountPercentage)} OFF s/ Lista Minorista
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ fontSize: "9.5px", fontWeight: 800, color: "#92400e" }}>
+                        Sin descuento por escala (Lista Minorista)
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* TABLA DE PRODUCTOS DEL PEDIDO */}
               <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: "14px" }}>
                 <thead>
@@ -531,7 +609,7 @@ export default function PrintableOrderModal({
                     <th style={{ padding: "7px 10px", textAlign: "center", width: "50px", borderTopLeftRadius: "6px" }}>Cant.</th>
                     <th style={{ padding: "7px 12px" }}>SKU</th>
                     {!order.personal_withdrawal && <>
-                      <th style={{ padding: "7px 10px", textAlign: "right", width: "110px" }}>Precio Unitario</th>
+                      <th style={{ padding: "7px 10px", textAlign: "right", width: "140px" }}>Precio Unitario</th>
                       <th style={{ padding: "7px 12px", textAlign: "right", width: "120px", borderTopRightRadius: "6px" }}>Subtotal</th>
                     </>}
                   </tr>
@@ -545,6 +623,10 @@ export default function PrintableOrderModal({
                     const displaySku = (item.sku && !item.sku.startsWith("AUTO-")) 
                       ? item.sku 
                       : (item.sku || item.product_name || item.name || "Producto");
+                    const willItemDetail = showWillPricing
+                      ? getWillItemDetail(willBreakdown, item, index)
+                      : undefined;
+                    const hasWillLineDiscount = Boolean(willItemDetail && willItemDetail.totalDiscountPerUnit > 0);
 
                     return (
                       <tr key={index} style={{ backgroundColor: rowBg, borderBottom: "1px solid #e2e8f0", fontSize: "10.5px" }}>
@@ -555,9 +637,28 @@ export default function PrintableOrderModal({
                           <div style={{ fontWeight: 800, color: "#0f172a" }}>
                             {displaySku}
                           </div>
+                          {hasWillLineDiscount && willBreakdown && (
+                            <div style={{ fontSize: "8.5px", fontWeight: 800, color: "#047857", marginTop: "2px" }}>
+                              {willBreakdown.isWholesaleTierActive
+                                ? `${willBreakdown.shortLabel}${willBreakdown.isPickup ? " · Retiro Depósito" : ""}`
+                                : "Retiro Depósito"}
+                            </div>
+                          )}
                         </td>
                         {!order.personal_withdrawal && <><td style={{ padding: "7px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>
-                          {formatPrice(unitPrice)}
+                          {hasWillLineDiscount && willItemDetail && (
+                            <div style={{ fontSize: "8.5px", color: "#94a3b8", textDecoration: "line-through", lineHeight: 1.1 }}>
+                              {formatPrice(willItemDetail.listUnitPrice)}
+                            </div>
+                          )}
+                          <div style={{ fontWeight: hasWillLineDiscount ? 800 : 600, color: hasWillLineDiscount ? "#0f172a" : "#475569" }}>
+                            {formatPrice(unitPrice)}
+                          </div>
+                          {hasWillLineDiscount && willItemDetail && (
+                            <div style={{ fontSize: "8px", fontWeight: 800, color: "#047857", lineHeight: 1.2 }}>
+                              -{formatPrice(willItemDetail.totalDiscountPerUnit)}/u. (-{willItemDetail.discountPercentage}%)
+                            </div>
+                          )}
                         </td>
                         <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 900, color: "#0f172a", fontFamily: "monospace" }}>
                           {formatPrice(subtotal)}
@@ -678,6 +779,35 @@ export default function PrintableOrderModal({
                     gap: "5px"
                   }}
                 >
+                  {showWillPricing && willBreakdown && willBreakdown.hasDiscount && (
+                    <>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "9.5px", color: "#64748b" }}>
+                        <span>Subtotal Lista Minorista:</span>
+                        <span style={{ fontFamily: "monospace", textDecoration: "line-through" }}>
+                          {formatPrice(itemsSubtotal + willBreakdown.totalDiscountAmount)}
+                        </span>
+                      </div>
+                      {willBreakdown.scaleDiscountAmount > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "9.5px", color: "#047857", fontWeight: 800 }}>
+                          <span>Desc. {willBreakdown.shortLabel}:</span>
+                          <span style={{ fontFamily: "monospace" }}>-{formatPrice(willBreakdown.scaleDiscountAmount)}</span>
+                        </div>
+                      )}
+                      {willBreakdown.pickupDiscountAmount > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "9.5px", color: "#047857", fontWeight: 800 }}>
+                          <span>Desc. Retiro Depósito Will:</span>
+                          <span style={{ fontFamily: "monospace" }}>-{formatPrice(willBreakdown.pickupDiscountAmount)}</span>
+                        </div>
+                      )}
+                      {extraWillDiscount > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "9.5px", color: "#047857", fontWeight: 800 }}>
+                          <span>Bonificación Adicional Will:</span>
+                          <span style={{ fontFamily: "monospace" }}>-{formatPrice(extraWillDiscount)}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
+
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", color: "#475569" }}>
                     <span>Subtotal Artículos:</span>
                     <span style={{ fontFamily: "monospace", fontWeight: 700 }}>{formatPrice(itemsSubtotal)}</span>
