@@ -179,8 +179,23 @@ export async function POST(request: Request) {
       dbPaymentMethods = masterCache.paymentMethods;
       dbPhoneLines = masterCache.phoneLines;
     } else {
+      const fetchAllProducts = async () => {
+        const all: Array<{ id: string; name: string; sku: string | null; price: number | null }> = [];
+        for (let offset = 0; ; offset += 1000) {
+          const { data, error } = await supabaseAdmin
+            .from('products')
+            .select('id, name, sku, price')
+            .order('id', { ascending: true })
+            .range(offset, offset + 999);
+          if (error) throw error;
+          if (data && data.length > 0) all.push(...data);
+          if (!data || data.length < 1000) break;
+        }
+        return all;
+      };
+
       const [
-        productsRes,
+        allProducts,
         sellersRes,
         localitiesRes,
         advSourcesRes,
@@ -188,7 +203,7 @@ export async function POST(request: Request) {
         paymentMethodsRes,
         phoneLinesRes
       ] = await Promise.all([
-        supabaseAdmin.from('products').select('id, name, sku, price').limit(2000),
+        fetchAllProducts(),
         supabaseAdmin.from('sellers').select('id, full_name, is_organic'),
         supabaseAdmin.from('localities').select('id, name, zone_id'),
         supabaseAdmin.from('advertising_sources').select('id, name'),
@@ -197,7 +212,6 @@ export async function POST(request: Request) {
         supabaseAdmin.from('phone_lines').select('id, phone_number')
       ]);
 
-      if (productsRes.error) throw productsRes.error;
       if (sellersRes.error) throw sellersRes.error;
       if (localitiesRes.error) throw localitiesRes.error;
       if (advSourcesRes.error) throw advSourcesRes.error;
@@ -205,7 +219,7 @@ export async function POST(request: Request) {
       if (paymentMethodsRes.error) throw paymentMethodsRes.error;
       if (phoneLinesRes.error) throw phoneLinesRes.error;
 
-      dbProducts = [...(productsRes.data || [])].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+      dbProducts = [...allProducts].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
       dbSellers = sellersRes.data || [];
       dbLocalities = localitiesRes.data || [];
       dbAdvSources = advSourcesRes.data || [];
@@ -1045,10 +1059,13 @@ export async function POST(request: Request) {
               cleanProductName(p.name) === csvCleanName || 
               (p.sku && cleanProductName(p.sku) === csvCleanName)
             );
+            const preservedDbProductId = !matchedProd
+              ? dbItems.find(dbi => cleanProductName(dbi.product_name) === csvCleanName && dbi.product_id)?.product_id || null
+              : null;
 
             sheetItems.push({
               order_id: dbOrder.id,
-              product_id: matchedProd ? matchedProd.id : null,
+              product_id: matchedProd ? matchedProd.id : preservedDbProductId,
               product_name: prodName,
               quantity: qty,
               unit_price: unitPrice,
