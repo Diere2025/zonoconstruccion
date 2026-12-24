@@ -1240,6 +1240,8 @@ export default function PedidosPage() {
   const isNewClient = !selectedClientId;
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const manualAddressClientIdRef = useRef('');
+  const manualPickupSelectedRef = useRef(false);
+  const lastNonPickupAddressIdRef = useRef('');
   const [clientSearchQuery, setClientSearchQuery] = useState("");
   const [debouncedClientSearch, setDebouncedClientSearch] = useState("");
   const [debouncedOrderSearch, setDebouncedOrderSearch] = useState("");
@@ -3190,7 +3192,7 @@ export default function PedidosPage() {
         setClientAddresses(data);
         if (!canAutofill()) return;
         // Una carga tardía de direcciones no debe pisar el retiro elegido a mano.
-        if (manualAddressClientIdRef.current === selectedClientId) return;
+        if (manualAddressClientIdRef.current === selectedClientId || manualPickupSelectedRef.current) return;
         // Auto-select principal, default or queried address
         if (data.length > 0) {
           let selectedAddress = data[0];
@@ -3276,6 +3278,44 @@ export default function PedidosPage() {
       setAclaraciones(addr.delivery_notes || "");
       setFlete(loc?.zones?.delivery_times?.name || "");
     }
+  };
+
+  const resolveNonPickupAddressId = () => {
+    if (selectedClientId) {
+      const savedLast = lastNonPickupAddressIdRef.current;
+      if (savedLast && savedLast !== PICKUP_ADDRESS_ID && clientAddresses.some(a => a.id === savedLast)) {
+        return savedLast;
+      }
+      if (clientAddresses.length > 0) {
+        return clientAddresses[0].id;
+      }
+    }
+    return "nueva_direccion";
+  };
+
+  const handleTogglePickup = (checked: boolean) => {
+    if (checked) {
+      if (selectedAddressId && selectedAddressId !== PICKUP_ADDRESS_ID) {
+        lastNonPickupAddressIdRef.current = selectedAddressId;
+      }
+      manualPickupSelectedRef.current = true;
+      handleAddressChange(PICKUP_ADDRESS_ID);
+      return;
+    }
+    manualPickupSelectedRef.current = false;
+    handleAddressChange(resolveNonPickupAddressId());
+  };
+
+  const handleToggleViaCargo = (checked: boolean) => {
+    if (checked) {
+      if (isPickup) {
+        manualPickupSelectedRef.current = false;
+        handleAddressChange(resolveNonPickupAddressId());
+      }
+      setIsViaCargo(true);
+      return;
+    }
+    setIsViaCargo(false);
   };
 
   const productById = React.useMemo(() => new Map<string, Product>(products.map(p => [p.id, p])), [products]);
@@ -3702,10 +3742,16 @@ export default function PedidosPage() {
       setShowPostalCode(!!shippingSnapshot?.postal_code);
       // 4. Set address and shipping details
       if (order.locality === 'Depósito' && order.freight_type === PICKUP_LABEL) {
+        manualPickupSelectedRef.current = true;
+        lastNonPickupAddressIdRef.current = '';
         setSelectedAddressId(PICKUP_ADDRESS_ID);
       } else if (order.shipping_address_id) {
+        manualPickupSelectedRef.current = false;
+        lastNonPickupAddressIdRef.current = order.shipping_address_id;
         setSelectedAddressId(order.shipping_address_id);
       } else {
+        manualPickupSelectedRef.current = false;
+        lastNonPickupAddressIdRef.current = '';
         setSelectedAddressId("nueva_direccion");
       }
 
@@ -4015,6 +4061,8 @@ export default function PedidosPage() {
       }
     ]);
     setSelectedClientId("");
+    manualPickupSelectedRef.current = false;
+    lastNonPickupAddressIdRef.current = '';
     setSelectedAddressId("");
     setClientSearchQuery("");
     setNewClientName("");
@@ -6350,6 +6398,8 @@ export default function PedidosPage() {
       setSelectedClientId("");
       setSourceQuoteId(null);
       setSourceVisitId(null);setSourceVisitQuoteId(null);
+      manualPickupSelectedRef.current = false;
+      lastNonPickupAddressIdRef.current = '';
       setSelectedAddressId("");
       setClientSearchQuery("");
       setNewClientName("");
@@ -7013,6 +7063,8 @@ export default function PedidosPage() {
                           setNewClientPhone("");
                           setClientSearchQuery("");
                           setClientAddresses([]);
+                          manualPickupSelectedRef.current = false;
+                          lastNonPickupAddressIdRef.current = '';
                           setSelectedAddressId("");
                           setDireccion("");
                           setAclaraciones("");
@@ -7061,7 +7113,16 @@ export default function PedidosPage() {
                       <div className="flex-1 max-w-[300px]">
                         <select
                           value={selectedAddressId}
-                          onChange={e => handleAddressChange(e.target.value)}
+                          onChange={e => {
+                            const nextId = e.target.value;
+                            if (nextId === PICKUP_ADDRESS_ID) {
+                              handleTogglePickup(true);
+                              return;
+                            }
+                            manualPickupSelectedRef.current = false;
+                            lastNonPickupAddressIdRef.current = nextId;
+                            handleAddressChange(nextId);
+                          }}
                           className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white font-bold text-[10px] outline-none cursor-pointer"
                         >
                           {clientAddresses.map(a => (
@@ -7252,10 +7313,16 @@ export default function PedidosPage() {
                 <MapPin className="w-4 h-4 text-brand-500" /> {isPickup ? 'Lugar de retiro' : 'Destino de Reparto'}
               </h3>
               <div className="space-y-3">
-                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-blue-200 bg-white p-3 text-xs font-bold text-blue-900">
-                  <input type="checkbox" checked={isViaCargo} onChange={e => { setIsViaCargo(e.target.checked); if (e.target.checked && isPickup) setSelectedAddressId('nueva_direccion'); }} />
-                  Envío por Vía Cargo
-                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-xs font-bold transition-colors ${isPickup ? 'border-emerald-400 bg-emerald-50 text-emerald-900' : 'border-emerald-200 bg-white text-emerald-900 hover:bg-emerald-50/40'}`}>
+                    <input type="checkbox" checked={isPickup} onChange={e => handleTogglePickup(e.target.checked)} />
+                    Retiro en depósito
+                  </label>
+                  <label className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-xs font-bold transition-colors ${isViaCargo ? 'border-blue-400 bg-blue-50 text-blue-900' : 'border-blue-200 bg-white text-blue-900 hover:bg-blue-50/40'}`}>
+                    <input type="checkbox" checked={isViaCargo} onChange={e => handleToggleViaCargo(e.target.checked)} />
+                    Envío por Vía Cargo
+                  </label>
+                </div>
                 {isViaCargo ? (
                   <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
                     <strong>VÍA CARGO</strong>
@@ -7269,7 +7336,11 @@ export default function PedidosPage() {
                 ) : isPickup ? (
                   <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                     <p className="text-xs font-bold text-emerald-800">{PICKUP_LABEL}</p>
-                    <p className="text-[11px] text-emerald-700">Este pedido se retira en depósito. La dirección guardada del cliente se conserva para futuros envíos.</p>
+                    <p className="text-[11px] text-emerald-700">
+                      {isNewClient
+                        ? 'Este pedido se retira en depósito. No es necesario cargar dirección de envío.'
+                        : 'Este pedido se retira en depósito. La dirección guardada del cliente se conserva para futuros envíos.'}
+                    </p>
                     <textarea value={deliveryDetail} onChange={e => setDeliveryDetail(e.target.value)} placeholder="Indicaciones para el retiro (opcional)" className="w-full rounded-lg border border-emerald-200 bg-white p-2 text-xs outline-none" />
                   </div>
                 ) : (
