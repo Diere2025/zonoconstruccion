@@ -10,7 +10,7 @@ import {
   type Delivered,
   type MarginOrder,
 } from '@/lib/costs/dailyMargin';
-import type { Purchase, Result, Setting } from '@/lib/costs/model';
+import { catalogIdentity, type Purchase, type Result, type Setting } from '@/lib/costs/model';
 import { readCosts, readHistoricalCostInputs } from '@/lib/costs/server';
 import {
   isAccountDate,
@@ -314,11 +314,12 @@ export async function calculateSupplierCmvSummary(
   }
   const paidSinceStartArs = paidCents / 100;
 
-  // Build full set of product IDs for this supplier (direct + outlet/child variants)
+  // Build full set of product IDs and normalized names for this supplier (direct + outlet/child variants)
   const directProductIds = (relsRes.data || [])
     .map((r) => r.product_id as string | null)
     .filter((id): id is string => Boolean(id));
   const supplierProductIds = new Set<string>(directProductIds);
+  const supplierProductByName = new Map<string, string>();
 
   if (directProductIds.length > 0) {
     const [outletsRes, variantsRes] = await Promise.all([
@@ -344,6 +345,45 @@ export async function calculateSupplierCmvSummary(
       }
     }
   }
+
+  // Load product names and fallback costs for all supplier products so order_items with null product_id still match
+  const prodCostMap = new Map<string, number>();
+  const prodIdsArr = [...supplierProductIds];
+  for (let i = 0; i < prodIdsArr.length; i += 150) {
+    const batch = prodIdsArr.slice(i, i + 150);
+    const pRes = await db
+      .from('products')
+      .select('id, name, cost_price, unified_cost')
+      .in('id', batch);
+    if (!pRes.error && pRes.data) {
+      for (const p of pRes.data) {
+        const pid = p.id as string;
+        const c =
+          Number(p.unified_cost) > 0 ? Number(p.unified_cost) : Number(p.cost_price) || 0;
+        if (c > 0) prodCostMap.set(pid, c);
+        const normName = catalogIdentity(String(p.name || ''));
+        if (normName && !supplierProductByName.has(normName)) {
+          supplierProductByName.set(normName, pid);
+        }
+      }
+    }
+  }
+
+  const resolveSupplierProductId = (item: {
+    product_id: string | null;
+    product_name: string;
+  }): string | null => {
+    if (item.product_id && supplierProductIds.has(item.product_id)) {
+      return item.product_id;
+    }
+    if (!item.product_id) {
+      const normName = catalogIdentity(item.product_name || '');
+      if (normName && supplierProductByName.has(normName)) {
+        return supplierProductByName.get(normName)!;
+      }
+    }
+    return null;
+  };
 
   let cmvAccumulatedArs = 0;
   let unitsAccumulated = 0;
@@ -409,29 +449,10 @@ export async function calculateSupplierCmvSummary(
       if (!dSet || dSet.size !== 1) return false;
       const day = [...dSet][0];
       if (day < rule.startDate || day > cutoffDate) return false;
-      return (o.order_items || []).some(
-        (item) => item.product_id && supplierProductIds.has(item.product_id)
-      );
+      return (o.order_items || []).some((item) => Boolean(resolveSupplierProductId(item)));
     });
 
     if (supplierOrders.length > 0) {
-      // Load fallback product cost_price in case any product isn't mapped in cost_system_state
-      const prodCostMap = new Map<string, number>();
-      const prodIdsArr = [...supplierProductIds];
-      for (let i = 0; i < prodIdsArr.length; i += 150) {
-        const batch = prodIdsArr.slice(i, i + 150);
-        const pRes = await db
-          .from('products')
-          .select('id, cost_price, unified_cost')
-          .in('id', batch);
-        if (!pRes.error && pRes.data) {
-          for (const p of pRes.data) {
-            const c = Number(p.unified_cost) > 0 ? Number(p.unified_cost) : Number(p.cost_price) || 0;
-            if (c > 0) prodCostMap.set(p.id as string, c);
-          }
-        }
-      }
-
       // Build historical daily catalogs (exact same engine as /api/admin/rentabilidad-diaria)
       const dayProductCodes = new Map<string, Set<string>>();
       const allProductCodes = new Set<string>();
@@ -474,14 +495,15 @@ export async function calculateSupplierCmvSummary(
         const margin = orderMargin(o, day, catalog, 'historical', [], byDay ? day : null);
         // Pair each order_item with its computed margin line by index
         o.order_items.forEach((rawItem, idx) => {
-          if (!rawItem.product_id || !supplierProductIds.has(rawItem.product_id)) return;
+          const resolvedProductId = resolveSupplierProductId(rawItem);
+          if (!resolvedProductId) return;
           const line = margin.lines[idx];
           const qty = Number(rawItem.quantity) || 0;
           if (!Number.isFinite(qty) || qty <= 0) return;
 
           let unitCost = line?.unitCost ?? null;
           if (unitCost == null || !Number.isFinite(unitCost) || unitCost <= 0) {
-            const fallback = prodCostMap.get(rawItem.product_id);
+            const fallback = prodCostMap.get(resolvedProductId);
             if (fallback && fallback > 0) {
               unitCost = fallback;
             }
@@ -499,9 +521,9 @@ export async function calculateSupplierCmvSummary(
           if (day === cutoffDate) {
             unitsYesterday += qty;
             cmvYesterdayArs += itemCmv;
-            const key = rawItem.product_id || rawItem.product_name;
+            const key = resolvedProductId || rawItem.product_name;
             const existing = yesterdayMap.get(key) || {
-              productId: rawItem.product_id,
+              productId: resolvedProductId,
               name: rawItem.product_name,
               quantity: 0,
               cmv: 0,
