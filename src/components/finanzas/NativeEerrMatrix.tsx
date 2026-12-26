@@ -53,7 +53,14 @@ export default function NativeEerrMatrix({ report }: { report: Report }) {
     return rows.length ? [{ ...group, rows }] : [];
   });
 
-  const projection = days.length ? estimatedBalance * period.length / days.length : null;
+  const workingDaysTotal = report.calendar?.workingDaysTotal ?? period.length;
+  const workingDaysElapsed = report.calendar?.workingDaysThroughCutoff ?? days.length;
+  const holidays = report.calendar?.holidays ?? [];
+  const holidaySet = new Set(holidays);
+  const projection = workingDaysElapsed > 0 ? estimatedBalance * workingDaysTotal / workingDaysElapsed : null;
+  const workingDaysDetail = workingDaysElapsed > 0
+    ? `${workingDaysElapsed}/${workingDaysTotal} días hábiles${holidays.length ? ` · ${holidays.length} ${holidays.length === 1 ? 'feriado' : 'feriados'}` : ''}`
+    : 'Sin días hábiles transcurridos al corte';
   const amount = (category: string) => report.groups.find(group => group.category === category)?.amount ?? 0;
   const adSpend = amount('Publicidad') + amount('Publicidad (Fee)') + amount('Publicidad TikTok') + runningEstimate;
   const freight = amount('Servicio de Flete');
@@ -64,9 +71,11 @@ export default function NativeEerrMatrix({ report }: { report: Report }) {
     {
       label: 'Proyección fin de mes',
       value: projection,
-      detail: totals.result === null
-        ? 'Estimación parcial por días calendario · pendiente de conciliación'
-        : 'Estimación por días calendario',
+      detail: workingDaysElapsed === 0
+        ? workingDaysDetail
+        : totals.result === null
+          ? `Estimación parcial · ${workingDaysDetail} · pendiente de conciliación`
+          : `Estimación · ${workingDaysDetail}`,
     },
   ];
   const controls = [
@@ -107,7 +116,16 @@ export default function NativeEerrMatrix({ report }: { report: Report }) {
                 <th scope="col" className={nameCell + ' bg-slate-100'}>Rubro / Concepto</th>
                 <th scope="col" className="min-w-32 px-3 py-2.5 text-right">Total al corte</th>
                 <th scope="col" className="min-w-20 px-3 py-2.5 text-right">% Inc.</th>
-                {days.map(day => <th key={day.day} scope="col" className="whitespace-nowrap px-3 py-2.5 text-right">{displayDate(day.day).slice(0, 5)}</th>)}
+                {days.map(day => {
+                  const isHoliday = holidaySet.has(day.day);
+                  return (
+                    <th key={day.day} scope="col" title={isHoliday ? 'Feriado no trabajado (peso 0)' : undefined}
+                      className={'whitespace-nowrap px-3 py-2.5 text-right ' + (isHoliday ? 'bg-amber-50 text-amber-900' : '')}>
+                      {displayDate(day.day).slice(0, 5)}
+                      {isHoliday && <span className="block text-[10px] font-medium text-amber-700">Feriado</span>}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody>

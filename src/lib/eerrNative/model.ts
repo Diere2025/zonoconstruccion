@@ -36,6 +36,37 @@ export function period(month:string,latestDay=localYesterday(),until?:string) {
  const days=Array.from({length:Number(cutoff.slice(-2))},(_,i)=>month+'-'+String(i+1).padStart(2,'0'));
  return {month,start,end,cutoff,length,days};
 }
+export function monthWorkingCandidates(month:string) {
+ if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw new Error('Mes inválido.');
+ const [year,m]=month.split('-').map(Number),length=new Date(Date.UTC(year,m,0)).getUTCDate();
+ const out:string[]=[];
+ for(let i=1;i<=length;i++){
+  const day=month+'-'+String(i).padStart(2,'0');
+  if(new Date(day+'T00:00:00Z').getUTCDay()!==0)out.push(day);
+ }
+ return out;
+}
+export function validateHolidays(value:unknown,month:string):string[] {
+ if(value===undefined||value===null)return [];
+ if(!Array.isArray(value))throw new Error('Lista de feriados inválida.');
+ const candidates=monthWorkingCandidates(month);
+ const valid=new Set(candidates);
+ const unique=new Set<string>();
+ for(const item of value){
+  if(typeof item!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(item))throw new Error('Feriado inválido.');
+  if(!valid.has(item)){
+   const parsed=new Date(item+'T00:00:00Z');
+   if(item.startsWith(month+'-')&&!Number.isNaN(parsed.getTime())&&parsed.toISOString().slice(0,10)===item&&parsed.getUTCDay()===0){
+    throw new Error('Los domingos ya valen 0 y no deben cargarse como feriado.');
+   }
+   throw new Error('Los feriados deben pertenecer al mes seleccionado.');
+  }
+  unique.add(item);
+ }
+ const out=[...unique].sort();
+ if(out.length>=candidates.length)throw new Error('Debe quedar al menos un día hábil en el mes.');
+ return out;
+}
 export function validateProvisions(value:unknown):Provisions {
  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Precarga inválida.');
  const out:Provisions={};
@@ -307,7 +338,7 @@ export function resolveExchangeAccounting(
  };
 }
 
-export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={},exchangeContexts:ReadonlyMap<string,LinkedExchangeContext>=new Map(),pureReturns:PureReturnImpact[]=[],scrapRecoveries:ScrapRecoveryIncome[]=[]) {
+export function buildReport(month:string,sales:Sale[],movements:Movement[],provisions:Provisions,latestDay=localYesterday(),until?:string,reviews:ReadonlyMap<string,ExchangeReview>=new Map(),advertising?:Advertising,exchangeResults:CurrencyExchangeResult[]=[],payroll:PayrollCosts={},exchangeContexts:ReadonlyMap<string,LinkedExchangeContext>=new Map(),pureReturns:PureReturnImpact[]=[],scrapRecoveries:ScrapRecoveryIncome[]=[],holidays:readonly string[]=[]) {
  const fromPayroll=(category:string)=>Object.hasOwn(payroll,category);
  const monthlyCosts={...provisions};
  for(const [category,amount] of Object.entries(payroll)){
@@ -583,7 +614,9 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
    note:scrap.note || 'Compensación / recupero de scrap',
   });
  }
- const workingDays = period(month, p.end).days.filter(day => new Date(day + 'T00:00:00Z').getUTCDay() !== 0);
+ const holidayList = validateHolidays(holidays, month);
+ const holidaySet = new Set(holidayList);
+ const workingDays = period(month, p.end).days.filter(day => new Date(day + 'T00:00:00Z').getUTCDay() !== 0 && !holidaySet.has(day));
  const workingDaysThroughCutoff = workingDays.filter(day => day <= p.cutoff);
  for(const [category,v] of Object.entries(monthlyCosts)){
   if(metaCategory(category))continue;
@@ -604,7 +637,7 @@ export function buildReport(month:string,sales:Sale[],movements:Movement[],provi
  const hasFxLoss = entries.some(e => e.kind === 'expense' && e.category === fxDiffCategory);
  const groups=[...expenseCategories,tiktokCategory,...(hasFxLoss?[fxDiffCategory]:[])].map(category=>({category,amount:entries.filter(e=>e.kind==='expense'&&e.category===category).reduce((n,e)=>n+cents(e.amount),0)/100,mode:fromPayroll(category)?'Liquidación de sueldos':category===fxDiffCategory?'Diferencia de cambio':category===tiktokCategory?'Consumo de Redot':metaCategory(category)?'Consumo de Meta':provisions[category as ExpenseCategory]?'Precarga (reemplaza movimientos)':'Movimientos de caja',replaced:(excludedExpenseByProvision[category]||0)/100}));
  const hasScrapRecovery = entries.some(e => e.kind === 'other-income' && e.category === SCRAP_RECOVERY_CATEGORY);
- return {period:p,totals,days,groups,entries,issues,excludedMovements,exchanges,returns,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye de lunes a sábado hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),...(hasScrapRecovery?['Las notas de crédito de proveedores marcadas como recupero de scrap se imputan automáticamente en «Otros ingresos / recupero de scrap» por su importe neto sin IVA.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Los cambios y devoluciones acreditan el costo restituido o recupero según el destino y responsable de la mercadería devuelta.','Las precargas reemplazan el rubro completo. Se dividen entre los días de lunes a sábado del mes y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
+ return {period:p,calendar:{workingDaysTotal:workingDays.length,workingDaysThroughCutoff:workingDaysThroughCutoff.length,holidays:holidayList},totals,days,groups,entries,issues,excludedMovements,exchanges,returns,missingCosts:missing,status:hasIssues?'incomplete':'provisional',notices:[...(holidayList.length?['Feriados no trabajados excluidos del prorrateo y la proyección: '+holidayList.map(displayDate).join(', ')+'.']:[]),...(Object.keys(payroll).length?['La liquidación confirmada sustituye la precarga de '+Object.keys(payroll).join(' y ')+'. Se distribuye entre los días hábiles de lunes a sábado (sin feriados cargados) hasta el corte. Los pagos vinculados quedan excluidos de caja.']:[]),...(hasScrapRecovery?['Las notas de crédito de proveedores marcadas como recupero de scrap se imputan automáticamente en «Otros ingresos / recupero de scrap» por su importe neto sin IVA.']:[]),'Resultado gerencial provisional. Los gastos sin devengamiento ni precarga se imputan por fecha de caja.','El CMV usa el costo de materiales/compra vigente en la fecha de entrega de cada pedido. Los cambios y devoluciones acreditan el costo restituido o recupero según el destino y responsable de la mercadería devuelta.','Las precargas reemplazan el rubro completo. Se dividen entre los días hábiles de lunes a sábado del mes (excluyendo feriados no trabajados) y se imputan hasta la fecha de corte.','Sueldos, cargas, publicidad, fee, gas, impuestos y gastos pendientes deben revisarse aun si el rubro figura en cero. No es un cierre contable.']};
 }
 
 /** Chart values retain identified amounts even when the full result is pending. */

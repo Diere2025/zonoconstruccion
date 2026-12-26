@@ -4,8 +4,8 @@ const model=load('src/lib/eerrNative/model.ts');
 const exchangeModel=load('src/lib/eerrNative/exchanges.ts');
 function api({denied=null,rpcError=null,missing=false,exclusions=[],orders=[],costDetails=[],now,fixtures={}}={}){
  const trace=[];
- let reads=0,writes=0;const db={auth:{getUser:async()=>({data:{user:{id:'actor'}}})},rpc:async()=>{writes++;return {data:{version:1},error:rpcError};},from:table=>{
-  reads++;const result=table==='eerr_monthly_provisions'?{data:null,error:missing?{code:'42P01'}:null}:{data:fixtures[table]??[],error:null};
+ let reads=0,writes=0;const db={auth:{getUser:async()=>({data:{user:{id:'actor'}}})},rpc:async(name,params)=>{writes++;trace.push({rpc:name,params});return {data:{version:1},error:rpcError};},from:table=>{
+  reads++;const result=table==='eerr_monthly_provisions'?{data:fixtures.eerr_monthly_provisions??null,error:missing?{code:'42P01'}:null}:{data:fixtures[table]??[],error:null};
   const q={then:(resolve,reject)=>Promise.resolve(result).then(resolve,reject)};for(const method of ['select','eq','gte','lt','lte','order','range','in','maybeSingle'])q[method]=(...args)=>{trace.push({table,method,args});return q;};return q;
  }};
  const route=load('src/app/api/admin/finanzas/eerr-native/route.ts',name=>{
@@ -147,4 +147,25 @@ test('supplier scrap recovery credit notes flow automatically into EERR API usin
  assert.equal(entry.reference,'NC SCRAP-0001');
  assert.equal(entry.amount,320000);
  assert.match(entry.source,/Proveedor Scrap/);
+});
+test('monthly holidays are loaded on GET, validated on PUT and forwarded to save_eerr_provisions',async()=>{
+ const a=api({
+  fixtures:{
+   eerr_monthly_provisions:{provisions:{Alquileres:{amount:2600,status:'confirmed',note:'Alquiler'}},holidays:['2026-10-12'],version:2,updated_at:'2026-10-01T10:00:00Z'},
+  },
+ });
+ const getRes=await a.GET(request());
+ assert.equal(getRes.status,200);
+ const body=await getRes.json();
+ assert.deepEqual(body.holidays,['2026-10-12']);
+ assert.equal(body.calendar.workingDaysTotal,26);
+ assert.equal(body.days.find(d=>d.day==='2026-10-12').expenses,0);
+ assert.equal(body.totals.expenses,2600);
+ const badPut=await a.PUT(request({month:'2026-10',version:2,provisions:{},holidays:['2026-10-04']}));
+ assert.equal(badPut.status,400);
+ assert.equal(a.writes(),0);
+ const okPut=await a.PUT(request({month:'2026-10',version:2,provisions:{},holidays:['2026-10-12']}));
+ assert.equal(okPut.status,200);
+ const rpcCall=a.trace.find(t=>t.rpc==='save_eerr_provisions');
+ assert.deepEqual(Array.from(rpcCall.params.p_holidays),['2026-10-12']);
 });

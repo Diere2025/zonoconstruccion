@@ -2,7 +2,7 @@
 import {useEffect,useId,useRef,useState} from 'react';
 import {supabase} from '@/lib/supabase';
 import {createAuthenticatedRequester} from '@/lib/authenticatedRequest';
-import {buildReport,displayDate,expenseCategories,localYesterday,period,provisionFieldErrors,validateProvisions,type Provisions,type ExpenseCategory,type ExcludedMovement} from '@/lib/eerrNative/model';
+import {buildReport,displayDate,expenseCategories,localYesterday,monthWorkingCandidates,period,provisionFieldErrors,validateHolidays,validateProvisions,type Provisions,type ExpenseCategory,type ExcludedMovement} from '@/lib/eerrNative/model';
 import NativeEerrCharts from './NativeEerrCharts';
 import NativeEerrMatrix from './NativeEerrMatrix';
 import NativeEerrExchanges from './NativeEerrExchanges';
@@ -10,7 +10,8 @@ import NativeEerrAdvertising from './NativeEerrAdvertising';
 import type { Advertising } from '@/lib/eerrNative/advertising';
 import type { ExchangeReview } from '@/lib/eerrNative/exchanges';
 const request=createAuthenticatedRequester(supabase);
-type Report=ReturnType<typeof buildReport>&{advertising?:Advertising;omittedOrders?:{code:string;reason:string}[];provisions:Provisions;version:number;canSave:boolean;canReviewExchanges:boolean;costUpdatedAt:string;generatedAt:string;migrationNotice:string|null};
+type Report=ReturnType<typeof buildReport>&{advertising?:Advertising;omittedOrders?:{code:string;reason:string}[];provisions:Provisions;holidays:string[];version:number;canSave:boolean;canReviewExchanges:boolean;costUpdatedAt:string;generatedAt:string;migrationNotice:string|null};
+const weekdayShort=['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'];
 const money=(n:number|null)=>n===null?'Pendiente':new Intl.NumberFormat('es-AR',{style:'currency',currency: 'ARS', maximumFractionDigits: 0}).format(n);
 const field='rounded border border-slate-300 bg-white px-2 py-1.5 text-slate-900';
 const sections = [
@@ -79,7 +80,7 @@ function ExcludedMovements({ movements }: { movements: ExcludedMovement[] }) {
 
 export default function NativeEerrView(){
  const latestDay = localYesterday();
- const [month,setMonth]=useState(latestDay.slice(0,7)),[data,setData]=useState<Report|null>(null),[draft,setDraft]=useState<Provisions>({}),[error,setError]=useState(''),[loading,setLoading]=useState(false),[saving,setSaving]=useState(false),[dirty,setDirty]=useState(false),[notice,setNotice]=useState(''),[reload,setReload]=useState(0);
+ const [month,setMonth]=useState(latestDay.slice(0,7)),[data,setData]=useState<Report|null>(null),[draft,setDraft]=useState<Provisions>({}),[draftHolidays,setDraftHolidays]=useState<string[]>([]),[error,setError]=useState(''),[loading,setLoading]=useState(false),[saving,setSaving]=useState(false),[dirty,setDirty]=useState(false),[notice,setNotice]=useState(''),[reload,setReload]=useState(0);
  const [selectedCutoff, setSelectedCutoff] = useState<string | null>(null);
  const availablePeriod = period(month, latestDay);
  const cutoff = selectedCutoff ?? availablePeriod.cutoff;
@@ -117,7 +118,7 @@ export default function NativeEerrView(){
      window.removeEventListener('beforeunload', guardUnload);
    };
  }, [dirty]);
- useEffect(()=>{const id=++generation.current;setLoading(true);setData(null);setError('');setDirty(false);setNotice('');setValidationShown(false);request(reportUrl).then((r:Report)=>{if(id===generation.current){setData(r);setDraft(r.provisions);}}).catch((e:Error)=>{if(id===generation.current)setError(e.message);}).finally(()=>{if(id===generation.current)setLoading(false);});return()=>{generation.current++;};},[reportUrl,reload]);
+ useEffect(()=>{const id=++generation.current;setLoading(true);setData(null);setError('');setDirty(false);setNotice('');setValidationShown(false);request(reportUrl).then((r:Report)=>{if(id===generation.current){setData(r);setDraft(r.provisions);setDraftHolidays(r.holidays??r.calendar?.holidays??[]);}}).catch((e:Error)=>{if(id===generation.current)setError(e.message);}).finally(()=>{if(id===generation.current)setLoading(false);});return()=>{generation.current++;};},[reportUrl,reload]);
  const followAdvertising=section==='advertising'&&!!data?.advertising&&!loading&&!dirty&&!saving;
  useEffect(()=>{
    if(!followAdvertising)return;
@@ -129,14 +130,14 @@ export default function NativeEerrView(){
      running=true;
      try{
        const updated:Report=await request(reportUrl);
-       if(active&&current===generation.current){setData(updated);setDraft(updated.provisions);}
+       if(active&&current===generation.current){setData(updated);setDraft(updated.provisions);setDraftHolidays(updated.holidays??updated.calendar?.holidays??[]);}
      }catch{
        if(active&&current===generation.current)setError('No se pudo actualizar el seguimiento de Meta. Usá Actualizar para reintentar.');
      }finally{running=false;}
    },5*60*1000);
    return()=>{active=false;window.clearInterval(timer);};
  },[followAdvertising,reportUrl,reload]);
- async function save(){if(!data)return;setValidationShown(true);setError('');setNotice('');let provisions:Provisions;try{provisions=validateProvisions(draft);}catch(e){setError(e instanceof Error?e.message:'Revisá la precarga.');requestAnimationFrame(()=>provisionPanel.current?.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus());return;}setSaving(true);try{await request('/api/admin/finanzas/eerr-native',{method:'PUT',body:JSON.stringify({month,version:data.version,provisions})});const r=await request(reportUrl);setData(r);setDraft(r.provisions);setDirty(false);setValidationShown(false);setNotice('Precarga guardada. Resultado recalculado.');}catch(e){setError(e instanceof Error?e.message:'No se pudo guardar.');}finally{setSaving(false);}}
+ async function save(){if(!data)return;setValidationShown(true);setError('');setNotice('');let provisions:Provisions;let holidays:string[];try{provisions=validateProvisions(draft);holidays=validateHolidays(draftHolidays,month);}catch(e){setError(e instanceof Error?e.message:'Revisá la precarga.');requestAnimationFrame(()=>provisionPanel.current?.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus());return;}setSaving(true);try{await request('/api/admin/finanzas/eerr-native',{method:'PUT',body:JSON.stringify({month,version:data.version,provisions,holidays})});const r=await request(reportUrl);setData(r);setDraft(r.provisions);setDraftHolidays(r.holidays??r.calendar?.holidays??[]);setDirty(false);setValidationShown(false);setNotice('Precarga y feriados guardados. Resultado recalculado.');}catch(e){setError(e instanceof Error?e.message:'No se pudo guardar.');}finally{setSaving(false);}}
  function changeMonth(value:string){if(dirty&&!window.confirm('Hay una precarga sin guardar. ¿Querés descartarla y cambiar de mes?'))return;setMonth(value);setSelectedCutoff(null);}
  function changeCutoff(value:string){if(dirty&&!window.confirm('Hay una precarga sin guardar. ¿Querés descartarla y cambiar la fecha de corte?'))return;setSelectedCutoff(value === availablePeriod.cutoff ? null : value);}
  function refresh(){if(dirty&&!window.confirm('Hay una precarga sin guardar. ¿Querés descartarla y recargar?'))return;setReload(v=>v+1);}
@@ -148,6 +149,9 @@ export default function NativeEerrView(){
    if(current===generation.current){setData(updated);setNotice('Seguimiento del cambio guardado.');}
  }
  function edit(category:ExpenseCategory,patch:Partial<NonNullable<Provisions[ExpenseCategory]>>){setDraft(d=>({...d,[category]:{amount:NaN,status:'estimated',note:'',...d[category],...patch}}));setDirty(true);setError('');}
+ function toggleHoliday(day:string){setDraftHolidays(prev=>prev.includes(day)?prev.filter(item=>item!==day):[...prev,day].sort());setDirty(true);setError('');}
+ const monthCandidates = monthWorkingCandidates(month);
+ const workingDaysPreview = monthCandidates.length - draftHolidays.length;
  const currentYear = Number(latestDay.slice(0,4));
  const latestMonth = latestDay.slice(5,7);
  return <section className="w-full min-w-0 space-y-5 rounded-xl border border-slate-200 bg-white p-4 text-slate-900 sm:p-6">
@@ -238,10 +242,43 @@ export default function NativeEerrView(){
    </section>
 
    <section {...panelProps('provisions')} ref={provisionPanel}>
-    <h2 className="font-semibold">Precarga mensual</h2><p className="my-3 text-sm text-slate-600">La precarga es opcional: el EERR calcula con los movimientos registrados. Activá solo los rubros que querés reemplazar y completá importe, estado y fundamento. Ingresá el importe del mes completo. Se divide entre los días de lunes a sábado del mes y se imputa hasta la fecha de corte. Un cero explícito también reemplaza los movimientos. Confirmado describe la precarga, no certifica todo el EERR.</p>{!data.canSave&&<p role="alert" className="mb-3 rounded bg-amber-50 p-3 text-sm text-amber-900">La precarga está deshabilitada: {data.migrationNotice||'no se pudo habilitar su almacenamiento.'} Una vez habilitada, pulsá Actualizar.</p>}
+    <h2 className="font-semibold">Precarga mensual</h2><p className="my-3 text-sm text-slate-600">La precarga es opcional: el EERR calcula con los movimientos registrados. Activá solo los rubros que querés reemplazar y completá importe, estado y fundamento. Ingresá el importe del mes completo. Se divide entre los días hábiles de lunes a sábado del mes (excluyendo feriados no trabajados) y se imputa hasta la fecha de corte. Un cero explícito también reemplaza los movimientos. Confirmado describe la precarga, no certifica todo el EERR.</p>{!data.canSave&&<p role="alert" className="mb-3 rounded bg-amber-50 p-3 text-sm text-amber-900">La precarga está deshabilitada: {data.migrationNotice||'no se pudo habilitar su almacenamiento.'} Una vez habilitada, pulsá Actualizar.</p>}
     {data.advertising&&<p className="mb-3 text-sm text-slate-600">Publicidad y su fee se calculan desde el consumo de Meta.</p>}
     {data.groups.some(g=>g.mode==='Liquidación de sueldos')&&<p className="mb-3 text-sm">Los rubros de personal confirmados se actualizan desde <a className="underline" href="/admin/finanzas/sueldos">Sueldos</a>. Sus precargas quedan en pausa.</p>}
-    <fieldset disabled={saving||!data.canSave} className="space-y-3">{expenseCategories.filter(category=>!data.groups.some(g=>g.category===category&&g.mode==='Liquidación de sueldos')).filter(category=>!data.advertising||!['Publicidad','Publicidad (Fee)'].includes(category)).map((category,index)=>{const v=draft[category],errors=validationShown&&v?provisionFieldErrors(v):{};return <div key={category} className="rounded border p-3">
+    <fieldset disabled={saving||!data.canSave} className="space-y-3">
+     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+       <div>
+        <h3 className="text-sm font-semibold text-slate-900">Feriados no trabajados del mes (peso 0)</h3>
+        <p className="text-xs text-slate-600">Todos los días de lunes a sábado valen 1 y los domingos 0. Marcá solo los feriados en los que no se trabaja (ej. 25/12, 01/01): no reciben cuota diaria de sueldos ni precargas y se descuentan de la proyección.</p>
+       </div>
+       {draftHolidays.length>0&&<button type="button" onClick={()=>{setDraftHolidays([]);setDirty(true);setError('');}} className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">Limpiar feriados</button>}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+       {monthCandidates.map(day=>{
+        const selected=draftHolidays.includes(day);
+        const dow=new Date(day+'T00:00:00Z').getUTCDay();
+        const blockLast=!selected&&workingDaysPreview<=1;
+        return (
+         <button
+          key={day}
+          type="button"
+          aria-pressed={selected}
+          disabled={blockLast}
+          onClick={()=>toggleHoliday(day)}
+          className={'rounded-md border px-2 py-1 text-xs font-medium tabular-nums transition '+(selected?'border-amber-500 bg-amber-100 text-amber-950 shadow-sm':'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100')+' disabled:opacity-40'}
+         >
+          {weekdayShort[dow]} {displayDate(day).slice(0,5)}
+         </button>
+        );
+       })}
+      </div>
+      <p className="mt-2.5 text-xs text-slate-600">
+       Días hábiles del mes: <strong>{workingDaysPreview}</strong> de {monthCandidates.length} (lun–sáb)
+       {draftHolidays.length>0&&<> · Feriados en 0: <strong>{draftHolidays.map(displayDate).join(', ')}</strong></>}
+      </p>
+     </div>
+     {expenseCategories.filter(category=>!data.groups.some(g=>g.category===category&&g.mode==='Liquidación de sueldos')).filter(category=>!data.advertising||!['Publicidad','Publicidad (Fee)'].includes(category)).map((category,index)=>{const v=draft[category],errors=validationShown&&v?provisionFieldErrors(v):{};return <div key={category} className="rounded border p-3">
      <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={!!v} onChange={e=>{if(e.target.checked)edit(category,{});else{setDraft(d=>{const next={...d};delete next[category];return next;});setDirty(true);setError('');}}}/>{category}</label>
      {v&&<div className="mt-2 grid gap-2 sm:grid-cols-3">
       <label className="text-sm">Importe mensual ARS<input aria-label={'Importe '+category} aria-invalid={!!errors.amount} aria-describedby={errors.amount?`provision-amount-${index}`:undefined} className={field+' block w-full'} type="number" min="0" step="0.01" max="1000000000000" value={Number.isNaN(v.amount)?'':v.amount} onChange={e=>edit(category,{amount:e.target.value===''?NaN:Number(e.target.value)})}/>{errors.amount&&<span id={`provision-amount-${index}`} className="mt-1 block text-red-700">{errors.amount}</span>}</label>

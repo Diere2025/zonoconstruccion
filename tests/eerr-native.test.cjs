@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),ts=require('typescript');
 const exportsModel={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/eerrNative/model.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:exportsModel,Intl,Date,Set,Map,Number,Object,Array,Error});
-const {buildReport,validateProvisions,provisionFieldErrors,period,dailyProgress}=exportsModel;
+const {buildReport,validateProvisions,validateHolidays,provisionFieldErrors,period,dailyProgress}=exportsModel;
 const sale=(patch={})=>({id:'o',code:'PED1',day:'2026-10-01',sales:1000,freightCharged:100,surchargesCharged:50,cost:400,knownCost:400,exchange:false,status:'Estimación',...patch});
 const movement=(patch={})=>({id:'m',day:'2026-10-01',code:'PAG1',concept:'Gasto',category:'Gastos Operativos',type:'egreso',amount:100,personal:0,currency:'ARS',businessUnit:'ZONO',reversed:false,...patch});
 const run=(sales=[],moves=[],p={},today='2026-10-31')=>buildReport('2026-10',sales,moves,p,today);
@@ -249,4 +249,23 @@ test('scrap recovery credit notes add dedicated other-income line in EERR report
  assert.equal(scrapRow.total,250000);
  assert.equal(scrapRow.values[4],250000);
  assert.equal(interestRow.values[4],0);
+});
+test('monthly holidays exclude non-working days from proration and working-day calendar counts',()=>{
+ assert.deepEqual(Array.from(validateHolidays(['2026-12-25','2026-12-25'],'2026-12')),['2026-12-25']);
+ assert.throws(()=>validateHolidays(['2026-12-20'],'2026-12'),/domingos/);
+ assert.throws(()=>validateHolidays(['2026-11-25'],'2026-12'),/pertenecer al mes/);
+ assert.throws(()=>validateHolidays(['25/12/2026'],'2026-12'),/Feriado inválido/);
+ const provisions={Alquileres:{amount:260000,status:'confirmed',note:'Alquiler diciembre'}};
+ const partial=buildReport('2026-12',[],[],provisions,'2026-12-26','2026-12-25',new Map(),undefined,[],{},new Map(),[],[],['2026-12-25']);
+ assert.equal(partial.calendar.workingDaysTotal,26);
+ assert.equal(partial.calendar.workingDaysThroughCutoff,21);
+ assert.deepEqual(Array.from(partial.calendar.holidays),['2026-12-25']);
+ assert.equal(partial.days.find(d=>d.day==='2026-12-20').expenses,0);
+ assert.equal(partial.days.find(d=>d.day==='2026-12-25').expenses,0);
+ assert.equal(partial.days.find(d=>d.day==='2026-12-24').expenses,10000);
+ assert.equal(partial.totals.expenses,210000);
+ assert.ok(partial.notices.some(n=>n.includes('25/12/2026')));
+ const closed=buildReport('2026-12',[],[],provisions,'2026-12-31','2026-12-31',new Map(),undefined,[],{},new Map(),[],[],['2026-12-25']);
+ assert.equal(closed.calendar.workingDaysThroughCutoff,26);
+ assert.equal(closed.totals.expenses,260000);
 });

@@ -4,7 +4,7 @@ import {costDatabase,readCosts} from '@/lib/costs/server';
 import {GET as marginReport} from '../../rentabilidad-diaria/route';
 import {partnerAssignments} from '@/lib/financialOperations/partnerReporting';
 import {readBatches} from '@/lib/financialOperations/readBatches';
-import {buildReport,displayDate,localToday,localYesterday,period,validateProvisions,type CurrencyExchangeResult,type Movement,type Sale,type ScrapRecoveryIncome} from '@/lib/eerrNative/model';
+import {buildReport,displayDate,localToday,localYesterday,period,validateHolidays,validateProvisions,type CurrencyExchangeResult,type Movement,type Sale,type ScrapRecoveryIncome} from '@/lib/eerrNative/model';
 import {analyzeExchangeDetail,validateExchangeReview,type ExchangeReview,type FactoryDisposition,type FaultResponsibility,type LinkedExchangeContext,type LinkedReturnedItem,type PureReturnImpact} from '@/lib/eerrNative/exchanges';
 import {metaCostStart} from '@/lib/eerrNative/advertising';
 import {readAdvertising} from '@/lib/eerrNative/advertisingServer';
@@ -199,9 +199,17 @@ type ExchangeOrderDetailRow = {
   };
 
   // Wave 1: run all independent data sources in parallel
+  const fetchProvisions=async()=>{
+    const primary=await db.from('eerr_monthly_provisions').select('provisions,holidays,version,updated_at').eq('month',p.start).maybeSingle();
+    if(primary.error?.code==='42703'){
+      const fallback=await db.from('eerr_monthly_provisions').select('provisions,version,updated_at').eq('month',p.start).maybeSingle();
+      return {...fallback,data:fallback.data?{...fallback.data,holidays:[]}:null};
+    }
+    return primary;
+  };
   const [marginResponse,config,advertising,raw,payroll,exchangeResults,compMovements,scrapRecoveries]=await Promise.all([
     marginReport(new Request(marginUrl,{headers:request.headers})),
-    db.from('eerr_monthly_provisions').select('provisions,version,updated_at').eq('month',p.start).maybeSingle(),
+    fetchProvisions(),
     p.start>=metaCostStart?readAdvertising(db,request,p.days):undefined,
     fetchPeriodTransactions(),
     db.from('payroll_months').select('costs,closed').eq('month',p.month).maybeSingle(),
@@ -593,7 +601,8 @@ type ExchangeOrderDetailRow = {
   });
   movements.push(...compMovements);
   const provisions=validateProvisions(config.data?.provisions||{});
-  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults,payroll.data?.closed?payroll.data.costs:{},exchangeContexts,pureReturns,scrapRecoveries);
+  const holidays=validateHolidays(config.data?.holidays??[],p.month);
+  const report=buildReport(p.month,sales,movements,provisions,latestDay,p.cutoff,reviews,advertising,exchangeResults,payroll.data?.closed?payroll.data.costs:{},exchangeContexts,pureReturns,scrapRecoveries,holidays);
   if(missingPayroll)report.notices.push('El módulo de sueldos aún no está instalado. Se mantienen las precargas y los movimientos.');
   else if(payroll.data?.closed===false)report.notices.push('Hay una liquidación en borrador. El EERR usa las precargas y los movimientos hasta que confirmes el período.');
   const allExclusions=(margin.exclusions||[]) as {code:string;reason:string;scope:string;affectsResult?:boolean}[];
@@ -601,7 +610,7 @@ type ExchangeOrderDetailRow = {
   const omittedOrders=allExclusions.filter(e=>e.affectsResult===false);
   // A missing or conflicting delivery date must not silently yield a complete result.
   if(exclusions.length){report.issues.push(...exclusions.map(e=>({reference:e.code,reason:e.reason.replace(/\b\d{4}-\d{2}-\d{2}\b/g,displayDate)})));report.status='incomplete';report.totals.result=null;}
-  return reply({...report,advertising,omittedOrders,provisions,version:config.data?.version||0,canSave:!missingMigration,canReviewExchanges,costUpdatedAt:margin.updatedAt,generatedAt:new Date().toISOString(),migrationNotice:missingMigration?'Falta habilitar la precarga mensual en la base de datos.':null});
+  return reply({...report,advertising,omittedOrders,provisions,holidays,version:config.data?.version||0,canSave:!missingMigration,canReviewExchanges,costUpdatedAt:margin.updatedAt,generatedAt:new Date().toISOString(),migrationNotice:missingMigration?'Falta habilitar la precarga mensual en la base de datos.':null});
  }catch(e){return reply({error:e instanceof Error?e.message:'No se pudo calcular el EERR nativo.'},400);}
 }
 export async function PATCH(request:Request){
@@ -621,9 +630,9 @@ export async function PATCH(request:Request){
 }
 export async function PUT(request:Request){
  const denied=await requireFinanceAdmin(request);if(denied)return reply({error:denied.error},denied.status);
- try{const body=await request.json(),p=period(body.month,localToday()),provisions=validateProvisions(body.provisions);if(!Number.isSafeInteger(body.version)||body.version<0)throw new Error('Versión inválida.');
+ try{const body=await request.json(),p=period(body.month,localToday()),provisions=validateProvisions(body.provisions),holidays=validateHolidays(body.holidays??[],p.month);if(!Number.isSafeInteger(body.version)||body.version<0)throw new Error('Versión inválida.');
   const db=costDatabase(),token=request.headers.get('authorization')!.replace(/^Bearer\s+/i,'');const auth=await db.auth.getUser(token);if(auth.error||!auth.data.user)return reply({error:'La sesión venció.'},401);
-  const r=await db.rpc('save_eerr_provisions',{p_actor:auth.data.user.id,p_month:p.start,p_version:body.version,p_provisions:provisions});if(r.error)return reply({error:r.error.message},r.error.code==='40001'?409:400);
+  const r=await db.rpc('save_eerr_provisions',{p_actor:auth.data.user.id,p_month:p.start,p_version:body.version,p_provisions:provisions,p_holidays:holidays});if(r.error)return reply({error:r.error.message},r.error.code==='40001'?409:400);
   return reply({saved:true,version:r.data.version});
  }catch(e){return reply({error:e instanceof Error?e.message:'No se pudo guardar la precarga.'},400);}
 }
