@@ -1,4 +1,4 @@
-import {HOURS,TIME_ZONE,scheduledSlot,isSaleConfirmation,trackedTicket,isZticketLink,createDb,deliverNotice,hash,dayAt,hasNewMessages,listRouteSales,routeNoticeCandidates,renderNotice} from './core.mjs';
+import {HOURS,TIME_ZONE,scheduledSlot,isSaleConfirmation,trackedTicket,isZticketLink,createDb,deliverNotice,hash,dayAt,hasNewMessages,findExistingSale,evaluateNewSale,listRouteSales,routeNoticeCandidates,renderNotice} from './core.mjs';
 import {interpret,transcribe} from './interpret.mjs';
 
 function zticketBase(env){
@@ -214,14 +214,15 @@ export async function execute(env,{key,preview=false}){
     retry=missing;
     if(preview)summary.proposals.push({ticket_id:id,provider,complete:history.complete,missingAudio:missing,sales});
     let owner;
-    const minEvidenceAt=existing.length?Math.max(from,...existing.map(x=>Date.parse(x.created_at)||0)):from;
+    const minEvidenceAt=existing.length?Math.max(from,...existing.map(x=>Math.max(Date.parse(x.created_at)||0,Date.parse(x.updated_at)||0))):from;
     for(const s of sales){
-     const old=existing.find(x=>x.source_key===s.sale_key);
-     if(old?.status==='loaded')continue;
+     const old=findExistingSale(existing,s.sale_key);
+     if(old?.status==='loaded'||old?.status==='cancelled')continue;
      if(!old&&activeExisting.length){summary.review++;continue;}
      if(!old){
-      const evidence=new Set([s.sale_key,...s.evidence_ids]);
-      if(!messages.some(m=>evidence.has(m.id)&&Date.parse(m.createdAt)>=minEvidenceAt))continue;
+      const decision=evaluateNewSale(s,{messages,existing,detectFrom:from,now:new Date(started)});
+      if(decision.action==='skip')continue;
+      if(decision.action==='review')s.status='review';
       if(provider==='zticket'){
        owner??=await zticket(env,'/tickets/'+id);
        if(!owner.whatsapp?.active||String(owner.userId)!==String(source.zticket_user_id))continue;
@@ -235,7 +236,7 @@ export async function execute(env,{key,preview=false}){
      if(s.status==='review')summary.review++;
      if(preview)continue;
      const chatLink=provider==='zticket'?`${zticketBase(env)}/tickets/${id}`:'https://app.whaticket.com/tickets/'+id;
-     const value={source:provider,source_key:s.sale_key,ticket_id:id,seller_id:old?.seller_id||source.seller_id,seller_name:old?.seller_name||source.seller_name,
+     const value={source:provider,source_key:old?.source_key||s.sale_key,ticket_id:id,seller_id:old?.seller_id||source.seller_id,seller_name:old?.seller_name||source.seller_name,
       summary:s.summary,locality:s.locality,date_label:s.date_label,available_from:s.available_from,
       availability_uncertain:s.availability_uncertain,evidence_ids:s.evidence_ids,status:s.status,
       whaticket_link:chatLink,updated_at:new Date().toISOString()};

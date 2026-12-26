@@ -132,6 +132,25 @@ export function hasNewMessages(messages,existing){
   : Math.max(...existing.map(s=>Math.max(Date.parse(s.updated_at)||0,Date.parse(s.created_at)||0)));
  return messages.some(m=>Date.parse(m.createdAt)>threshold&&!/(?:resuelto la conversaci|asignado autom[aá]ticamente|transferido a)/i.test(m.body||'')&&!/^(?:muchas gracias|gracias|a vos|ok|dale|👍|🤝)[ !.]*$/i.test(m.body||''));
 }
+export function normalizeSaleKey(key){
+ return String(key||'').trim().replace(/^wt-/i,'');
+}
+export function findExistingSale(existing,saleKey){
+ const target=normalizeSaleKey(saleKey);
+ if(!target)return undefined;
+ return existing.find(x=>x.source_key===saleKey||normalizeSaleKey(x.source_key)===target);
+}
+export function evaluateNewSale(sale,{messages,existing=[],detectFrom=0,now=new Date()}={}){
+ const keyMsg=messages.find(m=>m.id===sale.sale_key);
+ const keyAt=keyMsg?Date.parse(keyMsg.createdAt):NaN;
+ const minAt=existing.length
+  ? Math.max(detectFrom,...existing.map(x=>Math.max(Date.parse(x.created_at)||0,Date.parse(x.updated_at)||0)))
+  : detectFrom;
+ if(!Number.isFinite(keyAt)||keyAt<minAt)return {action:'skip',reason:'stale_sale_key'};
+ if(sale.available_from&&sale.available_from<dayAt(now))return {action:'review',reason:'past_delivery_date'};
+ if(!existing.length&&now.getTime()-keyAt>48*3600000)return {action:'review',reason:'old_confirmation'};
+ return {action:'allow',reason:null};
+}
 export function renderNotice(sale,now=new Date()){
  const icon=sale.available_from && sale.available_from>nextDeliveryDay(now)?'🔴':'✅';
  const status=sale.status==='loaded'?`📦 <b>CARGADO · ${escape(sale.order_code)}</b>`:sale.status==='cancelled'?'❌ <b>CANCELADO</b>':'⏳ <b>PENDIENTE DE CARGA</b>';

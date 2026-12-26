@@ -143,3 +143,52 @@ test('soporta links de ZTicket y audios desde ZTicket/R2 sin abrir redirecciones
  assert.equal(calls,3);
  await assert.rejects(()=>transcribe({OPENAI_API_KEY:'test'},{mediaUrl:'https://zticket.zono.com.ar/public/r2/audio.ogg'},async()=>new Response('',{status:302,headers:{location:'https://evil.test/steal.ogg'}})),/fuera/);
 });
+test('evita duplicados por prefijo wt-, mensajes previos a carga ERP y ventas viejas migradas',async()=>{
+ const {normalizeSaleKey,findExistingSale,evaluateNewSale}=await core;
+ assert.equal(normalizeSaleKey('wt-da330fa5-2c7c-4686-936f-e3c94fdbaca2'),'da330fa5-2c7c-4686-936f-e3c94fdbaca2');
+ const loadedWhaticket=[{source_key:'da330fa5-2c7c-4686-936f-e3c94fdbaca2',status:'loaded',created_at:'2026-12-21T14:50:59Z',updated_at:'2026-12-21T21:44:52Z'}];
+ assert.equal(findExistingSale(loadedWhaticket,'wt-da330fa5-2c7c-4686-936f-e3c94fdbaca2')?.status,'loaded');
+ const now=new Date('2026-12-26T15:30:00Z');
+ const detectFrom=Date.parse('2026-12-05T12:00:00Z');
+ // Caso 1 & 3: venta ya cargada (Whaticket o ERP) con mensaje de seguimiento posterior no re-dispara la venta vieja.
+ const erpExisting=[{source_key:'erp:JS28409',status:'loaded',created_at:'2026-12-26T15:21:15Z',updated_at:'2026-12-26T15:21:15Z'}];
+ assert.deepEqual(
+  evaluateNewSale({sale_key:'m-old',available_from:'2027-01-04'},{
+   messages:[{id:'m-old',createdAt:'2026-12-26T15:10:00Z'},{id:'m-followup',createdAt:'2026-12-26T15:25:00Z'}],
+   existing:erpExisting,detectFrom,now
+  }),
+  {action:'skip',reason:'stale_sale_key'}
+ );
+ // Recompra legítima posterior a la carga previa sí pasa.
+ assert.deepEqual(
+  evaluateNewSale({sale_key:'m-repeat',available_from:'2026-12-28'},{
+   messages:[{id:'m-old',createdAt:'2026-12-21T14:00:00Z'},{id:'m-repeat',createdAt:'2026-12-26T14:00:00Z'}],
+   existing:loadedWhaticket,detectFrom,now
+  }),
+  {action:'allow',reason:null}
+ );
+ // Caso 2: chat migrado con otro ticket_id y fecha de entrega pasada va a review, nunca auto-publica.
+ assert.deepEqual(
+  evaluateNewSale({sale_key:'m-22',available_from:'2026-12-23'},{
+   messages:[{id:'m-22',createdAt:'2026-12-22T18:00:00Z'}],
+   existing:[],detectFrom,now
+  }),
+  {action:'review',reason:'past_delivery_date'}
+ );
+ // Chat migrado sin existing con confirmación de hace >48h (aunque entrega sea futura) también va a review.
+ assert.deepEqual(
+  evaluateNewSale({sale_key:'m-22',available_from:'2026-12-28'},{
+   messages:[{id:'m-22',createdAt:'2026-12-22T18:00:00Z'}],
+   existing:[],detectFrom,now
+  }),
+  {action:'review',reason:'old_confirmation'}
+ );
+ // Venta nueva real (confirmada hace <48h, fecha vigente) se permite normalmente.
+ assert.deepEqual(
+  evaluateNewSale({sale_key:'m-today',available_from:'2026-12-28'},{
+   messages:[{id:'m-today',createdAt:'2026-12-26T15:00:00Z'}],
+   existing:[],detectFrom,now
+  }),
+  {action:'allow',reason:null}
+ );
+});
