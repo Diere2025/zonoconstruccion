@@ -32,6 +32,11 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       {
+        source: '/vendedores/pedidos/:pedido',
+        destination: '/vendedores/pedidos?pedido=:pedido',
+        permanent: false,
+      },
+      {
         source: '/admin/rendiciones/:id',
         destination: '/admin/rendiciones?rendicion=:id',
         permanent: false,

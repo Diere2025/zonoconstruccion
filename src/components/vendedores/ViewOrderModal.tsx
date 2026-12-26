@@ -1,22 +1,27 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { 
   X, 
   Printer, 
   Edit, 
   MapPin, 
-  Calendar, 
   Truck, 
-  CreditCard, 
   User, 
   Phone, 
   FileText, 
   Package, 
-  Clock, 
-  AlertCircle,
   ExternalLink,
-  MessageSquare
+  MessageSquare,
+  Link2,
+  Check,
+  History,
+  Copy,
+  FileSpreadsheet,
+  XCircle,
+  RotateCcw,
+  Trash2,
+  Loader2
 } from "lucide-react";
 import { formatPrice, cleanDeliveryNotes } from "@/lib/utils";
 import { PrintableOrderData } from "./PrintableOrderModal";
@@ -28,6 +33,10 @@ import {
   resolveWillPricingBreakdownFromOrder,
   shouldDisplayWillPricingInDocument,
 } from "@/lib/willPricing";
+import {
+  buildOrderDirectUrl,
+  resolveOrderActionAvailability,
+} from "@/lib/orderDirectLink";
 
 interface ViewOrderModalProps {
   isOpen: boolean;
@@ -35,6 +44,16 @@ interface ViewOrderModalProps {
   order: PrintableOrderData | null;
   onEdit: (order: PrintableOrderData) => void;
   onPrint: (order: PrintableOrderData) => void;
+  onViewHistory?: (order: PrintableOrderData) => void;
+  onClone?: (order: PrintableOrderData) => void;
+  onSyncSheet?: (order: PrintableOrderData) => void;
+  onCancel?: (order: PrintableOrderData) => void;
+  onReactivate?: (order: PrintableOrderData) => void;
+  onDeleteTestOrder?: (order: PrintableOrderData) => void;
+  userRole?: string;
+  canModifyOrder?: boolean;
+  isSyncing?: boolean;
+  isReactivating?: boolean;
 }
 
 export default function ViewOrderModal({
@@ -42,9 +61,46 @@ export default function ViewOrderModal({
   onClose,
   order,
   onEdit,
-  onPrint
+  onPrint,
+  onViewHistory,
+  onClone,
+  onSyncSheet,
+  onCancel,
+  onReactivate,
+  onDeleteTestOrder,
+  userRole,
+  canModifyOrder = true,
+  isSyncing = false,
+  isReactivating = false,
 }: ViewOrderModalProps) {
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  useEffect(() => {
+    setLinkCopied(false);
+  }, [order?.id, isOpen]);
+
   if (!isOpen || !order) return null;
+
+  const actions = resolveOrderActionAvailability({
+    status: order.status,
+    channel: order.channel,
+    role: userRole,
+    canModifyOrder,
+    isSyncing,
+    isReactivating,
+  });
+
+  const handleCopyDirectLink = async () => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const directUrl = buildOrderDirectUrl(order, origin);
+    try {
+      await navigator.clipboard.writeText(directUrl);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2200);
+    } catch {
+      window.prompt("Copiá el link directo del pedido:", directUrl);
+    }
+  };
 
   const orderNumber = order.legacy_code || order.id.substring(0, 8).toUpperCase();
   const employeeReview = order.employee_review_status ? employeeReviewLabels[order.employee_review_status] : undefined;
@@ -148,7 +204,31 @@ export default function ViewOrderModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Copiar Link Directo */}
+            <button
+              type="button"
+              onClick={handleCopyDirectLink}
+              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer border ${
+                linkCopied
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : "bg-white hover:bg-slate-100 text-slate-700 border-slate-200"
+              }`}
+              title="Copiar link directo de este pedido"
+            >
+              {linkCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Link copiado</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Copiar link</span>
+                </>
+              )}
+            </button>
+
             {/* Botón de Impresión de Comprobante */}
             <button
               type="button"
@@ -161,29 +241,117 @@ export default function ViewOrderModal({
             </button>
 
             {/* Botón de Editar */}
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onEdit(order);
-              }}
-              className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
-              title="Modificar los datos de este pedido"
-            >
-              <Edit className="w-3.5 h-3.5 text-slate-500" />
-              <span>Editar</span>
-            </button>
+            {canModifyOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onEdit(order);
+                }}
+                disabled={!actions.canEdit}
+                className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                title={actions.canEdit ? "Modificar los datos de este pedido" : "No se puede editar un pedido anulado"}
+              >
+                <Edit className="w-3.5 h-3.5 text-slate-500" />
+                <span>Editar</span>
+              </button>
+            )}
 
             {/* Cerrar */}
             <button
               type="button"
               onClick={onClose}
               className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-full transition-colors cursor-pointer"
+              aria-label="Cerrar detalle del pedido"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
+
+        {/* Barra de acciones disponibles según estado y rol */}
+        {(onViewHistory || (actions.canClone && onClone) || (actions.showSyncSheet && onSyncSheet) || (actions.canCancel && onCancel) || (actions.showReactivate && onReactivate) || (actions.canDeleteTestOrder && onDeleteTestOrder)) && (
+          <div className="px-4 sm:px-5 py-2.5 bg-white border-b border-slate-200/80 flex items-center gap-2 flex-wrap shrink-0">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">
+              Acciones:
+            </span>
+            {onViewHistory && (
+              <button
+                type="button"
+                onClick={() => onViewHistory(order)}
+                className="px-2.5 py-1.5 bg-slate-50 hover:bg-purple-50 text-slate-700 hover:text-purple-700 border border-slate-200 hover:border-purple-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Ver Historial de Modificaciones"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Historial</span>
+              </button>
+            )}
+            {actions.canClone && onClone && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onClone(order);
+                }}
+                className="px-2.5 py-1.5 bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Duplicar / Cargar como Nuevo Pedido"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Duplicar</span>
+              </button>
+            )}
+            {actions.showSyncSheet && onSyncSheet && (
+              <button
+                type="button"
+                onClick={() => onSyncSheet(order)}
+                disabled={!actions.canSyncSheet}
+                className="px-2.5 py-1.5 bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title={order.legacy_code ? `Re-enviar a Planilla (Código actual: ${order.legacy_code})` : "Sincronizar a Planilla Google Sheets"}
+              >
+                <FileSpreadsheet className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin text-emerald-600" : ""}`} />
+                <span>{isSyncing ? "Sincronizando..." : "Re-enviar a Planilla"}</span>
+              </button>
+            )}
+            {actions.canCancel && onCancel && (
+              <button
+                type="button"
+                onClick={() => onCancel(order)}
+                className="px-2.5 py-1.5 bg-slate-50 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Anular Pedido"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Anular</span>
+              </button>
+            )}
+            {actions.showReactivate && onReactivate && (
+              <button
+                type="button"
+                onClick={() => onReactivate(order)}
+                disabled={!actions.canReactivate}
+                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                title="Reactivar pedido"
+              >
+                {isReactivating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                <span>Reactivar</span>
+              </button>
+            )}
+            {actions.canDeleteTestOrder && onDeleteTestOrder && (
+              <button
+                type="button"
+                onClick={() => onDeleteTestOrder(order)}
+                className="px-2.5 py-1.5 bg-slate-50 hover:bg-red-600 text-slate-500 hover:text-white border border-slate-200 hover:border-red-600 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ml-auto"
+                title="Eliminar pedido de prueba (sólo administradores)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Eliminar prueba</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Cuerpo del Pedido (Scrollable) */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 custom-scrollbar bg-white">

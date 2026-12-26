@@ -85,7 +85,8 @@ import {
   Ban,
   Printer,
   ExternalLink,
-  Building2
+  Building2,
+  Link2
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { supabase } from "@/lib/supabase";
@@ -109,6 +110,12 @@ import { evaluateDiscountSuggestions, DiscountSuggestion } from "@/lib/discountR
 import { buildSheetOrderItems, normalizePaymentMethodForSheet, normalizeProductNameForSheet } from "@/lib/googleSheets";
 import { detectOrderCategory, hasBiodigestor, resolveOrderCategory } from "@/lib/orderCategory";
 import { calculateCascadingDiscounts } from "@/lib/orderDiscounts";
+import {
+  buildOrderDirectUrl,
+  getOrderDirectSlug,
+  isUuidOrderParam,
+  normalizeOrderLookupParam,
+} from "@/lib/orderDirectLink";
 
 const requestFormData = createAuthenticatedRequester(supabase);
 const LIST_ORDER_COLUMNS: string = 'id, legacy_code, order_date, created_at, status, channel, customer_name, client_id, seller_id, locality, whaticket_link, total_amount, freight_type, employee_withdrawal, employee_review_status, totals_seller:totals->>seller, totals_historical:totals->importacion_historica, zones(name), sellers(full_name), clients(is_wholesale)';
@@ -626,6 +633,11 @@ export default function PedidosPage() {
   // View & Print Order Modals State
   const [isViewOrderModalOpen, setIsViewOrderModalOpen] = useState(false);
   const [selectedOrderForView, setSelectedOrderForView] = useState<PrintableOrderData | null>(null);
+  const [selectedRawOrderForView, setSelectedRawOrderForView] = useState<any | null>(null);
+  const [directOrderParam, setDirectOrderParam] = useState<string | null>(null);
+  const [directOrderLoading, setDirectOrderLoading] = useState<string | null>(null);
+  const [copiedOrderLinkId, setCopiedOrderLinkId] = useState<string | null>(null);
+  const lastLoadedDirectOrderRef = useRef<string | null>(null);
   const [isPrintOrderModalOpen, setIsPrintOrderModalOpen] = useState(false);
   const [selectedOrderForPrint, setSelectedOrderForPrint] = useState<PrintableOrderData | null>(null);
 
@@ -836,6 +848,10 @@ export default function PedidosPage() {
         setDateFrom(firstDay);
         setDateTo(today);
       }
+      const urlPedido = normalizeOrderLookupParam(params.get("pedido"));
+      if (urlPedido) {
+        setDirectOrderParam(urlPedido);
+      }
     }
   }, []);
 
@@ -971,6 +987,18 @@ export default function PedidosPage() {
         setDateFrom(firstDay);
         setDateTo(today);
       }
+
+      const urlPedido = normalizeOrderLookupParam(params.get("pedido"));
+      if (urlPedido) {
+        lastLoadedDirectOrderRef.current = null;
+        setDirectOrderParam(urlPedido);
+      } else {
+        lastLoadedDirectOrderRef.current = null;
+        setDirectOrderParam(null);
+        setIsViewOrderModalOpen(false);
+        setSelectedOrderForView(null);
+        setSelectedRawOrderForView(null);
+      }
     };
 
     const handleCustomNav = (e: any) => {
@@ -999,6 +1027,18 @@ export default function PedidosPage() {
         const { firstDay, today } = getCurrentMonthRange();
         setDateFrom(firstDay);
         setDateTo(today);
+      }
+
+      const urlPedido = normalizeOrderLookupParam(params.get("pedido"));
+      if (urlPedido) {
+        lastLoadedDirectOrderRef.current = null;
+        setDirectOrderParam(urlPedido);
+      } else {
+        lastLoadedDirectOrderRef.current = null;
+        setDirectOrderParam(null);
+        setIsViewOrderModalOpen(false);
+        setSelectedOrderForView(null);
+        setSelectedRawOrderForView(null);
       }
     };
 
@@ -2521,6 +2561,12 @@ export default function PedidosPage() {
       setOrders(prev =>
         prev.map(o => o.id === cancelingOrder.id ? { ...o, status: 'Cancelado' } : o)
       );
+      setSelectedRawOrderForView((prev: any) =>
+        prev?.id === cancelingOrder.id ? { ...prev, status: 'Cancelado', cancel_reason: trimmedReason } : prev
+      );
+      setSelectedOrderForView(prev =>
+        prev && prev.id === cancelingOrder.id ? { ...prev, status: 'Cancelado' } : prev
+      );
 
       setShowCancelOrderModal(false);
     } catch (err: any) {
@@ -2539,6 +2585,12 @@ export default function PedidosPage() {
       if (error) throw error;
       setOrders(prev => prev.map(item => item.id === order.id
         ? { ...item, status: 'Pendiente', cancel_reason: null } : item));
+      setSelectedRawOrderForView((prev: any) =>
+        prev?.id === order.id ? { ...prev, status: 'Pendiente', cancel_reason: null } : prev
+      );
+      setSelectedOrderForView(prev =>
+        prev && prev.id === order.id ? { ...prev, status: 'Pendiente' } : prev
+      );
       setOrderSaveNotice('Pedido reactivado en el ERP. Central, Entregas Actual y Cancelados se sincronizan en segundo plano; el resultado aparecerá en la bandeja.');
       window.dispatchEvent(new Event('order-sync-updated'));
       setRefreshTrigger(prev => prev + 1);
@@ -4301,17 +4353,183 @@ export default function PedidosPage() {
     };
   };
 
-  // Abrir modal de solo lectura
+  const syncPedidoUrlParam = (slug: string | null) => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (slug) {
+      params.set("pedido", slug);
+    } else {
+      params.delete("pedido");
+    }
+    const queryString = params.toString();
+    const nextUrl = queryString
+      ? `${window.location.pathname}?${queryString}`
+      : window.location.pathname;
+    window.history.replaceState(null, "", nextUrl);
+  };
+
+  const handleCloseViewOrder = () => {
+    setIsViewOrderModalOpen(false);
+    setSelectedOrderForView(null);
+    setSelectedRawOrderForView(null);
+    setDirectOrderParam(null);
+    lastLoadedDirectOrderRef.current = null;
+    syncPedidoUrlParam(null);
+  };
+
+  const handleCopyOrderDirectLink = async (order: { id: string; legacy_code?: string | null }) => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const directUrl = buildOrderDirectUrl(order, origin);
+    try {
+      await navigator.clipboard.writeText(directUrl);
+      setCopiedOrderLinkId(order.id);
+      window.setTimeout(() => {
+        setCopiedOrderLinkId(prev => (prev === order.id ? null : prev));
+      }, 2000);
+    } catch {
+      window.prompt("Copiá el link directo del pedido:", directUrl);
+    }
+  };
+
+  const handleDeleteTestOrder = async (p: { id: string; legacy_code?: string | null }) => {
+    const code = String(p.legacy_code || '').trim().toUpperCase();
+    if (!code) {
+      alert('Este pedido todavía no tiene código de planilla y no puede revertirse de forma segura.');
+      return;
+    }
+    const confirmationCode = prompt(
+      `Esta acción es sólo para pedidos de prueba.\n\nSe eliminará ${code} del ERP, se liberará el stock, se limpiarán sus filas en todas las planillas y se borrarán sus avisos registrados de Telegram. El cliente NO será eliminado.\n\nEscribí ${code} para confirmar:`
+    );
+    if (confirmationCode?.trim().toUpperCase() !== code) return;
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('La sesión venció. Volvé a ingresar al ERP.');
+      const res = await fetch('/api/vendedores/delete-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          orderId: p.id,
+          confirmationCode: code
+        })
+      });
+
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || 'Error al eliminar pedido');
+      }
+
+      setOrders(prev => prev.filter(o => o.id !== p.id));
+      if (selectedRawOrderForView?.id === p.id || selectedOrderForView?.id === p.id) {
+        handleCloseViewOrder();
+      }
+      const telegramWarning = resData.telegramDeletion?.failures?.length
+        ? `\n\nAviso: ${resData.telegramDeletion.failures.length} mensaje(s) de Telegram no pudieron borrarse.`
+        : '';
+      alert(`Pedido de prueba ${code} eliminado del ERP y de las planillas. El cliente se conservó.${telegramWarning}`);
+    } catch (err: any) {
+      alert(`Error al eliminar el pedido de prueba: ${err.message || err.details || 'Error desconocido'}`);
+    }
+  };
+
+  // Abrir modal de solo lectura (sincronizando link directo en la URL)
   const handleOpenViewOrder = async (order: any) => {
     try {
-      const formatted = await formatOrderForPrintable(order);
+      let hydratedOrder = order;
+      if (order?._slimListRow && order?.id) {
+        const { data: fullOrder } = await supabase
+          .from('orders')
+          .select('*, zones(name), sellers(full_name), clients(is_wholesale)')
+          .eq('id', order.id)
+          .maybeSingle();
+        if (fullOrder) hydratedOrder = fullOrder;
+      }
+      const formatted = await formatOrderForPrintable(hydratedOrder);
+      const slug = getOrderDirectSlug(hydratedOrder);
+      setSelectedRawOrderForView(hydratedOrder);
       setSelectedOrderForView(formatted);
       setIsViewOrderModalOpen(true);
+      lastLoadedDirectOrderRef.current = slug;
+      syncPedidoUrlParam(slug);
     } catch (err) {
       console.error("Error al abrir visualización del pedido:", err);
       alert("Error al cargar los datos del pedido.");
     }
   };
+
+  // Abrir pedido directamente cuando la URL llega con ?pedido=<código o id>
+  useEffect(() => {
+    if (!roleReady || !directOrderParam) return;
+    if (lastLoadedDirectOrderRef.current === directOrderParam) return;
+
+    let cancelled = false;
+    const lookup = directOrderParam;
+
+    const loadDirectOrder = async () => {
+      setDirectOrderLoading(lookup);
+      try {
+        let query = supabase
+          .from('orders')
+          .select('*, zones(name), sellers(full_name), clients(is_wholesale)');
+        if (isUuidOrderParam(lookup)) {
+          query = query.eq('id', lookup);
+        } else {
+          query = query.ilike('legacy_code', lookup);
+        }
+
+        const { data, error } = await query
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (cancelled) return;
+        if (error) throw error;
+
+        if (!data) {
+          setOrderSaveNotice(`No se encontró el pedido ${lookup}.`);
+          setDirectOrderParam(null);
+          lastLoadedDirectOrderRef.current = null;
+          syncPedidoUrlParam(null);
+          return;
+        }
+
+        if (role !== 'admin' && isRestrictedSeller && data.channel === 'mayorista') {
+          setOrderSaveNotice('No tenés permisos para ver pedidos mayoristas.');
+          setDirectOrderParam(null);
+          lastLoadedDirectOrderRef.current = null;
+          syncPedidoUrlParam(null);
+          return;
+        }
+
+        const formatted = await formatOrderForPrintable(data);
+        if (cancelled) return;
+
+        const canonicalSlug = getOrderDirectSlug(data);
+        lastLoadedDirectOrderRef.current = canonicalSlug;
+        setDirectOrderParam(canonicalSlug);
+        setSelectedRawOrderForView(data);
+        setSelectedOrderForView(formatted);
+        setIsViewOrderModalOpen(true);
+        syncPedidoUrlParam(canonicalSlug);
+      } catch (err: any) {
+        if (cancelled) return;
+        console.error("Error al abrir pedido por link directo:", err);
+        setOrderSaveNotice(`No se pudo abrir el pedido ${lookup}: ${err?.message || 'Error desconocido'}`);
+        setDirectOrderParam(null);
+        lastLoadedDirectOrderRef.current = null;
+      } finally {
+        if (!cancelled) setDirectOrderLoading(null);
+      }
+    };
+
+    loadDirectOrder();
+    return () => {
+      cancelled = true;
+    };
+  }, [roleReady, directOrderParam, role, isRestrictedSeller]);
 
   // Abrir modal de comprobante imprimible
   const handleOpenPrintOrder = async (order: any) => {
@@ -9908,6 +10126,24 @@ export default function PedidosPage() {
                           <Eye className="w-3.5 h-3.5" />
                         </button>
 
+                        {/* Copiar Link Directo del Pedido */}
+                        <button
+                          type="button"
+                          onClick={() => handleCopyOrderDirectLink(p)}
+                          className={`p-1.5 rounded-lg border transition-all duration-150 active:scale-90 shadow-2xs cursor-pointer ${
+                            copiedOrderLinkId === p.id
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-slate-50 hover:bg-indigo-600 text-slate-500 hover:text-white border-slate-200 hover:border-indigo-600"
+                          }`}
+                          title={copiedOrderLinkId === p.id ? "Link copiado" : "Copiar link directo del pedido"}
+                        >
+                          {copiedOrderLinkId === p.id ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Link2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
                         {/* Imprimir / Comprobante de Pedido */}
                         <button
                           type="button"
@@ -9978,46 +10214,7 @@ export default function PedidosPage() {
                         {role === 'admin' && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              const code = String(p.legacy_code || '').trim().toUpperCase();
-                              if (!code) {
-                                alert('Este pedido todavía no tiene código de planilla y no puede revertirse de forma segura.');
-                                return;
-                              }
-                              const confirmationCode = prompt(
-                                `Esta acción es sólo para pedidos de prueba.\n\nSe eliminará ${code} del ERP, se liberará el stock, se limpiarán sus filas en todas las planillas y se borrarán sus avisos registrados de Telegram. El cliente NO será eliminado.\n\nEscribí ${code} para confirmar:`
-                              );
-                              if (confirmationCode?.trim().toUpperCase() !== code) return;
-
-                              try {
-                                const { data: { session } } = await supabase.auth.getSession();
-                                if (!session?.access_token) throw new Error('La sesión venció. Volvé a ingresar al ERP.');
-                                const res = await fetch('/api/vendedores/delete-order', {
-                                  method: 'POST',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                    'Authorization': `Bearer ${session.access_token}`
-                                  },
-                                  body: JSON.stringify({
-                                    orderId: p.id,
-                                    confirmationCode: code
-                                  })
-                                });
-
-                                const resData = await res.json();
-                                if (!res.ok || !resData.success) {
-                                  throw new Error(resData.error || 'Error al eliminar pedido');
-                                }
-
-                                setOrders(prev => prev.filter(o => o.id !== p.id));
-                                const telegramWarning = resData.telegramDeletion?.failures?.length
-                                  ? `\n\nAviso: ${resData.telegramDeletion.failures.length} mensaje(s) de Telegram no pudieron borrarse.`
-                                  : '';
-                                alert(`Pedido de prueba ${code} eliminado del ERP y de las planillas. El cliente se conservó.${telegramWarning}`);
-                              } catch (err: any) {
-                                alert(`Error al eliminar el pedido de prueba: ${err.message || err.details || 'Error desconocido'}`);
-                              }
-                            }}
+                            onClick={() => handleDeleteTestOrder(p)}
                             className="p-1.5 bg-slate-50 hover:bg-red-600 text-slate-400 hover:text-white rounded-lg border border-slate-200 hover:border-red-600 transition-all duration-150 active:scale-90 shadow-2xs cursor-pointer"
                             title="Eliminar pedido de prueba (sólo administradores)"
                           >
@@ -10571,7 +10768,7 @@ export default function PedidosPage() {
 
       {/* Modal 3: Historial de Modificaciones del Pedido */}
       {showOrderHistoryModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col animate-in zoom-in-95 duration-200 border border-slate-100 overflow-hidden">
             {/* Header */}
             <div className="p-5 border-b border-slate-100 flex justify-between items-center bg-slate-50">
@@ -10692,7 +10889,7 @@ export default function PedidosPage() {
 
       {/* Modal 4: Confirmar Anulación de Pedido con Motivo Obligatorio */}
       {showCancelOrderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg flex flex-col animate-in zoom-in-95 duration-200 border border-slate-100 overflow-hidden">
             {/* Header */}
             <div className="p-5 border-b border-rose-100 flex justify-between items-center bg-gradient-to-r from-rose-50 via-red-50 to-slate-50">
@@ -11511,22 +11708,57 @@ export default function PedidosPage() {
         onApplyBudget={handleApplyWhatsAppBudget}
       />
 
-      {/* MODAL DE VISTA DE PEDIDO (LECTURA SIN EDICIÓN) */}
+      {/* Indicador liviano al abrir un pedido desde link directo */}
+      {directOrderLoading && !isViewOrderModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl px-5 py-4 flex items-center gap-3">
+            <Loader2 className="w-5 h-5 animate-spin text-brand-600" />
+            <span className="text-sm font-bold text-slate-800">
+              Cargando pedido {directOrderLoading}...
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE VISTA DE PEDIDO (LECTURA SIN EDICIÓN + ACCIONES DISPONIBLES) */}
       <ViewOrderModal
         isOpen={isViewOrderModalOpen}
-        onClose={() => {
-          setIsViewOrderModalOpen(false);
-          setSelectedOrderForView(null);
-        }}
+        onClose={handleCloseViewOrder}
         order={selectedOrderForView}
+        userRole={role}
+        canModifyOrder={
+          role === 'admin' ||
+          !selectedRawOrderForView?.seller_id ||
+          canSellerAccessOrder(currentUserId, selectedRawOrderForView.seller_id)
+        }
+        isSyncing={Boolean(selectedOrderForView && syncingOrderId === selectedOrderForView.id)}
+        isReactivating={Boolean(selectedOrderForView && reactivatingOrderId === selectedOrderForView.id)}
         onEdit={(ord) => {
-          setIsViewOrderModalOpen(false);
-          handleEditOrder(ord);
+          handleCloseViewOrder();
+          handleEditOrder(selectedRawOrderForView || ord);
         }}
         onPrint={(ord) => {
-          setIsViewOrderModalOpen(false);
           setSelectedOrderForPrint(ord);
           setIsPrintOrderModalOpen(true);
+        }}
+        onViewHistory={(ord) => {
+          handleOpenOrderHistory(selectedRawOrderForView || ord);
+        }}
+        onClone={(ord) => {
+          handleCloseViewOrder();
+          handleCloneOrder(selectedRawOrderForView || ord);
+        }}
+        onSyncSheet={(ord) => {
+          handleSyncExistingOrderToSheet(selectedRawOrderForView || ord);
+        }}
+        onCancel={(ord) => {
+          handleOpenCancelModal(selectedRawOrderForView || ord);
+        }}
+        onReactivate={(ord) => {
+          handleReactivateOrder(selectedRawOrderForView || ord);
+        }}
+        onDeleteTestOrder={(ord) => {
+          handleDeleteTestOrder(selectedRawOrderForView || ord);
         }}
       />
 
@@ -11540,7 +11772,9 @@ export default function PedidosPage() {
         order={selectedOrderForPrint}
         onEdit={(ord) => {
           setIsPrintOrderModalOpen(false);
-          handleEditOrder(ord);
+          setSelectedOrderForPrint(null);
+          handleCloseViewOrder();
+          handleEditOrder(selectedRawOrderForView?.id === ord.id ? selectedRawOrderForView : ord);
         }}
       />
 
