@@ -21,7 +21,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 const TICKET_STATUS_LABELS: Record<string, string> = {
   pendiente_reclamo: 'pendiente de reclamar',
   reclamado: 'reclamado',
-  esperando_reposicion: 'esperando reposición/NC',
+  aprobado_esperando: 'esperando reposición/NC',
 };
 
 export interface DigestClaimItem {
@@ -39,7 +39,7 @@ export interface DigestProviderTicketItem {
   ticket_code: string;
   claim_code?: string | null;
   supplier_name?: string | null;
-  supplier_claim_status: 'pendiente_reclamo' | 'reclamado' | 'esperando_reposicion';
+  supplier_claim_status: 'pendiente_reclamo' | 'reclamado' | 'aprobado_esperando';
 }
 
 export interface PostventaDigestSnapshot {
@@ -205,7 +205,7 @@ export function buildPostventaDailyDigest(
     if (openTickets.length > 0) {
       const pendReclamar = openTickets.filter(t => t.supplier_claim_status === 'pendiente_reclamo').length;
       const reclamados = openTickets.filter(t => t.supplier_claim_status === 'reclamado').length;
-      const esperando = openTickets.filter(t => t.supplier_claim_status === 'esperando_reposicion').length;
+      const esperando = openTickets.filter(t => t.supplier_claim_status === 'aprobado_esperando').length;
       const statusSummary = [
         pendReclamar > 0 ? `${pendReclamar} sin reclamar` : '',
         reclamados > 0 ? `${reclamados} reclamado${reclamados === 1 ? '' : 's'}` : '',
@@ -369,7 +369,7 @@ export async function loadPostventaDigestSnapshot(
     .from('warranty_claims')
     .select('ticket_code, claim_code, supplier_name, supplier_claim_status')
     .not('ticket_code', 'is', null)
-    .in('supplier_claim_status', ['pendiente_reclamo', 'reclamado', 'esperando_reposicion'])
+    .in('supplier_claim_status', ['pendiente_reclamo', 'reclamado', 'aprobado_esperando'])
     .order('created_at', { ascending: true })
     .limit(50);
 

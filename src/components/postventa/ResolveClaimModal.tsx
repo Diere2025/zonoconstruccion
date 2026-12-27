@@ -223,6 +223,18 @@ export default function ResolveClaimModal({
           };
         });
         setReturnLines(lines);
+        // Si los productos devueltos del pedido son de fabricación propia (AquaFort/BioFort)
+        // y todavía no tenía un destino guardado, cambiar el default de 'cambio_proveedor' a 'fabrica_perdida'.
+        const hasOwnBrandReturn = lines.some(
+          l => (l.returned_qty > 0 || lines.length === 1) && /\b(aquafort|biofort)\b/i.test(l.product_name || '')
+        );
+        if (
+          hasOwnBrandReturn &&
+          (!claim.recovery_disposition || claim.recovery_disposition === 'pendiente') &&
+          (initialType === 'garantia' || claim.claim_category === 'falla_producto')
+        ) {
+          setRecoveryDisposition(prev => (prev === 'cambio_proveedor' ? 'fabrica_perdida' : prev));
+        }
       } catch {
         setReturnLines([]);
       } finally {
@@ -800,13 +812,23 @@ export default function ResolveClaimModal({
                   </div>
                   <div className="space-y-2">
                     {recoveryDisposition === 'cambio_proveedor' && (
-                      <input
-                        type="text"
-                        value={providerName}
-                        onChange={e => setProviderName(e.target.value)}
-                        placeholder="Nombre del proveedor (ej: Cooper, Daewoo...)"
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                      />
+                      <>
+                        <input
+                          type="text"
+                          value={providerName}
+                          onChange={e => setProviderName(e.target.value)}
+                          placeholder="Nombre del proveedor (ej: Cooper, Daewoo...)"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        />
+                        {returnLines.some(
+                          l => l.returned_qty > 0 && /\b(aquafort|biofort)\b/i.test(l.product_name || '')
+                        ) && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                            Producto de fabricación propia (AquaFort/BioFort): si va a Segunda o Descarte, elegí{' '}
+                            <strong>Pasa a Segunda / Outlet</strong> o <strong>Fábrica · Pérdida / descarte</strong>.
+                          </div>
+                        )}
+                      </>
                     )}
                     <input
                       type="text"

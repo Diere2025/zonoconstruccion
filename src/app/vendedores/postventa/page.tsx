@@ -252,6 +252,7 @@ export default function PostventaPage() {
     recoveredAmount: number | null;
     notes: string;
     sendToOutlet?: boolean;
+    sendToDiscard?: boolean;
   }) {
     try {
       const res = await apiFetch('/api/admin/claims', {
@@ -261,10 +262,12 @@ export default function PostventaPage() {
       const outletCode = typeof res.outletUnitCode === 'string' ? res.outletUnitCode : null;
       showToastMessage(
         outletCode
-          ? `Ticket actualizado y borrador Segunda/Outlet ${outletCode} creado en /admin/outlet.`
-          : 'Ticket de proveedor actualizado correctamente.'
+          ? `Derivado a Segunda/Outlet (${outletCode} creado en /admin/outlet) y ticket cerrado.`
+          : payload.sendToDiscard || payload.supplierClaimStatus === 'cerrado_descarte'
+            ? 'Ticket pasado a Descarte / Pérdida y sincronizado con el reclamo.'
+            : 'Ticket de proveedor actualizado correctamente.'
       );
-      await loadAuxData();
+      await Promise.all([loadAuxData(), loadClaims(activeTab, searchQuery, false)]);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'No se pudo actualizar el ticket de proveedor.');
     }

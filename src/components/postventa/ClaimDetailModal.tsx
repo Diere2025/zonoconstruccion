@@ -711,15 +711,29 @@ export default function ClaimDetailModal({
                       {recoveryDispositionLabel(claim.recovery_disposition)}
                     </span>
                     {Array.isArray(claim.provider_tickets) &&
-                      claim.provider_tickets.map(t => (
-                        <span
-                          key={t.id}
-                          className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900"
-                        >
-                          {t.ticket_code || 'PROV'}
-                          {t.supplier_name ? ` · ${t.supplier_name}` : ''}
-                        </span>
-                      ))}
+                      claim.provider_tickets.map(t => {
+                        const closedReassigned = ['cerrado_segunda', 'cerrado_descarte', 'cerrado_reclasificado'].includes(
+                          String(t.supplier_claim_status || '')
+                        );
+                        return (
+                          <span
+                            key={t.id}
+                            className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                              closedReassigned
+                                ? 'border-slate-200 bg-slate-100 text-slate-500 line-through'
+                                : 'border-amber-200 bg-amber-50 text-amber-900'
+                            }`}
+                            title={
+                              closedReassigned
+                                ? 'Ticket cerrado por reclasificación a Segunda/Descarte'
+                                : 'Ticket de cambio con proveedor'
+                            }
+                          >
+                            {t.ticket_code || 'PROV'}
+                            {t.supplier_name ? ` · ${t.supplier_name}` : ''}
+                          </span>
+                        );
+                      })}
                     {(claim.outlet_unit_code || claim.outlet_unit_id) && (
                       <a
                         href="/admin/outlet"

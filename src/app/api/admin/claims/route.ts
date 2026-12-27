@@ -634,6 +634,7 @@ export async function GET(req: Request) {
         en_gestion: 0,
         recuperados: 0,
         rechazados: 0,
+        derivados: 0,
         monto_recuperado: 0,
         costo_estimado_abierto: 0,
       };
@@ -652,6 +653,8 @@ export async function GET(req: Request) {
           summary.monto_recuperado += rec;
         } else if (st === 'cerrado_rechazado' || st === 'rechazado_por_proveedor') {
           summary.rechazados += 1;
+        } else if (st === 'cerrado_segunda' || st === 'cerrado_descarte' || st === 'cerrado_reclasificado') {
+          summary.derivados += 1;
         }
       }
 
@@ -1278,33 +1281,57 @@ export async function PATCH(req: Request) {
         return NextResponse.json({ error: 'Ticket de proveedor no encontrado.' }, { status: 404 });
       }
 
-      const nextStatus = String(body?.supplierClaimStatus || currentTicket.supplier_claim_status || 'pendiente_reclamo').trim();
+      const sendToOutlet = body?.sendToOutlet === true;
+      const sendToDiscard = body?.sendToDiscard === true;
+      let nextStatus = String(body?.supplierClaimStatus || currentTicket.supplier_claim_status || 'pendiente_reclamo').trim();
+      if (sendToOutlet && nextStatus !== 'cerrado_rechazado') {
+        nextStatus = 'cerrado_segunda';
+      } else if (sendToDiscard) {
+        nextStatus = 'cerrado_descarte';
+      }
+      const isClosedStatus = [
+        'cerrado_recuperado',
+        'cerrado_rechazado',
+        'cerrado_segunda',
+        'cerrado_descarte',
+        'cerrado_reclasificado',
+      ].includes(nextStatus);
       const nextPhysical = String(body?.physicalStage || currentTicket.physical_stage || 'en_cliente').trim();
       const nextSupplierName =
         typeof body?.supplierName === 'string' ? body.supplierName.trim().slice(0, 160) : currentTicket.supplier_name || '';
       const nextSupplierRef =
         typeof body?.supplierReference === 'string' ? body.supplierReference.trim().slice(0, 160) : currentTicket.supplier_reference || '';
-      const nextRecoveryType = body?.recoveryType ? String(body.recoveryType).trim() : currentTicket.recovery_type || null;
+      const nextRecoveryType =
+        sendToOutlet || sendToDiscard || nextStatus === 'cerrado_segunda' || nextStatus === 'cerrado_descarte'
+          ? 'sin_recupero'
+          : body?.recoveryType
+            ? String(body.recoveryType).trim()
+            : currentTicket.recovery_type || null;
       const rawRecovered = body?.recoveredAmount;
       const nextRecoveredAmount =
-        rawRecovered === '' || rawRecovered === null || rawRecovered === undefined
-          ? null
-          : Number.isFinite(Number(rawRecovered)) && Number(rawRecovered) >= 0
-            ? Math.round(Number(rawRecovered) * 100) / 100
-            : null;
+        sendToDiscard || nextStatus === 'cerrado_descarte'
+          ? 0
+          : rawRecovered === '' || rawRecovered === null || rawRecovered === undefined
+            ? null
+            : Number.isFinite(Number(rawRecovered)) && Number(rawRecovered) >= 0
+              ? Math.round(Number(rawRecovered) * 100) / 100
+              : null;
       const nextNotes = typeof body?.notes === 'string' ? body.notes.trim() : currentTicket.notes || '';
       const nowIso = new Date().toISOString();
 
+      const pObj = Array.isArray(currentTicket.products) ? currentTicket.products[0] : currentTicket.products;
+      const productNameStr = String((pObj as { name?: string } | null)?.name || '');
+      const isOwnBrand = /\b(aquafort|biofort)\b/i.test(`${productNameStr} ${nextSupplierName}`);
+
       let outletUnitId = currentTicket.outlet_unit_id || null;
       let outletUnitCode: string | null = null;
-      if (body?.sendToOutlet === true && !outletUnitId) {
-        const pObj = Array.isArray(currentTicket.products) ? currentTicket.products[0] : currentTicket.products;
+      if ((sendToOutlet || nextStatus === 'cerrado_segunda') && !outletUnitId) {
         const draft = await createOutletDraftForClaim({
           claimId: currentTicket.claim_id || currentTicket.id,
           claimCode: currentTicket.claim_code || currentTicket.ticket_code || 'PROV',
           exchangeOrderCode: currentTicket.exchange_order_code || '',
           productId: currentTicket.product_id || null,
-          productName: (pObj as { name?: string } | null)?.name || '',
+          productName: productNameStr,
           defect: nextNotes || currentTicket.issue_description || 'Derivado desde ticket proveedor',
           attachments: Array.isArray(currentTicket.photos) ? currentTicket.photos : [],
           actorId: auth.userId,
@@ -1317,8 +1344,7 @@ export async function PATCH(req: Request) {
 
       const patchTicket: Record<string, unknown> = {
         supplier_claim_status: nextStatus,
-        physical_stage:
-          nextStatus === 'cerrado_recuperado' || nextStatus === 'cerrado_rechazado' ? 'resuelto' : nextPhysical,
+        physical_stage: isClosedStatus ? 'resuelto' : nextPhysical,
         supplier_name: nextSupplierName,
         supplier_reference: nextSupplierRef,
         recovery_type: nextRecoveryType,
@@ -1330,7 +1356,7 @@ export async function PATCH(req: Request) {
       if (nextStatus === 'reclamado' && !currentTicket.claimed_at) {
         patchTicket.claimed_at = nowIso;
       }
-      if ((nextStatus === 'cerrado_recuperado' || nextStatus === 'cerrado_rechazado') && !currentTicket.resolved_at) {
+      if (isClosedStatus && !currentTicket.resolved_at) {
         patchTicket.resolved_at = nowIso;
       }
 
@@ -1341,6 +1367,41 @@ export async function PATCH(req: Request) {
         .select('*, products(name, sku, cost_price, unified_cost), suppliers(name)')
         .single();
       if (updTicketErr) throw updTicketErr;
+
+      // Sincronizar customer_claims y return_items si el ticket se derivó a Segunda/Outlet o Descarte
+      if (sendToOutlet || nextStatus === 'cerrado_segunda' || sendToDiscard || nextStatus === 'cerrado_descarte') {
+        const mappedClaimDisposition: RecoveryDisposition =
+          sendToOutlet || nextStatus === 'cerrado_segunda'
+            ? 'segunda_outlet'
+            : isOwnBrand
+              ? 'fabrica_perdida'
+              : 'perdida_empresa';
+        if (currentTicket.claim_id) {
+          await supabaseAdmin
+            .from('customer_claims')
+            .update({
+              recovery_disposition: mappedClaimDisposition,
+              ...(nextNotes ? { recovery_notes: nextNotes } : {}),
+              recovery_updated_by: auth.userId,
+              recovery_updated_by_name: auth.userName,
+              recovery_updated_at: nowIso,
+              ...(outletUnitId ? { outlet_unit_id: outletUnitId } : {}),
+              updated_at: nowIso,
+            })
+            .eq('id', currentTicket.claim_id);
+        }
+        if (currentTicket.return_id) {
+          const isOutletTarget = mappedClaimDisposition === 'segunda_outlet';
+          await supabaseAdmin
+            .from('return_items')
+            .update({
+              restock_action: 'descarte_defectuoso',
+              fault_responsibility: isOutletTarget || isOwnBrand ? 'fabrica' : 'zono',
+              factory_disposition: isOutletTarget ? 'para_reparar' : isOwnBrand ? 'inutilizable' : null,
+            })
+            .eq('return_id', currentTicket.return_id);
+        }
+      }
 
       return NextResponse.json({
         success: true,
@@ -2521,6 +2582,42 @@ export async function PATCH(req: Request) {
         if (draft) {
           outletUnitId = draft.id;
           outletUnitCode = draft.code;
+        }
+      }
+
+      // Si cambió el destino fuera de 'cambio_proveedor', cerrar tickets PROV vinculados a este reclamo
+      if (nextDisposition !== 'cambio_proveedor') {
+        const closedTicketStatus =
+          nextDisposition === 'segunda_outlet'
+            ? 'cerrado_segunda'
+            : nextDisposition === 'fabrica_perdida' || nextDisposition === 'perdida_empresa'
+              ? 'cerrado_descarte'
+              : 'cerrado_reclasificado';
+        const { data: linkedTickets } = await supabaseAdmin
+          .from('warranty_claims')
+          .select('id, supplier_claim_status')
+          .eq('claim_id', existing.id);
+        const ticketsToSync = (linkedTickets || []).filter(t => {
+          const st = String(t.supplier_claim_status || 'pendiente_reclamo');
+          if (st === 'cerrado_recuperado' || st === 'cerrado_rechazado') return false;
+          return st !== closedTicketStatus || Boolean(outletUnitId);
+        });
+        if (ticketsToSync.length > 0) {
+          await supabaseAdmin
+            .from('warranty_claims')
+            .update({
+              supplier_claim_status: closedTicketStatus,
+              physical_stage: 'resuelto',
+              recovery_type: 'sin_recupero',
+              ...(closedTicketStatus === 'cerrado_descarte' ? { recovered_amount: 0 } : {}),
+              ...(outletUnitId ? { outlet_unit_id: outletUnitId } : {}),
+              resolved_at: nowIso,
+              updated_at: nowIso,
+            })
+            .in(
+              'id',
+              ticketsToSync.map(t => t.id)
+            );
         }
       }
 

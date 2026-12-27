@@ -9,6 +9,7 @@ import {
   Search,
   ShieldAlert,
   Tag,
+  Trash2,
 } from 'lucide-react';
 import { formatPrice } from '@/lib/utils';
 import {
@@ -26,7 +27,18 @@ const STATUS_OPTIONS: Array<{ value: ProviderTicketStatus; label: string; tone: 
   { value: 'aprobado_esperando', label: '3. Aprobado · Esperando reposición / NC', tone: 'indigo' },
   { value: 'cerrado_recuperado', label: '4. Cerrado · Recuperado (acredita EERR)', tone: 'emerald' },
   { value: 'cerrado_rechazado', label: '5. Cerrado · Rechazado por proveedor', tone: 'red' },
+  { value: 'cerrado_segunda', label: '6. Cerrado · Derivado a Segunda / Outlet', tone: 'purple' },
+  { value: 'cerrado_descarte', label: '7. Cerrado · Descarte / Pérdida', tone: 'slate' },
+  { value: 'cerrado_reclasificado', label: '8. Cerrado · Reclasificado desde reclamo', tone: 'slate' },
 ];
+
+const CLOSED_STATUSES = new Set<ProviderTicketStatus>([
+  'cerrado_recuperado',
+  'cerrado_rechazado',
+  'cerrado_segunda',
+  'cerrado_descarte',
+  'cerrado_reclasificado',
+]);
 
 const PHYSICAL_OPTIONS: Array<{ value: PhysicalStage; label: string }> = [
   { value: 'en_cliente', label: 'En domicilio del cliente (a retirar)' },
@@ -56,6 +68,7 @@ export interface ProviderTicketsSummary {
   en_gestion: number;
   recuperados: number;
   rechazados: number;
+  derivados?: number;
   monto_recuperado: number;
   costo_estimado_abierto: number;
 }
@@ -75,6 +88,7 @@ interface Props {
     recoveredAmount: number | null;
     notes: string;
     sendToOutlet?: boolean;
+    sendToDiscard?: boolean;
   }) => Promise<void>;
   onOpenClaimByCode?: (claimCode: string) => void;
 }
@@ -87,7 +101,7 @@ export default function ProviderTicketsPanel({
   onUpdateTicket,
   onOpenClaimByCode,
 }: Props) {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'abiertos' | ProviderTicketStatus>('abiertos');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'abiertos' | 'segunda_descarte' | ProviderTicketStatus>('abiertos');
   const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -95,10 +109,18 @@ export default function ProviderTicketsPanel({
     const needle = query.trim().toLowerCase();
     return tickets.filter(t => {
       const st = normalizeStatus(t.supplier_claim_status);
-      if (statusFilter === 'abiertos' && (st === 'cerrado_recuperado' || st === 'cerrado_rechazado')) {
+      if (statusFilter === 'abiertos' && CLOSED_STATUSES.has(st)) {
         return false;
       }
-      if (statusFilter !== 'all' && statusFilter !== 'abiertos' && st !== statusFilter) {
+      if (
+        statusFilter === 'segunda_descarte' &&
+        st !== 'cerrado_segunda' &&
+        st !== 'cerrado_descarte' &&
+        st !== 'cerrado_reclasificado'
+      ) {
+        return false;
+      }
+      if (statusFilter !== 'all' && statusFilter !== 'abiertos' && statusFilter !== 'segunda_descarte' && st !== statusFilter) {
         return false;
       }
       if (!needle) return true;
@@ -152,8 +174,15 @@ export default function ProviderTicketsPanel({
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-          <div className="text-[11px] font-semibold text-slate-600">Rechazados por proveedor</div>
-          <div className="mt-0.5 text-xl font-bold text-slate-900">{summary.rechazados}</div>
+          <div className="text-[11px] font-semibold text-slate-600">Rechazados / Segunda / Descarte</div>
+          <div className="mt-0.5 text-xl font-bold text-slate-900">
+            {summary.rechazados + (summary.derivados || 0)}
+          </div>
+          {(summary.derivados || 0) > 0 && (
+            <div className="text-[11px] text-slate-500">
+              {summary.rechazados} rech. · {summary.derivados} segunda/descarte
+            </div>
+          )}
         </div>
       </div>
 
@@ -166,13 +195,14 @@ export default function ProviderTicketsPanel({
             { key: 'reclamado', label: 'Reclamados' },
             { key: 'aprobado_esperando', label: 'Esperando reposición/NC' },
             { key: 'cerrado_recuperado', label: 'Recuperados' },
+            { key: 'segunda_descarte', label: 'Segunda / Descarte' },
             { key: 'cerrado_rechazado', label: 'Rechazados' },
             { key: 'all', label: 'Todos' },
           ].map(opt => (
             <button
               key={opt.key}
               type="button"
-              onClick={() => setStatusFilter(opt.key as 'all' | 'abiertos' | ProviderTicketStatus)}
+              onClick={() => setStatusFilter(opt.key as 'all' | 'abiertos' | 'segunda_descarte' | ProviderTicketStatus)}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 statusFilter === opt.key
                   ? 'bg-slate-900 text-white'
@@ -248,6 +278,7 @@ function ProviderTicketRow({
     recoveredAmount: number | null;
     notes: string;
     sendToOutlet?: boolean;
+    sendToDiscard?: boolean;
   }) => Promise<void>;
   onOpenClaimByCode?: (claimCode: string) => void;
 }) {
@@ -257,13 +288,14 @@ function ProviderTicketRow({
   const [supplierReference, setSupplierReference] = useState(ticket.supplier_reference || '');
   const [recoveryType, setRecoveryType] = useState<ProviderRecoveryType | ''>(ticket.recovery_type || '');
   const [recoveredAmount, setRecoveredAmount] = useState(
-    ticket.recovered_amount != null ? String(ticket.recovered_amount) : ''
+    ticket.recovered_amount != null ? String(Math.round(Number(ticket.recovered_amount) * 100) / 100) : ''
   );
   const [notes, setNotes] = useState(ticket.notes || '');
   const [dirty, setDirty] = useState(false);
 
   const photos = (Array.isArray(ticket.photos) ? ticket.photos : []).filter(isImageAttachment);
-  const estTotal = Number(ticket.estimated_cost || 0) * Math.max(1, Number(ticket.quantity || 1));
+  const estTotal = Math.round(Number(ticket.estimated_cost || 0) * Math.max(1, Number(ticket.quantity || 1)));
+  const isAlreadyClosed = CLOSED_STATUSES.has(normalizeStatus(ticket.supplier_claim_status));
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
@@ -460,30 +492,57 @@ function ProviderTicketRow({
       </div>
 
       {canEvaluate && (
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          {status === 'cerrado_rechazado' && !ticket.outlet_unit_id && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                await onSave({
-                  ticketId: ticket.id,
-                  supplierClaimStatus: status,
-                  physicalStage,
-                  supplierName,
-                  supplierReference,
-                  recoveryType: recoveryType || 'sin_recupero',
-                  recoveredAmount: recoveredAmount !== '' ? Number(recoveredAmount) : null,
-                  notes,
-                  sendToOutlet: true,
-                });
-                setDirty(false);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-100 disabled:opacity-40"
-            >
-              <Tag className="h-3.5 w-3.5" /> Guardar y derivar a Segunda / Outlet
-            </button>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {!ticket.outlet_unit_id && normalizeStatus(ticket.supplier_claim_status) !== 'cerrado_recuperado' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  await onSave({
+                    ticketId: ticket.id,
+                    supplierClaimStatus: status === 'cerrado_rechazado' ? 'cerrado_rechazado' : 'cerrado_segunda',
+                    physicalStage: 'resuelto',
+                    supplierName,
+                    supplierReference,
+                    recoveryType: 'sin_recupero',
+                    recoveredAmount: null,
+                    notes: notes || 'Derivado a Segunda / Outlet desde Cambios con Proveedores',
+                    sendToOutlet: true,
+                  });
+                  setStatus(status === 'cerrado_rechazado' ? 'cerrado_rechazado' : 'cerrado_segunda');
+                  setDirty(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-100 disabled:opacity-40"
+              >
+                <Tag className="h-3.5 w-3.5" /> Pasar a Segunda / Outlet
+              </button>
+            )}
+            {!isAlreadyClosed && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  await onSave({
+                    ticketId: ticket.id,
+                    supplierClaimStatus: 'cerrado_descarte',
+                    physicalStage: 'resuelto',
+                    supplierName,
+                    supplierReference,
+                    recoveryType: 'sin_recupero',
+                    recoveredAmount: 0,
+                    notes: notes || 'Enviado a descarte / pérdida',
+                    sendToDiscard: true,
+                  });
+                  setStatus('cerrado_descarte');
+                  setDirty(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Enviar a Descarte / Pérdida
+              </button>
+            )}
+          </div>
           <button
             type="button"
             disabled={!dirty || busy}
@@ -497,6 +556,8 @@ function ProviderTicketRow({
                 recoveryType: recoveryType || null,
                 recoveredAmount: recoveredAmount !== '' ? Number(recoveredAmount) : null,
                 notes,
+                sendToOutlet: status === 'cerrado_segunda' && !ticket.outlet_unit_id,
+                sendToDiscard: status === 'cerrado_descarte',
               });
               setDirty(false);
             }}
