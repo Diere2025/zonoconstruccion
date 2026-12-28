@@ -343,5 +343,73 @@ export function evaluateDiscountSuggestions(
     }
   }
 
+  // 4. Evaluar regla "Descuento - Pack Sillas Tolix" (x2, x4, x6, x8 — aplica a cualquier color o combinación)
+  let tolixUnits = 0;
+  for (const item of orderItems) {
+    const n = (item.name || "").toLowerCase();
+    const s = (item.sku || "").toLowerCase();
+    if (n.includes("descuento") || s.includes("descuento") || n.includes("bonificaci")) continue;
+    if (/\btolix\b/.test(n) || /\btolix\b/.test(s)) {
+      tolixUnits += (item.quantity || 1);
+    }
+  }
+
+  const tolixPackTiers: Record<number, { name: string; discount: number }> = {
+    2: { name: 'Descuento - Pack Sillas Tolix x2', discount: 5100 },
+    4: { name: 'Descuento - Pack Sillas Tolix x4', discount: 40100 },
+    6: { name: 'Descuento - Pack Sillas Tolix x6', discount: 80100 },
+    8: { name: 'Descuento - Pack Sillas Tolix x8', discount: 115100 }
+  };
+
+  const matchedTolixPack = tolixPackTiers[tolixUnits];
+  if (matchedTolixPack) {
+    const targetTolixDiscount = allProducts.find(p => {
+      const pName = (p.name || "").toLowerCase();
+      const pSku = (p.sku || "").toLowerCase();
+      const targetLower = matchedTolixPack.name.toLowerCase();
+      return pName === targetLower || pSku === targetLower;
+    });
+
+    if (targetTolixDiscount) {
+      const totalDiscount = Math.abs(targetTolixDiscount.price) || matchedTolixPack.discount;
+      const existingTolixDiscount = orderItems.find(i => {
+        const n = (i.name || "").toLowerCase();
+        const s = (i.sku || "").toLowerCase();
+        return (n.includes("descuento") || s.includes("descuento")) && (n.includes("tolix") || s.includes("tolix"));
+      });
+
+      if (!existingTolixDiscount) {
+        suggestions.push({
+          ruleId: `tolix-pack-x${tolixUnits}`,
+          ruleName: matchedTolixPack.name,
+          description: `Bonificación de $${totalDiscount.toLocaleString('es-AR')} por Pack x${tolixUnits} Sillas Tolix`,
+          qualifyingQty: tolixUnits,
+          suggestedQty: 1,
+          targetProduct: targetTolixDiscount,
+          unitDiscount: totalDiscount,
+          totalDiscount,
+          action: 'apply'
+        });
+      } else {
+        const isSamePack = existingTolixDiscount.id === targetTolixDiscount.id ||
+          (existingTolixDiscount.name || "").toLowerCase() === matchedTolixPack.name.toLowerCase();
+        if (!isSamePack || existingTolixDiscount.quantity !== 1) {
+          suggestions.push({
+            ruleId: `tolix-pack-x${tolixUnits}`,
+            ruleName: matchedTolixPack.name,
+            description: `Actualizar descuento a ${matchedTolixPack.name} (-$${totalDiscount.toLocaleString('es-AR')})`,
+            qualifyingQty: tolixUnits,
+            suggestedQty: 1,
+            targetProduct: targetTolixDiscount,
+            unitDiscount: totalDiscount,
+            totalDiscount,
+            action: 'upgrade',
+            existingDiscountItemId: existingTolixDiscount.id
+          });
+        }
+      }
+    }
+  }
+
   return suggestions;
 }

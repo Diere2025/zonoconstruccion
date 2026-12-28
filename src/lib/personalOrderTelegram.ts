@@ -34,6 +34,15 @@ function isBicycleOrder(items?: TelegramOrderItem[] | null): boolean {
   });
 }
 
+function isTolixOrder(items?: TelegramOrderItem[] | null): boolean {
+  return (items || []).some(item => {
+    if (item.quantity != null && Number(item.quantity) <= 0) return false;
+    const product = Array.isArray(item.products) ? item.products[0] : item.products;
+    const text = `${item.product_name || ''} ${product?.name || ''} ${product?.sku || ''}`.toLowerCase();
+    return /\btolix\b/.test(text) && !/descuento|bonificaci/.test(text);
+  });
+}
+
 function resolveTermotanqueCategory(items?: TelegramOrderItem[] | null): string {
   let universalQty = 0;
   let cooperQty = 0;
@@ -96,6 +105,8 @@ export async function sendPersonalOrderAlert(
       const orderItems = (row as { order_items?: TelegramOrderItem[] }).order_items;
       if (category === 'OTRO' && isBicycleOrder(orderItems)) {
         category = 'THRON';
+      } else if (category === 'OTRO' && isTolixOrder(orderItems)) {
+        category = 'TOLIX GL';
       } else if (category === 'TERMOTANQUES' || category === 'TERMOTANQUE') {
         category = resolveTermotanqueCategory(orderItems);
       }

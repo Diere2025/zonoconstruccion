@@ -176,6 +176,10 @@ export const VALID_SHEET_PRODUCTS: readonly string[] = [
   "Descuento - MEP x2",
   "Descuento - MEP x3",
   "Descuento - MEP x6",
+  "Descuento - Pack Sillas Tolix x2",
+  "Descuento - Pack Sillas Tolix x4",
+  "Descuento - Pack Sillas Tolix x6",
+  "Descuento - Pack Sillas Tolix x8",
   "Descuento Accesorios Tanques",
   "Descuento Cliente Socio",
   "Descuento Combo Biodigestor",
@@ -240,6 +244,7 @@ export const VALID_SHEET_PRODUCTS: readonly string[] = [
   "GM AB/NA41 - Cocina de embutir",
   "GM IMLMB/CC10 BORGOÑA - Lavatorio Cabezal C/Ceramico",
   "GardenLife - Escalera Multifunción Alum 16 escalones (TE1700)",
+  "GardenLife - Silla Tolix Plástica Roja",
   "Guante Moteado",
   "KLD - Bomba Periférica 1/2 HP (KLDBO120)",
   "KLD - Llave Impacto Neumática 310nm y 16 Acc 4Vel (KLD3065)",
@@ -424,6 +429,12 @@ export function normalizeProductNameForSheet(name: string, sku?: string): string
     if (lowerName.includes('x6') || lowerName.includes('6')) return 'Descuento - MEP x6';
     if (lowerName.includes('x3') || lowerName.includes('3')) return 'Descuento - MEP x3';
     if (lowerName.includes('x2') || lowerName.includes('2')) return 'Descuento - MEP x2';
+  }
+  if (lowerName.includes('descuento') && lowerName.includes('tolix')) {
+    if (lowerName.includes('x8') || /\b8\b/.test(lowerName)) return 'Descuento - Pack Sillas Tolix x8';
+    if (lowerName.includes('x6') || /\b6\b/.test(lowerName)) return 'Descuento - Pack Sillas Tolix x6';
+    if (lowerName.includes('x4') || /\b4\b/.test(lowerName)) return 'Descuento - Pack Sillas Tolix x4';
+    if (lowerName.includes('x2') || /\b2\b/.test(lowerName)) return 'Descuento - Pack Sillas Tolix x2';
   }
 
   // 2. Coincidencia exacta con ítems válidos de planilla (DATABASE!A:A)

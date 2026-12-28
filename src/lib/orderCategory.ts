@@ -71,6 +71,8 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
   const miami = (name: string) => /\bgarden\s*life\b.*\b(?:miami|puket)\b|\bf(?:78500(?:0|1e)|43500(?:0|1e))\b/i.test(name);
   const countryAccessory = (name: string) => /\bcountry\b/.test(name) && /\b(?:mesa|posapi[eé]s)\b/.test(name);
   if (products.some(miami) && products.every(name => miami(name) || countryAccessory(name))) return "MIAMI GL";
+  const tolix = (name: string) => /\btolix\b/i.test(name);
+  if (products.some(tolix) && products.every(tolix)) return "TOLIX GL";
 
   let termotanqueCount = 0;
   let tanquesCount = 0;
@@ -82,6 +84,7 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
   let baseCount = 0;
   let escalerasCount = 0;
   let colombraroCount = 0;
+  let tolixCount = 0;
   let thronCount = 0;
   let herramientasCount = 0;
   let otrosCount = 0;
@@ -112,6 +115,8 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
       escalerasCount += item.quantity;
     } else if (full.includes("colombraro")) {
       colombraroCount += item.quantity;
+    } else if (/\btolix\b/.test(full) && !/descuento|bonificaci/.test(full)) {
+      tolixCount += item.quantity;
     } else if ((/\bbicicleta(?:s)?\b|\bthron\b/.test(full) || /\bbicicleta(?:s)?\b/.test(categoryLower)) && !/descuento|bonificaci/.test(full)) {
       thronCount += item.quantity;
     } else if (full.includes("kld") || full.includes("caterpillar") || full.includes("herramienta") || full.includes("morsa") || full.includes("taladro") || full.includes("amoladora")) {
@@ -132,6 +137,7 @@ export function detectOrderCategory(orderItems: CategoryOrderItem[]): string {
     { cat: "MEP", count: mepCount },
     { cat: "ESCALERAS", count: escalerasCount },
     { cat: "COLOMBRARO", count: colombraroCount },
+    { cat: "TOLIX GL", count: tolixCount },
     { cat: "THRON", count: thronCount },
     { cat: "HERRAMIENTAS ELÉCTRICAS", count: herramientasCount },
     { cat: "OTRO", count: otrosCount }

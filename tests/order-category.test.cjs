@@ -138,3 +138,13 @@ test('bicycles are classified as THRON instead of OTRO', () => {
   assert.equal(resolve([{ name: 'Bicicleta MTB THRON 21 velocidades – Talle 18', quantity: 1 }], 'auto'), 'THRON');
   assert.equal(detect([{ name: 'Descuento Bicicleta', quantity: 1 }]), 'OTRO');
 });
+
+test('Tolix chairs are classified as TOLIX GL across colors and packs', () => {
+  assert.equal(detect([
+    { name: 'GardenLife - Silla Tolix Plástica Roja', quantity: 4 },
+    { name: 'Descuento - Pack Sillas Tolix x4', quantity: 1 }
+  ]), 'TOLIX GL');
+  assert.equal(detect([{ name: 'GardenLife - Silla Tolix Plástica Negra', quantity: 2 }]), 'TOLIX GL');
+  assert.equal(resolve([{ name: 'GardenLife - Silla Tolix Plástica Roja', quantity: 6 }], 'auto'), 'TOLIX GL');
+  assert.equal(detect([{ name: 'Descuento - Pack Sillas Tolix x4', quantity: 1 }]), 'OTRO');
+});
