@@ -356,9 +356,9 @@ export function evaluateDiscountSuggestions(
 
   const tolixPackTiers: Record<number, { name: string; discount: number }> = {
     2: { name: 'Descuento - Pack Sillas Tolix x2', discount: 5100 },
-    4: { name: 'Descuento - Pack Sillas Tolix x4', discount: 40100 },
-    6: { name: 'Descuento - Pack Sillas Tolix x6', discount: 80100 },
-    8: { name: 'Descuento - Pack Sillas Tolix x8', discount: 115100 }
+    4: { name: 'Descuento - Pack Sillas Tolix x4', discount: 45100 },
+    6: { name: 'Descuento - Pack Sillas Tolix x6', discount: 90100 },
+    8: { name: 'Descuento - Pack Sillas Tolix x8', discount: 135100 }
   };
 
   const matchedTolixPack = tolixPackTiers[tolixUnits];

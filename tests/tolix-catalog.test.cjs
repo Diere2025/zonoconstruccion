@@ -46,7 +46,7 @@ test('personalOrderTelegram classifies legacy OTRO orders containing Tolix chair
     const orders = [
       {
         category: 'OTRO',
-        total_amount: 159900,
+        total_amount: 194900,
         order_items: [
           { product_name: 'GardenLife - Silla Tolix Plástica Roja', quantity: 4 },
           { product_name: 'Descuento - Pack Sillas Tolix x4', quantity: 1 }
@@ -74,7 +74,7 @@ test('personalOrderTelegram classifies legacy OTRO orders containing Tolix chair
 
     const res = await sendPersonalOrderAlert(db, 'tolix-1');
     assert.equal(res.sent, true);
-    assert.match(messages[0].text, /TOLIX GL: 1 pedido · \$\s159\.900,00/);
+    assert.match(messages[0].text, /TOLIX GL: 1 pedido · \$\s194\.900,00/);
     assert.ok(!messages[0].text.includes('• OTRO:'));
   } finally {
     process.env.LOGISTICS_TELEGRAM_BOT_TOKEN = prevBot;
@@ -85,35 +85,35 @@ test('personalOrderTelegram classifies legacy OTRO orders containing Tolix chair
 test('discountRules suggests color-agnostic Tolix pack discounts for x2, x4, x6 and x8', () => {
   const { evaluateDiscountSuggestions } = loadTs('../src/lib/discountRules.ts');
   const catalog = [
-    { id: 'roja', name: 'GardenLife - Silla Tolix Plástica Roja', sku: 'GardenLife - Silla Tolix Plástica Roja', price: 50000, category: 'Jardín', is_active: true },
-    { id: 'negra', name: 'GardenLife - Silla Tolix Plástica Negra', sku: 'GardenLife - Silla Tolix Plástica Negra', price: 50000, category: 'Jardín', is_active: true },
+    { id: 'roja', name: 'GardenLife - Silla Tolix Plástica Roja', sku: 'GardenLife - Silla Tolix Plástica Roja', price: 60000, category: 'Jardín', is_active: true },
+    { id: 'negra', name: 'GardenLife - Silla Tolix Plástica Negra', sku: 'GardenLife - Silla Tolix Plástica Negra', price: 60000, category: 'Jardín', is_active: true },
     { id: 'd2', name: 'Descuento - Pack Sillas Tolix x2', sku: 'Descuento - Pack Sillas Tolix x2', price: -5100, category: 'Otros', is_active: true },
-    { id: 'd4', name: 'Descuento - Pack Sillas Tolix x4', sku: 'Descuento - Pack Sillas Tolix x4', price: -40100, category: 'Otros', is_active: true },
-    { id: 'd6', name: 'Descuento - Pack Sillas Tolix x6', sku: 'Descuento - Pack Sillas Tolix x6', price: -80100, category: 'Otros', is_active: true },
-    { id: 'd8', name: 'Descuento - Pack Sillas Tolix x8', sku: 'Descuento - Pack Sillas Tolix x8', price: -115100, category: 'Otros', is_active: true }
+    { id: 'd4', name: 'Descuento - Pack Sillas Tolix x4', sku: 'Descuento - Pack Sillas Tolix x4', price: -45100, category: 'Otros', is_active: true },
+    { id: 'd6', name: 'Descuento - Pack Sillas Tolix x6', sku: 'Descuento - Pack Sillas Tolix x6', price: -90100, category: 'Otros', is_active: true },
+    { id: 'd8', name: 'Descuento - Pack Sillas Tolix x8', sku: 'Descuento - Pack Sillas Tolix x8', price: -135100, category: 'Otros', is_active: true }
   ];
 
-  // 4 red chairs without discount -> suggests Pack x4 (-$40.100)
-  const s4 = evaluateDiscountSuggestions([{ ...catalog[0], quantity: 4, customPrice: 50000 }], catalog);
+  // 4 red chairs without discount -> suggests Pack x4 (-$45.100 -> $194.900)
+  const s4 = evaluateDiscountSuggestions([{ ...catalog[0], quantity: 4, customPrice: 60000 }], catalog);
   assert.equal(s4.length, 1);
   assert.equal(s4[0].ruleId, 'tolix-pack-x4');
   assert.equal(s4[0].suggestedQty, 1);
-  assert.equal(s4[0].totalDiscount, 40100);
+  assert.equal(s4[0].totalDiscount, 45100);
   assert.equal(s4[0].action, 'apply');
 
-  // Mixed future colors (2 red + 4 black = 6) -> suggests Pack x6 (-$80.100)
+  // Mixed future colors (2 red + 4 black = 6) -> suggests Pack x6 (-$90.100 -> $269.900)
   const s6 = evaluateDiscountSuggestions([
-    { ...catalog[0], quantity: 2, customPrice: 50000 },
-    { ...catalog[1], quantity: 4, customPrice: 50000 }
+    { ...catalog[0], quantity: 2, customPrice: 60000 },
+    { ...catalog[1], quantity: 4, customPrice: 60000 }
   ], catalog);
   assert.equal(s6.length, 1);
   assert.equal(s6[0].ruleId, 'tolix-pack-x6');
-  assert.equal(s6[0].totalDiscount, 80100);
+  assert.equal(s6[0].totalDiscount, 90100);
 
   // Already has matching Pack x4 discount -> no duplicate suggestion
   const already = evaluateDiscountSuggestions([
-    { ...catalog[0], quantity: 4, customPrice: 50000 },
-    { ...catalog[3], quantity: 1, customPrice: -40100 }
+    { ...catalog[0], quantity: 4, customPrice: 60000 },
+    { ...catalog[3], quantity: 1, customPrice: -45100 }
   ], catalog);
   assert.equal(already.length, 0);
 });
