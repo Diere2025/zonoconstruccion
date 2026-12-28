@@ -16,12 +16,16 @@ function loadTs(relPath) {
 
 test('sheetProducts normalizes Tolix chair and all color-agnostic pack discounts', () => {
   const { normalizeProductNameForSheet, VALID_SHEET_PRODUCTS } = loadTs('../src/lib/sheetProducts.ts');
+  assert.ok(VALID_SHEET_PRODUCTS.includes('GardenLife - Silla Tolix Plástica Blanca'));
+  assert.ok(VALID_SHEET_PRODUCTS.includes('GardenLife - Silla Tolix Plástica Negra'));
   assert.ok(VALID_SHEET_PRODUCTS.includes('GardenLife - Silla Tolix Plástica Roja'));
   assert.ok(VALID_SHEET_PRODUCTS.includes('Descuento - Pack Sillas Tolix x2'));
   assert.ok(VALID_SHEET_PRODUCTS.includes('Descuento - Pack Sillas Tolix x4'));
   assert.ok(VALID_SHEET_PRODUCTS.includes('Descuento - Pack Sillas Tolix x6'));
   assert.ok(VALID_SHEET_PRODUCTS.includes('Descuento - Pack Sillas Tolix x8'));
 
+  assert.equal(normalizeProductNameForSheet('GardenLife - Silla Tolix Plástica Blanca'), 'GardenLife - Silla Tolix Plástica Blanca');
+  assert.equal(normalizeProductNameForSheet('GardenLife - Silla Tolix Plástica Negra'), 'GardenLife - Silla Tolix Plástica Negra');
   assert.equal(normalizeProductNameForSheet('GardenLife - Silla Tolix Plástica Roja'), 'GardenLife - Silla Tolix Plástica Roja');
   assert.equal(normalizeProductNameForSheet('Descuento - Pack Sillas Tolix x2'), 'Descuento - Pack Sillas Tolix x2');
   assert.equal(normalizeProductNameForSheet('Descuento Pack Tolix x4'), 'Descuento - Pack Sillas Tolix x4');

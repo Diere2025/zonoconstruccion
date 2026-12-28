@@ -244,6 +244,8 @@ export const VALID_SHEET_PRODUCTS: readonly string[] = [
   "GM AB/NA41 - Cocina de embutir",
   "GM IMLMB/CC10 BORGOÑA - Lavatorio Cabezal C/Ceramico",
   "GardenLife - Escalera Multifunción Alum 16 escalones (TE1700)",
+  "GardenLife - Silla Tolix Plástica Blanca",
+  "GardenLife - Silla Tolix Plástica Negra",
   "GardenLife - Silla Tolix Plástica Roja",
   "Guante Moteado",
   "KLD - Bomba Periférica 1/2 HP (KLDBO120)",
