@@ -16,7 +16,7 @@ export const DEFAULT_CONFIG = {
   sales_queue_id: 6,
   shift_cutoff_minute: 17 * 60 + 30, // 17:30 AR
   night_start_minute: 22 * 60,       // 22:00 AR
-  day_start_minute: 8 * 60,          // 08:00 AR
+  day_start_minute: 9 * 60,          // 09:00 AR
   insist_start_minute: 9 * 60,       // 09:00 AR
   insist_end_minute: 20 * 60 + 30,   // 20:30 AR
   insist_min_spacing_seconds: 60,
