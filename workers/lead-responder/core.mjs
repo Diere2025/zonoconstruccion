@@ -213,6 +213,10 @@ export function extractRequestedCapacity(rawText, productKey) {
   return { capacity: null, unsupported: false };
 }
 
+export function isSystemOrHiddenMessage(m) {
+  return !m || m.isDeleted || m.isNote || m.mediaType === 'systemEvent' || /^sys-/i.test(String(m.id || ''));
+}
+
 export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), config = DEFAULT_CONFIG }) {
   const c = { ...DEFAULT_CONFIG, ...config };
   if (!ticket || ticket.isGroup) return { action: 'skip', reason: 'group_or_invalid' };
@@ -229,15 +233,26 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     return { action: 'handoff', reason: 'existing_customer_or_claim' };
   }
 
-  const visible = (messages || []).filter(m => !m.isDeleted && !m.isNote);
+  const visible = (messages || []).filter(m => !isSystemOrHiddenMessage(m));
   const fromMe = visible.filter(m => m.fromMe);
-  if (fromMe.length > 0) {
-    return { action: 'skip', reason: 'already_has_outgoing_messages' };
-  }
-
   const fromCli = visible.filter(m => !m.fromMe);
   if (fromCli.length === 0) {
     return { action: 'skip', reason: 'no_client_messages' };
+  }
+
+  const inBotQueue = Boolean(c.bot_queue_id && Number(ticket.queueId) === Number(c.bot_queue_id));
+  if (fromMe.length > 0) {
+    // If a returning contact reopened an old ticket inside Automatizaciones (pending with unanswered client message),
+    // NEVER leave it trapped in Automatizaciones — hand it off to Ventas immediately!
+    const lastVisible = visible[visible.length - 1];
+    if (inBotQueue && ticket.status === 'pending' && lastVisible && !lastVisible.fromMe) {
+      const lastCliAt = Date.parse(lastVisible.createdAt);
+      if (Number.isFinite(lastCliAt) && (nowMs - lastCliAt) < c.debounce_seconds * 1000) {
+        return { action: 'wait_debounce', reason: 'debounce_active', waitUntilMs: lastCliAt + c.debounce_seconds * 1000 };
+      }
+      return { action: 'handoff', reason: 'returning_contact_history' };
+    }
+    return { action: 'skip', reason: 'already_has_outgoing_messages' };
   }
 
   const lastCliAt = Date.parse(fromCli[fromCli.length - 1].createdAt);
@@ -483,7 +498,7 @@ export function buildInsist2Message({ rule, quickMessages = [] }) {
 // Inspects live messages of an already-tracked ticket to detect client reply or human intervention.
 export function inspectTrackedConversation({ messages, botMessageIds = [], sinceMs }) {
   const botSet = new Set(botMessageIds || []);
-  const visible = (messages || []).filter(m => !m.isDeleted && !m.isNote);
+  const visible = (messages || []).filter(m => !isSystemOrHiddenMessage(m));
 
   const clientReplied = visible.some(m => !m.fromMe && Date.parse(m.createdAt) > sinceMs);
   if (clientReplied) return { status: 'client_replied' };

@@ -219,9 +219,21 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     const detectFloorMs = config.detect_from ? Date.parse(config.detect_from) : 0;
 
     for (const ticket of candidates.slice(0, maxTickets)) {
+      const inBotQueue = Boolean(config.bot_queue_id && Number(ticket.queueId) === Number(config.bot_queue_id));
+      // Never touch pending tickets already routed to another human department (e.g. Ventas=6, Cotizaciones Envíos=8)
+      if (!dryRun && config.bot_queue_id && ticket.queueId && !inBotQueue) continue;
+
       const existing = trackedById.get(ticket.id);
-      if (existing && existing.state !== 'pending_debounce') continue;
-      if (detectFloorMs && Date.parse(ticket.createdAt) < detectFloorMs && (!dryRun || ticket.status === 'open')) continue;
+      const reopenedInBotQueue = Boolean(
+        existing &&
+        ['handed_off', 'auto_closed', 'skipped_manual'].includes(existing.state) &&
+        ticket.status === 'pending' &&
+        inBotQueue
+      );
+      if (existing && existing.state !== 'pending_debounce' && !reopenedInBotQueue) continue;
+
+      const activityMs = Date.parse(ticket.updatedAt || ticket.createdAt);
+      if (detectFloorMs && activityMs < detectFloorMs && (!dryRun || ticket.status === 'open')) continue;
 
       summary.scanned++;
       try {
@@ -229,9 +241,11 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         if (!msgRes.ok) throw Error(`Mensajes HTTP ${msgRes.status}`);
         const messages = msgRes.result?.messages || [];
 
-        let decision = classifyLead({ ticket, messages, rules, nowMs, config });
+        let decision = reopenedInBotQueue
+          ? { action: 'handoff', reason: 'reopened_returning_contact' }
+          : classifyLead({ ticket, messages, rules, nowMs, config });
         const shift = resolveShift(nowMs, config, usersList);
-        const visibleCli = messages.filter(m => !m.isDeleted && !m.isNote && !m.fromMe);
+        const visibleCli = messages.filter(m => !m.isDeleted && !m.isNote && m.mediaType !== 'systemEvent' && !m.fromMe);
         const firstCliAt = visibleCli[0]?.createdAt || ticket.createdAt;
         const lastCliAt = visibleCli[visibleCli.length - 1]?.createdAt || ticket.updatedAt;
 
@@ -363,6 +377,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 tag_applied: dryRun ? null : handoffTag,
                 first_client_msg_at: firstCliAt,
                 last_client_msg_at: lastCliAt,
+                next_action_at: null,
                 dry_run_plan: dryRun ? rec : null,
                 updated_at: nowIso,
               },

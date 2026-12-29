@@ -262,6 +262,20 @@ test('classifyLead enforces debounce, locality handoff, capacity specificity, ga
   assert.equal(base64Img.action, 'handoff');
   assert.equal(base64Img.reason, 'contains_client_image');
   assert.equal(base64Img.rule?.tag_name, 'Linea Termotanque');
+
+  // 10. Returning contact reopened inside Automatizaciones (queueId=9, pending) with prior outgoing history -> handoff to Ventas (never trapped!)
+  const returning = classifyLead({
+    ticket: mkTicket({ queueId: 9, status: 'pending', createdAt: '2026-06-03T02:40:31.663Z', updatedAt: older }),
+    messages: [
+      { id: 'old1', fromMe: true, body: 'Hola! Soy Jazmin', createdAt: '2026-10-10T12:31:15.000Z' },
+      { id: 'sys1', fromMe: true, mediaType: 'systemEvent', body: 'Jazmin *resuelto* la conversación', createdAt: '2026-10-10T20:14:38.000Z' },
+      { id: 'new1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(returning.action, 'handoff');
+  assert.equal(returning.reason, 'returning_contact_history');
 });
 
 test('buildWelcomeMessages builds 2-message format using live quick messages when available and personal shift signature', () => {
@@ -343,6 +357,16 @@ test('inspectTrackedConversation detects client reply or human intervention befo
   const since = Date.parse('2026-12-29T14:00:00Z');
   assert.equal(inspectTrackedConversation({
     messages: [{ id: 'b1', fromMe: true, createdAt: '2026-12-29T14:00:00Z' }],
+    botMessageIds: ['b1'],
+    sinceMs: since,
+  }).status, 'silent');
+
+  assert.equal(inspectTrackedConversation({
+    messages: [
+      { id: 'b1', fromMe: true, createdAt: '2026-12-29T14:00:00Z' },
+      { id: 'sys-1798512277707-vu2m8s', fromMe: true, mediaType: 'systemEvent', createdAt: '2026-12-29T14:00:02Z', body: 'Conversación aceptada por Clasificador' },
+      { id: 'sys-1798513312352-m2kl9j', fromMe: true, mediaType: 'systemEvent', createdAt: '2026-12-29T14:01:00Z', body: 'Movido al departamento Automatizaciones' },
+    ],
     botMessageIds: ['b1'],
     sinceMs: since,
   }).status, 'silent');
