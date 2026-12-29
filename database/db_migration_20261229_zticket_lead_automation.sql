@@ -14,6 +14,8 @@ create table if not exists public.zticket_lead_config (
   jazmin_user_id integer not null default 3,
   ludmila_user_id integer not null default 4,
   bot_user_id integer null default 6,
+  bot_queue_id integer null default 9,
+  sales_queue_id integer null default 6,
   shift_cutoff_minute integer not null default 1050 check (shift_cutoff_minute between 0 and 1439), -- 17:30 AR
   night_start_minute integer not null default 1320 check (night_start_minute between 0 and 1439),   -- 22:00 AR
   day_start_minute integer not null default 480 check (day_start_minute between 0 and 1439),        -- 08:00 AR
@@ -31,12 +33,16 @@ alter table public.zticket_lead_config
   add column if not exists ai_enabled boolean not null default true,
   add column if not exists ai_model text not null default 'gemini-3.5-flash-lite',
   add column if not exists ai_min_confidence numeric(3,2) not null default 0.85,
-  add column if not exists bot_user_id integer null default 6;
+  add column if not exists bot_user_id integer null default 6,
+  add column if not exists bot_queue_id integer null default 9,
+  add column if not exists sales_queue_id integer null default 6;
 
 update public.zticket_lead_config
-   set bot_user_id = 6,
+   set bot_user_id = coalesce(bot_user_id, 6),
+       bot_queue_id = coalesce(bot_queue_id, 9),
+       sales_queue_id = coalesce(sales_queue_id, 6),
        updated_at = now()
- where id = true and bot_user_id is null;
+ where id = true and (bot_user_id is null or bot_queue_id is null or sales_queue_id is null);
 
 update public.zticket_lead_config
    set ai_model = 'gemini-3.5-flash-lite',

@@ -88,13 +88,38 @@ test('resolveShift assigns Jazmin until 17:30 AR, Ludmila 17:30-22:00 AR, and te
   const s4 = resolveShift(Date.parse('2026-12-27T17:00:00Z'));
   assert.equal(s4.mode, 'team');
   assert.equal(isInsistBusinessHours(Date.parse('2026-12-27T17:00:00Z')), false);
+
+  // Sole online sales agent in Ventas (queueId=6) overrides schedule cutoff
+  const onlineLudmila = [
+    { id: 3, name: 'Jazmín', online: false, queueIds: [6] },
+    { id: 4, name: 'Ludmila', online: true, queueIds: [6] },
+    { id: 6, name: 'Clasificador', online: true, queueIds: [9] },
+  ];
+  const s5 = resolveShift(Date.parse('2026-12-29T15:00:00Z'), DEFAULT_CONFIG, onlineLudmila);
+  assert.equal(s5.mode, 'ludmila');
+  assert.equal(s5.sellerName, 'Ludmila');
+  assert.equal(s5.fromOnline, true);
+
+  // When both are online, falls back to schedule (12:00 AR -> Jazmín)
+  const bothOnline = [
+    { id: 3, name: 'Jazmín', online: true, queueIds: [6] },
+    { id: 4, name: 'Ludmila', online: true, queueIds: [6] },
+  ];
+  const s6 = resolveShift(Date.parse('2026-12-29T15:00:00Z'), DEFAULT_CONFIG, bothOnline);
+  assert.equal(s6.mode, 'jazmin');
+  assert.equal(Boolean(s6.fromOnline), false);
 });
 
-test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 08:30-20:30 AR', () => {
+test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 08:30-20:30 AR and supports jitter', () => {
   // Tuesday 21:00 AR (2026-12-30T00:00Z) -> Wednesday 09:00 AR (2026-12-30T12:00Z)
   const shifted = nextInsistWindow(Date.parse('2026-12-30T00:00:00Z'));
   assert.equal(isInsistBusinessHours(shifted), true);
   assert.equal(new Date(shifted).toISOString(), '2026-12-30T12:00:00.000Z');
+
+  // With jitterSeed: Wednesday 03:44 AR (2026-12-30T06:44Z) -> 08:30 AR + (32914 % 45 = 19 min) = 08:49 AR (11:49Z)
+  const staggered = nextInsistWindow(Date.parse('2026-12-30T06:44:00Z'), DEFAULT_CONFIG, 32914);
+  assert.equal(isInsistBusinessHours(staggered), true);
+  assert.equal(new Date(staggered).toISOString(), '2026-12-30T11:49:00.000Z');
 
   // Saturday 21:00 AR (2026-12-27T00:00Z) -> skips Sunday -> Monday 09:00 AR (2026-12-28T12:00Z)
   const skipSun = nextInsistWindow(Date.parse('2026-12-27T00:00:00Z'));
@@ -223,6 +248,20 @@ test('classifyLead enforces debounce, locality handoff, capacity specificity, ga
     nowMs: now,
   });
   assert.equal(already.action, 'skip');
+
+  // 9. Client sends base64 image along with ad trigger -> handoff with contains_client_image (never parses random base64 digits as capacity) and preserves product tag
+  const base64Img = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: false, mediaType: 'image', body: 'data:image/jpeg;base64,/9j/4AAQ31/65/167/17SkZJRg==', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(base64Img.action, 'handoff');
+  assert.equal(base64Img.reason, 'contains_client_image');
+  assert.equal(base64Img.rule?.tag_name, 'Linea Termotanque');
 });
 
 test('buildWelcomeMessages builds 2-message format using live quick messages when available and personal shift signature', () => {
@@ -369,7 +408,7 @@ test('runCycle invokes Gemini AI fallback on free text, classifies product + tag
   assert.equal(summary.decisions[1].tag, 'Linea Termotanque');
 });
 
-test('runCycle in live mode sends 2 messages, applies product tag and assigns ticket to Clasificador (bot_user_id=6)', async (t) => {
+test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador in Automatizaciones (queue 9), and hands off locality to Ventas (queue 6 + autoAssign)', async (t) => {
   const calls = [];
   t.mock.method(globalThis, 'setTimeout', cb => { queueMicrotask(cb); });
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
@@ -377,6 +416,15 @@ test('runCycle in live mode sends 2 messages, applies product tag and assigns ti
     const u = new URL(url);
     const body = opts?.body ? JSON.parse(opts.body) : null;
     if (method !== 'GET') calls.push({ method, path: u.pathname, body });
+    if (u.pathname.endsWith('/users')) {
+      return Response.json({
+        users: [
+          { id: 3, name: 'Jazmín', online: true, queueIds: [6] },
+          { id: 4, name: 'Ludmila', online: false, queueIds: [6] },
+          { id: 6, name: 'Clasificador', online: false, queueIds: [9] },
+        ],
+      });
+    }
     if (u.pathname.endsWith('/quick-messages')) {
       return Response.json({
         quickMessages: [
@@ -385,8 +433,24 @@ test('runCycle in live mode sends 2 messages, applies product tag and assigns ti
         ],
       });
     }
-    if (u.pathname.endsWith('/tickets')) return Response.json({ tickets: [mkTicket()], hasMore: false });
+    if (u.pathname.endsWith('/tickets')) {
+      return Response.json({
+        tickets: [
+          mkTicket({ id: '11111111-1111-1111-1111-111111111111', numericId: 33001 }),
+          mkTicket({ id: '44444444-4444-4444-4444-444444444444', numericId: 33004 }),
+        ],
+        hasMore: false,
+      });
+    }
     if (u.pathname.endsWith('/messages') && method === 'GET') {
+      if (u.pathname.includes('44444444')) {
+        return Response.json({
+          messages: [
+            { id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: new Date(Date.now() - 120000).toISOString() },
+            { id: 'c2', fromMe: false, body: 'Soy de Morón', createdAt: new Date(Date.now() - 110000).toISOString() },
+          ],
+        });
+      }
       return Response.json({
         messages: [{ id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: new Date(Date.now() - 120000).toISOString() }],
       });
@@ -398,7 +462,13 @@ test('runCycle in live mode sends 2 messages, applies product tag and assigns ti
       return Response.json({ ok: true, tags: [{ id: 29, name: 'Linea Termotanque' }] });
     }
     if (method === 'PATCH') {
-      return Response.json({ ok: true, status: body.status, userId: body.userId });
+      return Response.json({
+        ok: true,
+        status: body.autoAssign ? 'open' : body.status,
+        userId: body.autoAssign ? 3 : body.userId,
+        queueId: body.queueId ?? null,
+        autoAssigned: Boolean(body.autoAssign),
+      });
     }
     return Response.json({});
   });
@@ -408,22 +478,32 @@ test('runCycle in live mode sends 2 messages, applies product tag and assigns ti
     ZTICKET_INTEGRATION_TOKEN: 'test-token',
     _inlineRules: [{ ...RULES[1], quick_message_shortcut: 'termotanquewill' }],
   };
-  // Enable live mode explicitly via inline config override? Notice runCycle checks config.enabled when !dryRun,
-  // so test via dryRunOverride: false requires DB config or enabled; let's verify DEFAULT_CONFIG.enabled=false blocks live by default!
+  // Verify DEFAULT_CONFIG.enabled=false blocks live by default
   const blocked = await runCycle(env, { dryRunOverride: false });
   assert.equal(blocked.skipped, true);
 
-  // Now with enabled: true and dry_run: false -> sends 2 msgs, tags Linea Termotanque, assigns Clasificador (6)
-  const live = await runCycle({ ...env, _inlineConfig: { enabled: true, dry_run: false, bot_user_id: 6 } });
+  // Live run: ticket 1 -> welcomed + tagged + Clasificador(6) in Automatizaciones(9); ticket 2 -> tagged + Ventas(6) autoAssign:true
+  const live = await runCycle({
+    ...env,
+    _inlineConfig: { enabled: true, dry_run: false, bot_user_id: 6, bot_queue_id: 9, sales_queue_id: 6 },
+  });
   assert.equal(live.welcomed, 1);
-  assert.equal(calls.length, 4);
+  assert.equal(live.handedOff, 1);
+  assert.equal(calls.length, 6);
+  // Welcome flow
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].body.mediaPath, 'quickMessage/will.jpg');
   assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[1].body.body, 'Mi nombre es *Jazmín* de Zono!');
   assert.equal(calls[2].path.endsWith('/tags'), true);
   assert.deepEqual(calls[2].body, { tagNames: ['Linea Termotanque'] });
   assert.equal(calls[3].method, 'PATCH');
-  assert.deepEqual(calls[3].body, { userId: 6, status: 'open' });
+  assert.deepEqual(calls[3].body, { status: 'open', userId: 6, queueId: 9 });
+  // Locality handoff flow
+  assert.equal(calls[4].path.endsWith('/tags'), true);
+  assert.deepEqual(calls[4].body, { tagNames: ['Linea Termotanque'] });
+  assert.equal(calls[5].method, 'PATCH');
+  assert.deepEqual(calls[5].body, { queueId: 6, autoAssign: true });
 });
 
 

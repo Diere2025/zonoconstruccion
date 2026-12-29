@@ -12,6 +12,8 @@ export const DEFAULT_CONFIG = {
   jazmin_user_id: 3,
   ludmila_user_id: 4,
   bot_user_id: 6,
+  bot_queue_id: 9,
+  sales_queue_id: 6,
   shift_cutoff_minute: 17 * 60 + 30, // 17:30 AR
   night_start_minute: 22 * 60,       // 22:00 AR
   day_start_minute: 8 * 60,          // 08:00 AR
@@ -53,8 +55,27 @@ export function getLocalParts(ms = Date.now()) {
   };
 }
 
-export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG) {
+export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUsers = null) {
   const c = { ...DEFAULT_CONFIG, ...cfg };
+  // If ZTicket reports online status for sales agents in sales_queue_id, prefer the sole online agent!
+  if (Array.isArray(onlineUsers) && onlineUsers.length) {
+    const salesOnline = onlineUsers.filter(u =>
+      u?.online === true &&
+      [Number(c.jazmin_user_id), Number(c.ludmila_user_id)].includes(Number(u.numericId ?? u.id)) &&
+      (!Array.isArray(u.queueIds) || !c.sales_queue_id || u.queueIds.includes(Number(c.sales_queue_id)))
+    );
+    if (salesOnline.length === 1) {
+      const uid = Number(salesOnline[0].numericId ?? salesOnline[0].id);
+      const isJaz = uid === Number(c.jazmin_user_id);
+      return {
+        mode: isJaz ? 'jazmin' : 'ludmila',
+        sellerName: salesOnline[0].name || (isJaz ? 'Jazmín' : 'Ludmila'),
+        userId: uid,
+        isPersonal: true,
+        fromOnline: true,
+      };
+    }
+  }
   const p = getLocalParts(nowMs);
   if (p.weekday === 0) {
     return { mode: 'team', sellerName: null, userId: c.jazmin_user_id, isPersonal: false };
@@ -76,28 +97,32 @@ export function isInsistBusinessHours(nowMs = Date.now(), cfg = DEFAULT_CONFIG) 
 }
 
 // Shifts a target UTC timestamp forward into the next valid Mon-Sat business-hours window (AR).
-export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG) {
+// Optional jitterSeed staggers overnight/queued follow-ups across 0-44 minutes so they don't all fire at once.
+export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG, jitterSeed = null) {
   const c = { ...DEFAULT_CONFIG, ...cfg };
+  const jitterMin = jitterSeed !== null && jitterSeed !== undefined ? (Math.abs(Number(jitterSeed) || 0) % 45) : 0;
   let cursor = targetMs;
+  let shifted = false;
   for (let guard = 0; guard < 10; guard++) {
     const p = getLocalParts(cursor);
     if (p.weekday === 0) {
-      // Jump to Monday at insist_start_minute + 30 min (09:00 AR)
       const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute + 30;
       cursor += remainingMin * 60000;
+      shifted = true;
       continue;
     }
     if (p.minuteOfDay < c.insist_start_minute) {
       cursor += (c.insist_start_minute - p.minuteOfDay) * 60000;
-      return cursor;
+      shifted = true;
+      return cursor + jitterMin * 60000;
     }
     if (p.minuteOfDay >= c.insist_end_minute) {
-      // Jump to next day at insist_start_minute + 30 min (09:00 AR)
       const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute + 30;
       cursor += remainingMin * 60000;
+      shifted = true;
       continue;
     }
-    return cursor;
+    return shifted ? cursor + jitterMin * 60000 : cursor;
   }
   return cursor;
 }
@@ -221,7 +246,14 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
 
   const hasAudio = fromCli.some(m => /audio|ptt/i.test(m.mediaType || ''));
-  const combinedText = fromCli.map(m => String(m.body || '').trim()).filter(Boolean).join(' | ');
+  const hasBase64OrPhoto = fromCli.some(m =>
+    /^data:image\//i.test(String(m.body || '').trim()) ||
+    (m.mediaType === 'image' && !m.adReferral && !/^¡?hola!/i.test(String(m.body || '').trim()))
+  );
+  const combinedText = fromCli
+    .map(m => String(m.body || '').trim())
+    .filter(b => b && !/^data:image\//i.test(b))
+    .join(' | ');
   const adReferral = fromCli.find(m => m.adReferral?.sourceId || m.adReferral?.title)?.adReferral || null;
 
   if (!combinedText && !adReferral) {
@@ -229,6 +261,19 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
   if (hasAudio) {
     return { action: 'handoff', reason: 'contains_audio' };
+  }
+  if (hasBase64OrPhoto) {
+    // Still tag product if recognizable, then hand off so human sees the photo the customer sent
+    const activeRules = (rules || [])
+      .filter(r => r.enabled)
+      .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)))
+      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+    const haystack = [combinedText, adReferral?.title || '', adReferral?.body || ''].join(' ');
+    const tagRule = activeRules.find(r =>
+      (adReferral?.sourceId && Array.isArray(r.ad_source_ids) && r.ad_source_ids.includes(String(adReferral.sourceId))) ||
+      (Array.isArray(r.trigger_patterns) && r.trigger_patterns.some(pat => new RegExp(pat, 'i').test(haystack)))
+    ) || null;
+    return { action: 'handoff', reason: 'contains_client_image', rule: tagRule };
   }
 
   // Strict locality / address rule: hand off to human so shipping is answered with 100% accuracy

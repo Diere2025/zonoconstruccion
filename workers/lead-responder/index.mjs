@@ -94,6 +94,37 @@ async function listQuickMessagesSafe(env) {
   return { supported: true, items };
 }
 
+async function listUsersSafe(env) {
+  const res = await zticket(env, '/users').catch(() => ({ ok: false, status: 0, result: null }));
+  if (!res.ok) return [];
+  return Array.isArray(res.result) ? res.result : (res.result?.users || []);
+}
+
+async function handoffToSales(env, ticketId, config, shift) {
+  if (config.sales_queue_id) {
+    const res = await patchTicketSafe(env, ticketId, {
+      queueId: Number(config.sales_queue_id),
+      autoAssign: true,
+    });
+    if (res.ok) {
+      return {
+        assignedUserId: res.result?.userId ?? null,
+        status: res.result?.status || null,
+        queueId: res.result?.queueId ?? Number(config.sales_queue_id),
+        autoAssigned: Boolean(res.result?.autoAssigned),
+      };
+    }
+  }
+  // Fallback if sales_queue_id is not configured or patch failed
+  const fallback = await patchTicketSafe(env, ticketId, { userId: shift.userId, status: 'open' });
+  return {
+    assignedUserId: fallback.result?.userId ?? shift.userId,
+    status: fallback.result?.status || 'open',
+    queueId: config.sales_queue_id || null,
+    autoAssigned: false,
+  };
+}
+
 async function fetchCandidateTickets(env, enabledWhatsappIds, { includeOpen = false } = {}) {
   const statuses = includeOpen ? ['pending', 'open'] : ['pending'];
   const map = new Map();
@@ -170,7 +201,10 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
       : (env._inlineRules || []);
     const rulesById = new Map(rules.map(r => [r.id, r]));
 
-    const qm = await listQuickMessagesSafe(env);
+    const [qm, usersList] = await Promise.all([
+      listQuickMessagesSafe(env),
+      listUsersSafe(env),
+    ]);
     summary.quickMessagesSupported = qm.supported;
 
     // 1. Scan new incoming leads on enabled lines
@@ -196,7 +230,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         const messages = msgRes.result?.messages || [];
 
         let decision = classifyLead({ ticket, messages, rules, nowMs, config });
-        const shift = resolveShift(nowMs, config);
+        const shift = resolveShift(nowMs, config, usersList);
         const visibleCli = messages.filter(m => !m.isDeleted && !m.isNote && !m.fromMe);
         const firstCliAt = visibleCli[0]?.createdAt || ticket.createdAt;
         const lastCliAt = visibleCli[visibleCli.length - 1]?.createdAt || ticket.updatedAt;
@@ -291,11 +325,13 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             reason: decision.reason,
             detail: decision.detail || null,
             tag: handoffTag,
-            assignTo: shift.userId,
+            targetQueueId: config.sales_queue_id || null,
+            autoAssign: Boolean(config.sales_queue_id),
             ai: aiMeta,
             cliText: visibleCli.map(m => m.body || '').join(' | ').slice(0, 140),
           };
           summary.decisions.push(rec);
+          let assignedUserId = null;
           if (!dryRun) {
             if (handoffTag) {
               await zticket(env, `/tickets/${ticket.id}/tags`, {
@@ -303,7 +339,10 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 body: { tagNames: [handoffTag] },
               }).catch(() => null);
             }
-            await patchTicketSafe(env, ticket.id, { userId: shift.userId, status: 'open' });
+            const handed = await handoffToSales(env, ticket.id, config, shift);
+            assignedUserId = handed.assignedUserId;
+            rec.assignedUserId = assignedUserId;
+            rec.autoAssigned = handed.autoAssigned;
           }
           if (db && (!dryRun || persistInDryRun)) {
             await db('zticket_lead_automation', {
@@ -319,7 +358,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 state: dryRun ? 'dry_run_preview' : 'handed_off',
                 rule_id: decision.rule?.id || null,
                 product_key: decision.rule?.product_key || null,
-                assigned_user_id: shift.userId,
+                assigned_user_id: assignedUserId,
                 handoff_reason: decision.reason,
                 tag_applied: dryRun ? null : handoffTag,
                 first_client_msg_at: firstCliAt,
@@ -339,7 +378,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             shift,
             quickMessages: qm.items,
           });
-          const insist1At = nextInsistWindow(nowMs + Number(config.insist1_delay_hours) * 3600000, config);
+          const insist1At = nextInsistWindow(nowMs + Number(config.insist1_delay_hours) * 3600000, config, ticket.numericId);
           const plan = {
             numericId: ticket.numericId,
             contact: ticket.contact?.name,
@@ -350,6 +389,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             shift: shift.mode,
             signedAs: shift.sellerName || 'Equipo Zono',
             botUserId: config.bot_user_id || null,
+            botQueueId: config.bot_queue_id || null,
             tag: decision.rule.tag_name,
             source: built.source,
             msg2Source: built.msg2Source,
@@ -380,8 +420,11 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 body: { tagNames: [decision.rule.tag_name] },
               }).catch(() => null);
             }
-            if (config.bot_user_id) {
-              await patchTicketSafe(env, ticket.id, { userId: Number(config.bot_user_id), status: 'open' }).catch(() => null);
+            if (config.bot_user_id || config.bot_queue_id) {
+              const botPatch = { status: 'open' };
+              if (config.bot_user_id) botPatch.userId = Number(config.bot_user_id);
+              if (config.bot_queue_id) botPatch.queueId = Number(config.bot_queue_id);
+              await patchTicketSafe(env, ticket.id, botPatch).catch(() => null);
             }
             const botIds = [sent1.id, sent2.id].filter(Boolean);
             if (db) {
@@ -456,16 +499,16 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           sinceMs: refSinceMs,
         });
 
-        const shift = resolveShift(nowMs, config);
+        const shift = resolveShift(nowMs, config, usersList);
         if (live.status === 'client_replied') {
           summary.handedOff++;
           summary.handedOffReplied++;
           if (!dryRun) {
-            await patchTicketSafe(env, row.ticket_id, { userId: shift.userId, status: 'open' });
+            const handed = await handoffToSales(env, row.ticket_id, config, shift);
             if (db) {
               await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
                 method: 'PATCH',
-                body: { state: 'handed_off', assigned_user_id: shift.userId, handoff_reason: 'lead_replied', next_action_at: null, updated_at: nowIso },
+                body: { state: 'handed_off', assigned_user_id: handed.assignedUserId, handoff_reason: 'lead_replied', next_action_at: null, updated_at: nowIso },
               });
             }
           }
@@ -488,7 +531,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         if (row.state === 'welcomed') {
           if (!isInsistBusinessHours(nowMs, config)) continue;
           const text = buildInsist1Message({ numericId: row.numeric_id, shift, quickMessages: qm.items });
-          const next2 = nextInsistWindow(nowMs + Number(config.insist2_delay_hours) * 3600000, config);
+          const next2 = nextInsistWindow(nowMs + Number(config.insist2_delay_hours) * 3600000, config, row.numeric_id);
           summary.insist1Sent++;
           if (!dryRun) {
             const sent = await sendMessageWithAck(env, row.ticket_id, {
