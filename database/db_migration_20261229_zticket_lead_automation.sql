@@ -106,7 +106,7 @@ insert into public.zticket_lead_rules (
   'medidaswill',
   'quickMessage/07_zticket_medidas_will_1x1.jpg',
   '07_zticket_medidas_will_1x1.jpg',
-  E'📏 *Medidas Termotanques Eléctricos WILL*\n_(alto × diámetro)_\n\n• *25 L:* 45 × 37 cm _(1–2 pers.)_\n• *50 L:* 73 × 37 cm _(2–3 pers.)_\n• *80 L:* 105 × 37 cm _(3–4 pers.)_\n• *100 L:* 120 × 37 cm _(4–5 pers.)_\n\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.'
+  E'📏 Acá tenés las medidas y capacidades de los *Termotanques Eléctricos WILL* 👆\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.'
 ),
 (
   'universal_bigas_8386',
@@ -141,7 +141,7 @@ update public.zticket_lead_rules
        insist2_quick_message_shortcut = 'medidaswill',
        insist2_media_path = 'quickMessage/07_zticket_medidas_will_1x1.jpg',
        insist2_file_name = '07_zticket_medidas_will_1x1.jpg',
-       insist2_body = E'📏 *Medidas Termotanques Eléctricos WILL*\n_(alto × diámetro)_\n\n• *25 L:* 45 × 37 cm _(1–2 pers.)_\n• *50 L:* 73 × 37 cm _(2–3 pers.)_\n• *80 L:* 105 × 37 cm _(3–4 pers.)_\n• *100 L:* 120 × 37 cm _(4–5 pers.)_\n\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.',
+       insist2_body = E'📏 Acá tenés las medidas y capacidades de los *Termotanques Eléctricos WILL* 👆\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.',
        ad_source_ids = array[
          '120248247169800258',
          '120248247162470258',
