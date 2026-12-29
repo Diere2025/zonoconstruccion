@@ -1322,7 +1322,7 @@ test('Linea 3454 (Universal Electrico + BioFort 700L) and Linea 4592 (500L Beige
     quickMessages: [{ shortcut: 'termotanqueuniversal', message: '💧 Universal Eléctrico' }],
   });
   assert.equal(builtU40.messages.length, 3);
-  assert.match(builtU40.message2.body, /40 Litros \(TUE-40\).*\$279\.000.*41,5 cm/);
+  assert.match(builtU40.message2.body, /40 Litros\* está \*\$279\.000.*41,5 cm/);
 
   // 2. 3454 Universal Electrico "Quiero info del de 60L o 90L" -> matchedSize '60/90' -> 3-msg with both sizes
   const u6090 = classifyLead({

@@ -581,9 +581,9 @@ function buildCapacitySpecText(productKey, matchedSize) {
     if (sizes.length === 1 && BIGAS_PRICES[sizes[0]]) {
       const s = sizes[0];
       const info = BIGAS_PRICES[s];
-      return `El *Termotanque a Gas Universal BIGAS de ${s} Litros (${info.model})* está *${info.price}* de contado contra entrega _(${info.extra} · 5% OFF incluido)_ 🔥`;
+      return `El *Termotanque a Gas Universal BIGAS de ${s} Litros* está *${info.price}* de contado contra entrega _(${info.extra} · 5% OFF incluido)_ 🔥`;
     }
-    const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s} L (${BIGAS_PRICES[s].model}):* *${BIGAS_PRICES[s].price}* _(${BIGAS_PRICES[s].extra})_`);
+    const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s} L:* *${BIGAS_PRICES[s].price}* _(${BIGAS_PRICES[s].extra})_`);
     if (parts.length) {
       return `En *Termotanque a Gas Universal BIGAS* (contado contra entrega, 5% OFF incluido):\n• ${parts.join('\n• ')}`;
     }
@@ -593,9 +593,9 @@ function buildCapacitySpecText(productKey, matchedSize) {
     if (sizes.length === 1 && UNIVERSAL_ELECTRICO_PRICES[sizes[0]]) {
       const s = sizes[0];
       const info = UNIVERSAL_ELECTRICO_PRICES[s];
-      return `El *Termotanque Eléctrico Universal de ${s} Litros (${info.model})* está *${info.price}* de contado contra entrega _(${info.extra})_ 💧`;
+      return `El *Termotanque Eléctrico Universal de ${s} Litros* está *${info.price}* de contado contra entrega _(${info.extra})_ 💧`;
     }
-    const parts = sizes.filter(s => UNIVERSAL_ELECTRICO_PRICES[s]).map(s => `*${s} L (${UNIVERSAL_ELECTRICO_PRICES[s].model}):* *${UNIVERSAL_ELECTRICO_PRICES[s].price}* _(${UNIVERSAL_ELECTRICO_PRICES[s].extra})_`);
+    const parts = sizes.filter(s => UNIVERSAL_ELECTRICO_PRICES[s]).map(s => `*${s} L:* *${UNIVERSAL_ELECTRICO_PRICES[s].price}* _(${UNIVERSAL_ELECTRICO_PRICES[s].extra})_`);
     if (parts.length) {
       return `En *Termotanque Eléctrico Universal* (contado contra entrega):\n• ${parts.join('\n• ')}`;
     }
@@ -757,7 +757,7 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
   let msg2Body;
   let msg2Source;
   if (isMiamiCombo && shift.isPersonal) {
-    msg2Body = `Soy *${shift.sellerName}* de Zono Construcción 😊\n¿Qué color preferís (negro o blanco) y de qué localidad sos? Así chequeo si entra con envío gratis 🚚👇`;
+    msg2Body = `Soy *${shift.sellerName}* de Zono Construcción 😊\n¿Qué opción y color preferís, y de qué localidad sos? Así chequeo si entra con envío gratis 🚚👇`;
     msg2Source = 'short_saludo_template';
   } else if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
