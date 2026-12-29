@@ -69,16 +69,17 @@ async function sendMessageWithAck(env, ticketId, payload) {
   const res = await zticket(env, `/tickets/${ticketId}/messages`, { method: 'POST', body: payload });
   if (!res.ok) throw Error(`ZTicket envío falló (HTTP ${res.status})`);
   const sentId = res.result?.id;
-  if (res.result?.ack >= 1) return { id: sentId, ack: res.result.ack, mediaType: res.result.mediaType ?? null };
+  const ticketStatus = res.result?.status ?? null;
+  if (res.result?.ack >= 1) return { id: sentId, ack: res.result.ack, mediaType: res.result.mediaType ?? null, status: ticketStatus };
   for (const delay of [1000, 2500, 5000, 8000]) {
     await sleep(delay);
     if (!sentId) break;
     const check = await zticket(env, `/messages/${encodeURIComponent(sentId)}`).catch(() => null);
     if (check?.ok && check.result?.ack >= 1) {
-      return { id: check.result.id, ack: check.result.ack, mediaType: check.result.mediaType ?? null };
+      return { id: check.result.id, ack: check.result.ack, mediaType: check.result.mediaType ?? null, status: ticketStatus };
     }
   }
-  return { id: sentId || null, ack: res.result?.ack ?? 0, mediaType: res.result?.mediaType ?? null };
+  return { id: sentId || null, ack: res.result?.ack ?? 0, mediaType: res.result?.mediaType ?? null, status: ticketStatus };
 }
 
 async function patchTicketSafe(env, ticketId, patch) {
@@ -670,7 +671,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
               body: text,
               clientRequestId: `lead-auto-${row.numeric_id}-i1`,
             });
-            if (config.close_on_insist1 !== false) {
+            if (config.close_on_insist1 !== false && sent.status !== 'closed') {
               await patchTicketSafe(env, row.ticket_id, { status: 'closed' }).catch(() => null);
             }
             if (db) {
@@ -700,7 +701,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
               clientRequestId: `lead-auto-${row.numeric_id}-i2-${Math.floor(Date.parse(row.insist1_sent_at || sentAtIso) / 1000)}`,
               ...(i2.mediaPath ? { mediaPath: i2.mediaPath, fileName: i2.fileName } : {}),
             });
-            if (config.close_on_insist1 !== false) {
+            if (config.close_on_insist1 !== false && sent.status !== 'closed') {
               await patchTicketSafe(env, row.ticket_id, { status: 'closed' }).catch(() => null);
             }
             if (db) {
