@@ -419,8 +419,8 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   let msg2Source;
   if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
-      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y confirmarte día de entrega apenas me pases tu localidad 👇`
-      : '¡Hola! Somos el equipo de *Zono Construcción* 😊\nDejanos tu localidad y cuántos litros buscás, así te confirmamos día de entrega 👇';
+      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y chequear si tu localidad entra con envío gratis 🚚👇`
+      : '¡Hola! Somos el equipo de *Zono Construcción* 😊\nDejanos tu localidad y cuántos litros buscás, así chequeamos si entra con envío gratis 🚚👇';
     msg2Source = 'compact_intro';
   } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
@@ -429,10 +429,10 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
     msg2Source = `quick_message:/${String(saludoEnvioQm.shortcut || 'saludoenvio').replace(/^\/+/, '')}`;
   } else {
     const askLine = matchedSize
-      ? '¿De qué localidad sos? Así te confirmamos día de entrega y si entra con envío gratis 🚚👇'
-      : 'Dejanos tu localidad y cuántos litros buscás, así te confirmamos día de entrega y si entra con envío gratis 🚚👇';
+      ? '¿De qué localidad sos? Así chequeamos si entra con envío gratis 🚚👇'
+      : 'Dejanos tu localidad y cuántos litros buscás, así chequeamos si entra con envío gratis 🚚👇';
     msg2Body = shift.isPersonal
-      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así te confirmo día de entrega y si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así te confirmo día de entrega y si entra con envío gratis 🚚👇'}`
+      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
       : `¡Hola! Somos el equipo de *Zono Construcción* 😊\n${askLine}`;
     msg2Source = 'short_saludo_template';
   }
