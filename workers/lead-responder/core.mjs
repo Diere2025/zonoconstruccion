@@ -147,6 +147,7 @@ const KNOWN_AD_BOILERPLATE_PATTERNS = [
   /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+aquafort\s+de\s+(?:500|750|1000)\s*l(?:\s+con\s+flotante)?\.?/gi,
   /¡?hola!\s*quiero\s+m[aá]s\s+informaci[oó]n\.?/gi,
   /¡?hola!\s*me\s+gustar[ií]a\s+conseguir\s+m[aá]s\s+informaci[oó]n\s+sobre\s+esto\.?/gi,
+  /quiero\s+precios\s+de\s+packs?\s+x2,\s*x4\s+y\s+x6\.?/gi,
   /link:\s*https?:\/\/\S+/gi,
 ];
 
@@ -242,6 +243,9 @@ const FIXED_SIZE_PRODUCT_KEYS = new Set([
   'biokit_1000',
   'miami_combo',
   'escalera_16',
+  'sillas_tolix',
+  'latex_zono',
+  'mep_equilibrio',
 ]);
 
 const BIOKIT_FIXED_SIZE_MAP = {

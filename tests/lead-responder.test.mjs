@@ -1387,6 +1387,49 @@ test('Linea 3454 (Universal Electrico + BioFort 700L) and Linea 4592 (500L Beige
   });
   assert.equal(miamiAdd1.action, 'handoff');
   assert.equal(miamiAdd1.rule?.tag_name, 'Hogar');
+
+  // 7. Linea 3690: Sillas Tolix packs x2/x4/x6 + Latex 20L + MEP Equilibrio (2 msgs, no "cuántos litros")
+  const RULES_3690 = [
+    {
+      id: 'sillas_tolix_3690', enabled: true, priority: 6, whatsapp_ids: [10],
+      product_key: 'sillas_tolix', quick_message_shortcut: 'sillastolix',
+      ad_source_ids: ['120250905565560032', '120250905387190032', '120250905555080032'],
+      trigger_patterns: ['tolix', 'packs?\\s+x2,\\s*x4\\s+y\\s+x6'], tag_name: 'Hogar',
+    },
+    {
+      id: 'latex_zono_3690', enabled: true, priority: 9, whatsapp_ids: [10],
+      product_key: 'latex_zono', quick_message_shortcut: 'promoslatex',
+      ad_source_ids: [], trigger_patterns: ['l[aá]tex', 'pintura\\s+blanca\\s+para\\s+interior'], tag_name: 'Latex',
+    },
+    {
+      id: 'mep_equilibrio_3690', enabled: true, priority: 9, whatsapp_ids: [10],
+      product_key: 'mep_equilibrio', quick_message_shortcut: 'mepEquilibrio',
+      ad_source_ids: [], trigger_patterns: ['membrana\\s+(?:en\\s+pasta|impermeabilizante|para\\s+techo)', '\\bmep\\b'], tag_name: 'MEP Equilibrio',
+    },
+  ];
+  const cfg3690 = { ...DEFAULT_CONFIG, enabled_whatsapp_ids: [10] };
+  const tolix = classifyLead({
+    ticket: mkLine(10, 'Línea 3690'),
+    messages: [{ id: 'tx1', fromMe: false, body: 'Quiero precios de packs x2, x4 y x6', adReferral: { sourceId: '120250905565560032' }, createdAt: older }],
+    rules: RULES_3690, nowMs: now, config: cfg3690,
+  });
+  assert.equal(tolix.action, 'welcome');
+  assert.equal(tolix.rule.id, 'sillas_tolix_3690');
+  const builtTolix = buildWelcomeMessages({
+    rule: tolix.rule, matchedSize: tolix.matchedSize,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [{ shortcut: 'sillastolix', message: '🔴 *SILLAS TOLIX* 🚚 ENVÍO GRATIS ¿en qué localidad estás?' }],
+  });
+  assert.equal(builtTolix.messages.length, 2);
+  assert.equal(/litros/i.test(builtTolix.message2.body), false);
+
+  const latex = classifyLead({
+    ticket: mkLine(10, 'Línea 3690'),
+    messages: [{ id: 'lx1', fromMe: false, body: 'Quisiera saber el valor de pintura blanca para interior por 20 litros', createdAt: older }],
+    rules: RULES_3690, nowMs: now, config: cfg3690,
+  });
+  assert.equal(latex.action, 'welcome');
+  assert.equal(latex.rule.id, 'latex_zono_3690');
 });
 
 
