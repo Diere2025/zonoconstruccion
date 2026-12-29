@@ -304,18 +304,18 @@ test('buildWelcomeMessages builds 2-message format using live quick messages whe
   assert.match(built.message2.body, /localidad/i);
   assert.equal(/Medios de Pago/i.test(built.message2.body), false);
 
-  // Also uses live /saludoenvio when present in ZTicket quickMessages
+  // Also uses live /saludoenvio when present in ZTicket quickMessages, stripping duplicate "¡Hola!" and redundant "y cuántos litros buscás" when capacity is already matched
   const builtCustomM2 = buildWelcomeMessages({
     rule: RULES[1],
-    matchedSize: null,
+    matchedSize: '50',
     shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
     quickMessages: [
       { shortcut: '/termotanquewill', message: 'FICHA' },
-      { shortcut: 'saludoenvio', message: 'Mi nombre es *{{userName}}* de Zono! ¿De qué localidad sos?' },
+      { shortcut: 'saludoenvio', message: '¡Hola! Soy *{{userName}}* de Zono Construcción 😊\n¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇' },
     ],
   });
   assert.equal(builtCustomM2.msg2Source, 'quick_message:/saludoenvio');
-  assert.equal(builtCustomM2.message2.body, 'Mi nombre es *Jazmín* de Zono! ¿De qué localidad sos?');
+  assert.equal(builtCustomM2.message2.body, 'Soy *Jazmín* de Zono Construcción 😊\n¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇');
 
   // When /termotanquewill uses the compact format (already includes envío gratis + localidad), Message 2 stays ultra-short without repeating payment/shipping
   const builtCompact = buildWelcomeMessages({

@@ -400,6 +400,19 @@ function sanitizeLegacyWarrantyText(text) {
 
 const PAYMENT_FOOTER_LINE = '💳 *Medios de Pago:* Aceptamos Efectivo, Transferencia y Tarjetas Bancarias (3 o 6 cuotas).';
 
+function polishMessage2(text, matchedSize) {
+  let out = String(text || '').trim();
+  // Avoid repeating "¡Hola!" right after Message 1 already greeted with "¡Hola! 👋"
+  out = out.replace(/^¡?hola[!,.]?\s*(?:👋\s*)?/i, '');
+  // If the lead already specified a capacity (e.g. 50L), don't ask "y cuántos litros buscás" again
+  if (matchedSize) {
+    out = out
+      .replace(/\s+y\s+cu[aá]ntos\s+litros\s+busc[aá]s\?/gi, '?')
+      .replace(/\s+y\s+cu[aá]ntos\s+litros\s+busc[aá]s/gi, '');
+  }
+  return out.trim();
+}
+
 export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages = [] }) {
   const productQm = findQuickMessage(quickMessages, rule.quick_message_shortcut);
   const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
@@ -419,8 +432,8 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   let msg2Source;
   if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
-      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y chequear si tu localidad entra con envío gratis 🚚👇`
-      : '¡Hola! Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
+      ? `Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y chequear si tu localidad entra con envío gratis 🚚👇`
+      : 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
     msg2Source = 'compact_intro';
   } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
@@ -432,10 +445,11 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
       ? 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
       : 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
     msg2Body = shift.isPersonal
-      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
-      : `¡Hola! Somos el equipo de *Zono Construcción* 😊\n${offHoursAsk}`;
+      ? `Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
+      : `Somos el equipo de *Zono Construcción* 😊\n${offHoursAsk}`;
     msg2Source = 'short_saludo_template';
   }
+  msg2Body = polishMessage2(msg2Body, matchedSize);
 
   return {
     source: productQm ? `quick_message:/${String(productQm.shortcut || '').replace(/^\/+/, '')}` : 'rule_fallback',
