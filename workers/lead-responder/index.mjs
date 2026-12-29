@@ -104,10 +104,12 @@ async function listUsersSafe(env) {
 }
 
 async function handoffToSales(env, ticketId, config, shift) {
+  const actorField = config.bot_user_id ? { actorUserId: Number(config.bot_user_id) } : {};
   if (config.sales_queue_id) {
     const res = await patchTicketSafe(env, ticketId, {
       queueId: Number(config.sales_queue_id),
       autoAssign: true,
+      ...actorField,
     });
     if (res.ok) {
       return {
@@ -119,7 +121,7 @@ async function handoffToSales(env, ticketId, config, shift) {
     }
   }
   // Fallback if sales_queue_id is not configured or patch failed
-  const fallback = await patchTicketSafe(env, ticketId, { userId: shift.userId, status: 'open' });
+  const fallback = await patchTicketSafe(env, ticketId, { userId: shift.userId, status: 'open', ...actorField });
   return {
     assignedUserId: fallback.result?.userId ?? shift.userId,
     status: fallback.result?.status || 'open',

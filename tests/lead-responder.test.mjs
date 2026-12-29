@@ -592,7 +592,7 @@ test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador
   assert.equal(calls[4].path.endsWith('/tags'), true);
   assert.deepEqual(calls[4].body, { tagNames: ['Termotanque'] });
   assert.equal(calls[5].method, 'PATCH');
-  assert.deepEqual(calls[5].body, { queueId: 6, autoAssign: true });
+  assert.deepEqual(calls[5].body, { queueId: 6, autoAssign: true, actorUserId: 6 });
 });
 
 test('runCycle serializes due insistencias in a FIFO queue (1 per cycle + global spacing) while handing off client replies immediately', async (t) => {
