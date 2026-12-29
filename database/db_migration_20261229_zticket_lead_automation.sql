@@ -23,6 +23,9 @@ create table if not exists public.zticket_lead_config (
   insist_end_minute integer not null default 1230 check (insist_end_minute between 0 and 1439),     -- 20:30 AR
   insist_min_spacing_seconds integer not null default 60 check (insist_min_spacing_seconds between 15 and 600),
   insist_max_per_cycle integer not null default 1 check (insist_max_per_cycle between 1 and 10),
+  close_on_insist1 boolean not null default true,
+  manual_insist2_enabled boolean not null default true,
+  manual_insist_from timestamptz not null default now(),
   auto_close_tag text not null default 'Sin respuesta auto',
   ai_enabled boolean not null default true,
   ai_model text not null default 'gemini-3.5-flash-lite',
@@ -39,7 +42,10 @@ alter table public.zticket_lead_config
   add column if not exists bot_queue_id integer null default 9,
   add column if not exists sales_queue_id integer null default 6,
   add column if not exists insist_min_spacing_seconds integer not null default 60,
-  add column if not exists insist_max_per_cycle integer not null default 1;
+  add column if not exists insist_max_per_cycle integer not null default 1,
+  add column if not exists close_on_insist1 boolean not null default true,
+  add column if not exists manual_insist2_enabled boolean not null default true,
+  add column if not exists manual_insist_from timestamptz not null default now();
 
 update public.zticket_lead_config
    set bot_user_id = coalesce(bot_user_id, 6),

@@ -8,6 +8,7 @@ import {
   classifyLead,
   inspectTrackedConversation,
   isInsistBusinessHours,
+  matchesInsist1Message,
   mentionsLocalityOrAddress,
   nextInsistWindow,
   resolveShift,
@@ -623,10 +624,12 @@ test('runCycle serializes due insistencias in a FIFO queue (1 per cycle + global
     _inlineTrackedRows: tracked,
   });
 
-  // Client reply handed off immediately to Ventas, only FIFO #1 (t-first) sent Insistencia 1, other 2 queued!
+  // Client reply handed off immediately to Ventas, only FIFO #1 (t-first) sent Insistencia 1 + closed immediately, other 2 queued!
   assert.equal(res.handedOffReplied, 1);
-  assert.equal(patchedTickets.length, 1);
+  assert.equal(patchedTickets.length, 2);
   assert.equal(patchedTickets[0].path.includes('t-replied'), true);
+  assert.equal(patchedTickets[1].path.includes('t-first'), true);
+  assert.deepEqual(patchedTickets[1].body, { status: 'closed' });
   assert.equal(res.insist1Sent, 1);
   assert.equal(res.insistQueued, 2);
   assert.equal(sentMessages.length, 1);
@@ -796,6 +799,119 @@ test('Linea 6073 rules classify Cisterna 500L, Promo 1000L Beige (ignoring "Cons
   assert.equal(ask500.action, 'welcome');
   assert.equal(ask500.rule.id, 'tanque_aquafort_beige_6073');
   assert.equal(ask500.matchedSize, '500');
+});
+
+test('matchesInsist1Message, manual seller Insistencia 1 tracking, close-on-Insist1, and /Insistencia2 send keep ticket closed', async (t) => {
+  const qms = [
+    { shortcut: 'Insistencia1', message: '{Hola!|Buenas!} {Tuviste oportunidad de ver la propuesta?|Pudiste chusmear la propuesta?}\n\n{Te quedó alguna duda puntual?}' },
+    { shortcut: 'Insistencia2', message: '{¡Hola nuevamente!|¡Buenas de nuevo!} {¿Pudiste ver la info?|¿Llegaste a revisar la información?}' },
+  ];
+  assert.equal(matchesInsist1Message('Buenas! Pudiste chusmear la propuesta?\n\nTe quedó alguna duda puntual?', qms), true);
+  assert.equal(matchesInsist1Message('Hola! El envío a Morón es gratis', qms), false);
+
+  // inspectTrackedConversation ignores seller messages sent BEFORE sinceMs (essential for manual seller follow-ups)
+  const insistAt = Date.parse('2026-12-29T12:00:00Z');
+  assert.equal(inspectTrackedConversation({
+    messages: [
+      { id: 'prev-seller', fromMe: true, createdAt: '2026-12-29T11:30:00Z', body: 'Te paso presupuesto' },
+      { id: 'ins1', fromMe: true, createdAt: '2026-12-29T12:00:00Z', body: 'Buenas! Pudiste chusmear la propuesta?' },
+    ],
+    botMessageIds: ['ins1'],
+    sinceMs: insistAt,
+  }).status, 'silent');
+
+  // Manual Insistencia 1 scanner closes open ticket on Linea 4592 and due manual insist1_sent sends /Insistencia2 keeping ticket closed
+  const postMsgs = [];
+  const patches = [];
+  const nowMs = Date.parse('2026-12-29T20:05:00Z'); // 17:05 AR (inside 09:00-20:30 AR)
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) return Response.json({ quickMessages: qms });
+    if (u.pathname.endsWith('/tickets')) {
+      const st = u.searchParams.get('status');
+      if (st === 'open') {
+        return Response.json({
+          tickets: [mkTicket({
+            id: 't-manual-4592',
+            numericId: 33500,
+            status: 'open',
+            userId: 3,
+            whatsappId: 8,
+            whatsapp: { id: 8, name: 'Linea 4592', active: true, status: 'CONNECTED' },
+            updatedAt: '2026-12-29T20:00:00Z',
+          })],
+          hasMore: false,
+        });
+      }
+      return Response.json({ tickets: [], hasMore: false });
+    }
+    if (u.pathname.includes('t-manual-4592') && u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [
+          { id: 'm1', fromMe: true, createdAt: '2026-12-29T19:00:00Z', body: 'Hola! Te paso la escalera' },
+          { id: 'm2', fromMe: true, createdAt: '2026-12-29T20:00:00Z', body: 'Hola! Tuviste oportunidad de ver la propuesta?' },
+        ],
+      });
+    }
+    if (u.pathname.includes('t-due-manual') && u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [
+          { id: 'old-seller', fromMe: true, createdAt: '2026-12-29T11:00:00Z', body: 'Te paso presupuesto' },
+          { id: 'ins1-m', fromMe: true, createdAt: '2026-12-29T12:00:00Z', body: 'Buenas! Pudiste chusmear la propuesta?' },
+        ],
+      });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      postMsgs.push({ path: u.pathname, body });
+      return Response.json({ ok: true, id: 'm-sent-' + postMsgs.length, ack: 1 });
+    }
+    if (method === 'PATCH') {
+      patches.push({ path: u.pathname, body });
+      return Response.json({ ok: true, status: body.status });
+    }
+    return Response.json({});
+  });
+
+  const res = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: nowMs,
+    _inlineConfig: {
+      enabled: true,
+      dry_run: false,
+      close_on_insist1: true,
+      manual_insist2_enabled: true,
+      manual_insist_from: '2026-12-29T19:30:00Z',
+    },
+    _inlineRules: RULES,
+    _inlineTrackedRows: [
+      {
+        ticket_id: 't-due-manual',
+        numeric_id: 33400,
+        whatsapp_id: 8,
+        contact_name: 'Carlos',
+        state: 'insist1_sent',
+        rule_id: null,
+        product_key: 'manual_seller_insist1',
+        insist1_sent_at: '2026-12-29T12:00:00Z',
+        next_action_at: '2026-12-29T20:00:00Z',
+        bot_message_ids: ['ins1-m'],
+      },
+    ],
+  });
+
+  assert.equal(res.insist2Sent, 1);
+  assert.equal(res.manualInsist1Tracked, 1);
+  assert.equal(postMsgs.length, 1);
+  assert.equal(postMsgs[0].path.includes('t-due-manual'), true);
+  assert.equal(postMsgs[0].body.keepClosed, true);
+  assert.match(postMsgs[0].body.body, /^(¡Hola nuevamente!|¡Buenas de nuevo!) (¿Pudiste ver la info\?|¿Llegaste a revisar la información\?)$/);
+  // Both t-due-manual (after Insistencia 2) and t-manual-4592 (detected manual Insistencia 1 while open) received status: 'closed'
+  assert.equal(patches.some(p => p.path.includes('t-due-manual') && p.body.status === 'closed'), true);
+  assert.equal(patches.some(p => p.path.includes('t-manual-4592') && p.body.status === 'closed'), true);
 });
 
 

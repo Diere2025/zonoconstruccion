@@ -21,6 +21,8 @@ export const DEFAULT_CONFIG = {
   insist_end_minute: 20 * 60 + 30,   // 20:30 AR
   insist_min_spacing_seconds: 60,
   insist_max_per_cycle: 1,
+  close_on_insist1: true,
+  manual_insist2_enabled: true,
   auto_close_tag: 'Sin respuesta auto',
   ai_enabled: true,
   ai_model: 'gemini-3.5-flash-lite',
@@ -589,7 +591,41 @@ export function buildInsist1Message({ numericId, shift, quickMessages = [] }) {
   return text;
 }
 
-export function buildInsist2Message({ rule, quickMessages = [] }) {
+const MANUAL_INSIST1_PATTERNS = [
+  /tuviste\s+oportunidad\s+de\s+ver\s+la\s+propuesta/i,
+  /pudiste\s+chusmear\s+la\s+propuesta/i,
+  /llegaste\s+a\s+revisar\s+la\s+propuesta/i,
+  /pudiste\s+darle\s+una\s+mirada\s+a\s+la\s+propuesta/i,
+  /tuviste\s+un\s+ratito\s+para\s+ver\s+la\s+propuesta/i,
+];
+
+// Detects whether an outgoing seller message matches ZTicket's /Insistencia1 template (including live spintax options).
+export function matchesInsist1Message(body, quickMessages = []) {
+  const clean = String(body || '').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > 420) return false;
+  if (MANUAL_INSIST1_PATTERNS.some(re => re.test(clean))) return true;
+
+  const qm = findQuickMessage(quickMessages, 'Insistencia1');
+  if (qm?.message) {
+    const groups = [...qm.message.matchAll(/\{([^{}]+)\}/g)]
+      .map(m => m[1].split('|').map(s => s.trim()).filter(s => s.length >= 16));
+    // Require matching at least one distinctive non-greeting phrase group (e.g. proposal/follow-up question)
+    const distinctiveGroups = groups.filter(opts => !opts.every(o => /^(?:¡?hola|¡?buenas|qu[eé]\s+tal)/i.test(o)));
+    if (distinctiveGroups.length && distinctiveGroups.some(opts => opts.some(o => clean.toLowerCase().includes(o.toLowerCase())))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildInsist2Message({ rule, numericId = 0, quickMessages = [], manualMode = false }) {
+  if (manualMode || !rule) {
+    const qm2 = findQuickMessage(quickMessages, 'Insistencia2');
+    const body = qm2?.message
+      ? resolveSpintax(qm2.message, numericId).trim()
+      : '¡Hola nuevamente! ¿Pudiste ver la info que te pasé? Cualquier duda acá estoy para ayudarte 😊';
+    return { body, mediaPath: qm2?.mediaPath || null, fileName: qm2?.mediaName || null };
+  }
   const qm = findQuickMessage(quickMessages, rule?.insist2_quick_message_shortcut);
   const rawBody = sanitizeLegacyWarrantyText(
     qm?.message || rule?.insist2_body || '¡Hola de nuevo! 😊 Cualquier duda con medidas, instalación o entrega, acá estamos para ayudarte. Recordá que abonás al recibir (sin seña).'
@@ -602,7 +638,7 @@ export function buildInsist2Message({ rule, quickMessages = [] }) {
   return { body, mediaPath, fileName };
 }
 
-// Inspects live messages of an already-tracked ticket to detect client reply or human intervention.
+// Inspects live messages of an already-tracked ticket to detect client reply or human intervention AFTER sinceMs.
 export function inspectTrackedConversation({ messages, botMessageIds = [], sinceMs }) {
   const botSet = new Set(botMessageIds || []);
   const visible = (messages || []).filter(m => !isSystemOrHiddenMessage(m));
@@ -610,7 +646,7 @@ export function inspectTrackedConversation({ messages, botMessageIds = [], since
   const clientReplied = visible.some(m => !m.fromMe && Date.parse(m.createdAt) > sinceMs);
   if (clientReplied) return { status: 'client_replied' };
 
-  const humanIntervened = visible.some(m => m.fromMe && !botSet.has(m.id));
+  const humanIntervened = visible.some(m => m.fromMe && !botSet.has(m.id) && Date.parse(m.createdAt) > sinceMs);
   if (humanIntervened) return { status: 'human_intervened' };
 
   return { status: 'silent' };
