@@ -110,16 +110,24 @@ test('resolveShift assigns Jazmin until 17:30 AR, Ludmila 17:30-22:00 AR, and te
   assert.equal(Boolean(s6.fromOnline), false);
 });
 
-test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 08:30-20:30 AR and supports jitter', () => {
+test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 09:00-20:30 AR and supports 8h Insistencia 2 + jitter', () => {
   // Tuesday 21:00 AR (2026-12-30T00:00Z) -> Wednesday 09:00 AR (2026-12-30T12:00Z)
   const shifted = nextInsistWindow(Date.parse('2026-12-30T00:00:00Z'));
   assert.equal(isInsistBusinessHours(shifted), true);
   assert.equal(new Date(shifted).toISOString(), '2026-12-30T12:00:00.000Z');
 
-  // With jitterSeed: Wednesday 03:44 AR (2026-12-30T06:44Z) -> 08:30 AR + (32914 % 45 = 19 min) = 08:49 AR (11:49Z)
+  // With jitterSeed: Wednesday 03:44 AR (2026-12-30T06:44Z) -> 09:00 AR + (32914 % 45 = 19 min) = 09:19 AR (12:19Z)
   const staggered = nextInsistWindow(Date.parse('2026-12-30T06:44:00Z'), DEFAULT_CONFIG, 32914);
   assert.equal(isInsistBusinessHours(staggered), true);
-  assert.equal(new Date(staggered).toISOString(), '2026-12-30T11:49:00.000Z');
+  assert.equal(new Date(staggered).toISOString(), '2026-12-30T12:19:00.000Z');
+
+  // Insistencia 2 (+8h): 10:00 AR + 8h = 18:00 AR (same day, no shift!)
+  const sameDayI2 = nextInsistWindow(Date.parse('2026-12-29T13:00:00Z') + 8 * 3600000, DEFAULT_CONFIG, 32914);
+  assert.equal(new Date(sameDayI2).toISOString(), '2026-12-29T21:00:00.000Z');
+
+  // Insistencia 2 (+8h): 13:00 AR + 8h = 21:00 AR (> 20:30) -> next day 09:00 AR + 19 min = 09:19 AR (12:19Z)
+  const nextDayI2 = nextInsistWindow(Date.parse('2026-12-29T16:00:00Z') + 8 * 3600000, DEFAULT_CONFIG, 32914);
+  assert.equal(new Date(nextDayI2).toISOString(), '2026-12-30T12:19:00.000Z');
 
   // Saturday 21:00 AR (2026-12-27T00:00Z) -> skips Sunday -> Monday 09:00 AR (2026-12-28T12:00Z)
   const skipSun = nextInsistWindow(Date.parse('2026-12-27T00:00:00Z'));
@@ -560,6 +568,83 @@ test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador
   assert.deepEqual(calls[4].body, { tagNames: ['Linea Termotanque'] });
   assert.equal(calls[5].method, 'PATCH');
   assert.deepEqual(calls[5].body, { queueId: 6, autoAssign: true });
+});
+
+test('runCycle serializes due insistencias in a FIFO queue (1 per cycle + global spacing) while handing off client replies immediately', async (t) => {
+  const sentMessages = [];
+  const patchedTickets = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) {
+      return Response.json({ quickMessages: [{ shortcut: 'Insistencia1', message: 'Hola! Pudiste ver?' }] });
+    }
+    if (u.pathname.endsWith('/tickets')) return Response.json({ tickets: [], hasMore: false });
+    if (u.pathname.endsWith('/messages') && method === 'GET') {
+      if (u.pathname.includes('t-replied')) {
+        return Response.json({
+          messages: [
+            { id: 'b0', fromMe: true, createdAt: '2026-12-29T02:00:00Z' },
+            { id: 'c1', fromMe: false, body: 'Soy de Quilmes', createdAt: '2026-12-29T12:30:00Z' },
+          ],
+        });
+      }
+      return Response.json({ messages: [{ id: 'b0', fromMe: true, createdAt: '2026-12-29T02:00:00Z' }] });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      sentMessages.push({ path: u.pathname, body });
+      return Response.json({ ok: true, id: 'm-' + sentMessages.length, ack: 1 });
+    }
+    if (method === 'PATCH') {
+      patchedTickets.push({ path: u.pathname, body });
+      return Response.json({ ok: true, queueId: body.queueId, userId: 3, autoAssigned: true });
+    }
+    return Response.json({});
+  });
+
+  // Tuesday 29/12/2026 10:00 AR = 13:00Z (inside 09:00-20:30 AR business hours)
+  const businessNowMs = Date.parse('2026-12-29T13:00:00Z');
+  const tracked = [
+    { ticket_id: 't-late', numeric_id: 33010, contact_name: 'Segundo', state: 'welcomed', rule_id: 'will_electrico_8386', welcome_sent_at: '2026-12-29T02:00:00Z', next_action_at: '2026-12-29T12:15:00Z', bot_message_ids: ['b0'] },
+    { ticket_id: 't-first', numeric_id: 33001, contact_name: 'Primero', state: 'welcomed', rule_id: 'will_electrico_8386', welcome_sent_at: '2026-12-29T02:00:00Z', next_action_at: '2026-12-29T12:05:00Z', bot_message_ids: ['b0'] },
+    { ticket_id: 't-third', numeric_id: 33020, contact_name: 'Tercero', state: 'welcomed', rule_id: 'will_electrico_8386', welcome_sent_at: '2026-12-29T02:00:00Z', next_action_at: '2026-12-29T12:20:00Z', bot_message_ids: ['b0'] },
+    { ticket_id: 't-replied', numeric_id: 33030, contact_name: 'Respondio', state: 'welcomed', rule_id: 'will_electrico_8386', welcome_sent_at: '2026-12-29T02:00:00Z', next_action_at: '2026-12-29T12:00:00Z', bot_message_ids: ['b0'] },
+  ];
+
+  const res = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: businessNowMs,
+    _inlineConfig: { enabled: true, dry_run: false, insist_max_per_cycle: 1, insist_min_spacing_seconds: 60 },
+    _inlineRules: RULES,
+    _inlineTrackedRows: tracked,
+  });
+
+  // Client reply handed off immediately to Ventas, only FIFO #1 (t-first) sent Insistencia 1, other 2 queued!
+  assert.equal(res.handedOffReplied, 1);
+  assert.equal(patchedTickets.length, 1);
+  assert.equal(patchedTickets[0].path.includes('t-replied'), true);
+  assert.equal(res.insist1Sent, 1);
+  assert.equal(res.insistQueued, 2);
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].path.includes('t-first'), true);
+
+  // If another insistence was sent 20 seconds ago (< 60s spacing), ALL due insistencias wait in queue!
+  const resCooldown = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: businessNowMs,
+    _inlineConfig: { enabled: true, dry_run: false, insist_max_per_cycle: 1, insist_min_spacing_seconds: 60 },
+    _inlineRules: RULES,
+    _inlineTrackedRows: [
+      { ticket_id: 't-recent', numeric_id: 33000, state: 'insist1_sent', insist1_sent_at: '2026-12-29T12:59:40Z', next_action_at: '2026-12-29T21:00:00Z', bot_message_ids: ['b0'] },
+      ...tracked.slice(0, 2),
+    ],
+  });
+  assert.equal(resCooldown.insist1Sent, 0);
+  assert.equal(resCooldown.insistQueued, 2);
 });
 
 

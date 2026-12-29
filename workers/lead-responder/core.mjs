@@ -7,7 +7,7 @@ export const DEFAULT_CONFIG = {
   enabled_whatsapp_ids: [4],
   debounce_seconds: 30,
   insist1_delay_hours: 4,
-  insist2_delay_hours: 28,
+  insist2_delay_hours: 8,
   auto_close_delay_hours: 24,
   jazmin_user_id: 3,
   ludmila_user_id: 4,
@@ -17,8 +17,10 @@ export const DEFAULT_CONFIG = {
   shift_cutoff_minute: 17 * 60 + 30, // 17:30 AR
   night_start_minute: 22 * 60,       // 22:00 AR
   day_start_minute: 8 * 60,          // 08:00 AR
-  insist_start_minute: 8 * 60 + 30,  // 08:30 AR
+  insist_start_minute: 9 * 60,       // 09:00 AR
   insist_end_minute: 20 * 60 + 30,   // 20:30 AR
+  insist_min_spacing_seconds: 60,
+  insist_max_per_cycle: 1,
   auto_close_tag: 'Sin respuesta auto',
   ai_enabled: true,
   ai_model: 'gemini-3.5-flash-lite',
@@ -96,8 +98,8 @@ export function isInsistBusinessHours(nowMs = Date.now(), cfg = DEFAULT_CONFIG) 
   return p.minuteOfDay >= c.insist_start_minute && p.minuteOfDay < c.insist_end_minute;
 }
 
-// Shifts a target UTC timestamp forward into the next valid Mon-Sat business-hours window (AR).
-// Optional jitterSeed staggers overnight/queued follow-ups across 0-44 minutes so they don't all fire at once.
+// Shifts a target UTC timestamp forward into the next valid Mon-Sat business-hours window (AR, default 09:00-20:30).
+// Optional jitterSeed staggers overnight/queued follow-ups across 0-44 minutes from insist_start_minute so they don't all fire at once.
 export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG, jitterSeed = null) {
   const c = { ...DEFAULT_CONFIG, ...cfg };
   const jitterMin = jitterSeed !== null && jitterSeed !== undefined ? (Math.abs(Number(jitterSeed) || 0) % 45) : 0;
@@ -106,7 +108,7 @@ export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG, jitterSeed = nu
   for (let guard = 0; guard < 10; guard++) {
     const p = getLocalParts(cursor);
     if (p.weekday === 0) {
-      const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute + 30;
+      const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute;
       cursor += remainingMin * 60000;
       shifted = true;
       continue;
@@ -117,7 +119,7 @@ export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG, jitterSeed = nu
       return cursor + jitterMin * 60000;
     }
     if (p.minuteOfDay >= c.insist_end_minute) {
-      const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute + 30;
+      const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute;
       cursor += remainingMin * 60000;
       shifted = true;
       continue;

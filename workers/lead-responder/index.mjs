@@ -156,7 +156,7 @@ async function fetchCandidateTickets(env, enabledWhatsappIds, { includeOpen = fa
 
 export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun = false, persistInDryRun = true, maxTickets = 40 } = {}) {
   const db = env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY ? createDb(env) : null;
-  const nowMs = Date.now();
+  const nowMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
   const cfgRow = db ? (await db('zticket_lead_config?id=eq.true'))?.[0] : (env._inlineConfig || null);
@@ -185,6 +185,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     welcomed: 0,
     insist1Sent: 0,
     insist2Sent: 0,
+    insistQueued: 0,
     handedOff: 0,
     handedOffLocality: 0,
     handedOffReplied: 0,
@@ -213,7 +214,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     });
     const trackedRows = db
       ? await db('zticket_lead_automation?select=*')
-      : [];
+      : (env._inlineTrackedRows || []);
     const trackedById = new Map(trackedRows.map(r => [r.ticket_id, r]));
 
     const detectFloorMs = config.detect_from ? Date.parse(config.detect_from) : 0;
@@ -501,7 +502,18 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     }
 
     // 2. Process active follow-ups (welcomed -> insist1 -> insist2 -> silent auto_close)
+    // Pass A: handle client replies, human interventions, and silent auto-closes immediately (never blocked by insistence queue).
+    // Collect due insistencias into a strict FIFO queue so they NEVER overlap or burst.
     const activeFollowups = trackedRows.filter(r => ['welcomed', 'insist1_sent', 'insist2_sent'].includes(r.state));
+    const dueInsistQueue = [];
+    let lastInsistSentMs = 0;
+    for (const r of trackedRows) {
+      for (const ts of [r.insist1_sent_at, r.insist2_sent_at]) {
+        const ms = ts ? Date.parse(ts) : 0;
+        if (Number.isFinite(ms) && ms > lastInsistSentMs) lastInsistSentMs = ms;
+      }
+    }
+
     for (const row of activeFollowups) {
       try {
         const msgRes = await zticket(env, `/tickets/${row.ticket_id}/messages`);
@@ -542,55 +554,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
         if (nowMs < dueMs) continue;
 
-        const rule = rulesById.get(row.rule_id) || null;
-        if (row.state === 'welcomed') {
-          if (!isInsistBusinessHours(nowMs, config)) continue;
-          const text = buildInsist1Message({ numericId: row.numeric_id, shift, quickMessages: qm.items });
-          const next2 = nextInsistWindow(nowMs + Number(config.insist2_delay_hours) * 3600000, config, row.numeric_id);
-          summary.insist1Sent++;
-          if (!dryRun) {
-            const sent = await sendMessageWithAck(env, row.ticket_id, {
-              body: text,
-              clientRequestId: `lead-auto-${row.numeric_id}-i1`,
-            });
-            if (db) {
-              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
-                method: 'PATCH',
-                body: {
-                  state: 'insist1_sent',
-                  insist1_sent_at: nowIso,
-                  next_action_at: new Date(next2).toISOString(),
-                  bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),
-                  updated_at: nowIso,
-                },
-              });
-            }
-          }
-        } else if (row.state === 'insist1_sent') {
-          if (!isInsistBusinessHours(nowMs, config)) continue;
-          const i2 = buildInsist2Message({ rule, quickMessages: qm.items });
-          const closeAt = nowMs + Number(config.auto_close_delay_hours) * 3600000;
-          summary.insist2Sent++;
-          if (!dryRun) {
-            const sent = await sendMessageWithAck(env, row.ticket_id, {
-              body: i2.body,
-              clientRequestId: `lead-auto-${row.numeric_id}-i2`,
-              ...(i2.mediaPath ? { mediaPath: i2.mediaPath, fileName: i2.fileName } : {}),
-            });
-            if (db) {
-              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
-                method: 'PATCH',
-                body: {
-                  state: 'insist2_sent',
-                  insist2_sent_at: nowIso,
-                  next_action_at: new Date(closeAt).toISOString(),
-                  bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),
-                  updated_at: nowIso,
-                },
-              });
-            }
-          }
-        } else if (row.state === 'insist2_sent') {
+        if (row.state === 'insist2_sent') {
           summary.autoClosed++;
           if (!dryRun) {
             await patchTicketSafe(env, row.ticket_id, { status: 'closed' });
@@ -604,6 +568,91 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
               await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
                 method: 'PATCH',
                 body: { state: 'auto_closed', closed_at: nowIso, next_action_at: null, updated_at: nowIso },
+              });
+            }
+          }
+        } else if (row.state === 'welcomed' || row.state === 'insist1_sent') {
+          if (!isInsistBusinessHours(nowMs, config)) continue;
+          dueInsistQueue.push({ row, dueMs, shift });
+        }
+      } catch (err) {
+        summary.errors++;
+        summary.decisions.push({ numericId: row.numeric_id, action: 'followup_error', error: err.message });
+      }
+    }
+
+    // Pass B: Serialized FIFO insistence queue — enforces global cooldown (insist_min_spacing_seconds)
+    // and per-cycle cap (insist_max_per_cycle, default 1 per 2-min cron) so insistencias queue cleanly one by one.
+    dueInsistQueue.sort((a, b) => (a.dueMs - b.dueMs) || (Number(a.row.numeric_id) - Number(b.row.numeric_id)));
+    const minSpacingMs = Math.max(15, Number(config.insist_min_spacing_seconds ?? 60)) * 1000;
+    const maxPerCycle = Math.max(1, Number(config.insist_max_per_cycle ?? 1));
+    let insistSentThisCycle = 0;
+
+    for (const item of dueInsistQueue) {
+      const { row, shift } = item;
+      const currentMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
+      const elapsedSinceLast = lastInsistSentMs ? (currentMs - lastInsistSentMs) : Infinity;
+      if (insistSentThisCycle >= maxPerCycle || elapsedSinceLast < minSpacingMs) {
+        summary.insistQueued++;
+        summary.decisions.push({
+          numericId: row.numeric_id,
+          contact: row.contact_name,
+          action: 'insist_queued',
+          pendingStage: row.state === 'welcomed' ? 'insist1' : 'insist2',
+        });
+        continue;
+      }
+
+      try {
+        const rule = rulesById.get(row.rule_id) || null;
+        const sentAtMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
+        const sentAtIso = new Date(sentAtMs).toISOString();
+        if (row.state === 'welcomed') {
+          const text = buildInsist1Message({ numericId: row.numeric_id, shift, quickMessages: qm.items });
+          const next2 = nextInsistWindow(sentAtMs + Number(config.insist2_delay_hours) * 3600000, config, row.numeric_id);
+          summary.insist1Sent++;
+          insistSentThisCycle++;
+          lastInsistSentMs = sentAtMs;
+          if (!dryRun) {
+            const sent = await sendMessageWithAck(env, row.ticket_id, {
+              body: text,
+              clientRequestId: `lead-auto-${row.numeric_id}-i1`,
+            });
+            if (db) {
+              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+                method: 'PATCH',
+                body: {
+                  state: 'insist1_sent',
+                  insist1_sent_at: sentAtIso,
+                  next_action_at: new Date(next2).toISOString(),
+                  bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),
+                  updated_at: sentAtIso,
+                },
+              });
+            }
+          }
+        } else if (row.state === 'insist1_sent') {
+          const i2 = buildInsist2Message({ rule, quickMessages: qm.items });
+          const closeAt = sentAtMs + Number(config.auto_close_delay_hours) * 3600000;
+          summary.insist2Sent++;
+          insistSentThisCycle++;
+          lastInsistSentMs = sentAtMs;
+          if (!dryRun) {
+            const sent = await sendMessageWithAck(env, row.ticket_id, {
+              body: i2.body,
+              clientRequestId: `lead-auto-${row.numeric_id}-i2`,
+              ...(i2.mediaPath ? { mediaPath: i2.mediaPath, fileName: i2.fileName } : {}),
+            });
+            if (db) {
+              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+                method: 'PATCH',
+                body: {
+                  state: 'insist2_sent',
+                  insist2_sent_at: sentAtIso,
+                  next_action_at: new Date(closeAt).toISOString(),
+                  bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),
+                  updated_at: sentAtIso,
+                },
               });
             }
           }

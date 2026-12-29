@@ -9,7 +9,7 @@ create table if not exists public.zticket_lead_config (
   enabled_whatsapp_ids integer[] not null default array[4]::integer[],
   debounce_seconds integer not null default 30 check (debounce_seconds between 5 and 300),
   insist1_delay_hours numeric(5,2) not null default 4.0 check (insist1_delay_hours >= 1),
-  insist2_delay_hours numeric(5,2) not null default 28.0 check (insist2_delay_hours >= 4),
+  insist2_delay_hours numeric(5,2) not null default 8.0 check (insist2_delay_hours >= 4),
   auto_close_delay_hours numeric(5,2) not null default 24.0 check (auto_close_delay_hours >= 4),
   jazmin_user_id integer not null default 3,
   ludmila_user_id integer not null default 4,
@@ -19,8 +19,10 @@ create table if not exists public.zticket_lead_config (
   shift_cutoff_minute integer not null default 1050 check (shift_cutoff_minute between 0 and 1439), -- 17:30 AR
   night_start_minute integer not null default 1320 check (night_start_minute between 0 and 1439),   -- 22:00 AR
   day_start_minute integer not null default 480 check (day_start_minute between 0 and 1439),        -- 08:00 AR
-  insist_start_minute integer not null default 510 check (insist_start_minute between 0 and 1439),  -- 08:30 AR
+  insist_start_minute integer not null default 540 check (insist_start_minute between 0 and 1439),  -- 09:00 AR
   insist_end_minute integer not null default 1230 check (insist_end_minute between 0 and 1439),     -- 20:30 AR
+  insist_min_spacing_seconds integer not null default 60 check (insist_min_spacing_seconds between 15 and 600),
+  insist_max_per_cycle integer not null default 1 check (insist_max_per_cycle between 1 and 10),
   auto_close_tag text not null default 'Sin respuesta auto',
   ai_enabled boolean not null default true,
   ai_model text not null default 'gemini-3.5-flash-lite',
@@ -35,14 +37,18 @@ alter table public.zticket_lead_config
   add column if not exists ai_min_confidence numeric(3,2) not null default 0.85,
   add column if not exists bot_user_id integer null default 6,
   add column if not exists bot_queue_id integer null default 9,
-  add column if not exists sales_queue_id integer null default 6;
+  add column if not exists sales_queue_id integer null default 6,
+  add column if not exists insist_min_spacing_seconds integer not null default 60,
+  add column if not exists insist_max_per_cycle integer not null default 1;
 
 update public.zticket_lead_config
    set bot_user_id = coalesce(bot_user_id, 6),
        bot_queue_id = coalesce(bot_queue_id, 9),
        sales_queue_id = coalesce(sales_queue_id, 6),
+       insist_start_minute = case when insist_start_minute = 510 then 540 else insist_start_minute end,
+       insist2_delay_hours = case when insist2_delay_hours = 28.0 then 8.0 else insist2_delay_hours end,
        updated_at = now()
- where id = true and (bot_user_id is null or bot_queue_id is null or sales_queue_id is null);
+ where id = true;
 
 update public.zticket_lead_config
    set ai_model = 'gemini-3.5-flash-lite',
