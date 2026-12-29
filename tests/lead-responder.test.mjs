@@ -1262,6 +1262,133 @@ test('Linea 4181 BioFort rules classify Combo 500L, 1000L override, septica 300L
   assert.equal(rPozo.rule?.tag_name, 'Kit Biodigestor');
 });
 
+test('Linea 3454 (Universal Electrico + BioFort 700L) and Linea 4592 (500L Beige + Miami + Escalera 16) classify and hand off accurately', () => {
+  const RULES_3454_4592 = [
+    {
+      id: 'biokit_1000_4181', enabled: true, priority: 4, whatsapp_ids: [7, 6],
+      product_key: 'biokit_1000', quick_message_shortcut: 'biodigestorkit2',
+      ad_source_ids: [], trigger_patterns: ['combo\\s+(?:de\\s+)?1\\.?000\\s*l'], tag_name: 'Kit Biodigestor',
+    },
+    {
+      id: 'biokit_700_4181', enabled: true, priority: 5, whatsapp_ids: [7, 6],
+      product_key: 'biokit_700', quick_message_shortcut: 'biokit700',
+      ad_source_ids: ['120247873017960258', '120247873017940258', '120247873017950258'],
+      trigger_patterns: ['autolimpia', 'biofort\\s*700\\s*l'], tag_name: 'Kit Biodigestor',
+    },
+    {
+      id: 'universal_bigas_8386', enabled: true, priority: 5, whatsapp_ids: [4, 1, 6],
+      product_key: 'universal_bigas', quick_message_shortcut: 'termotanquegas',
+      ad_source_ids: [], trigger_patterns: ['\\ba\\s*gas\\b'], tag_name: 'Termotanque',
+    },
+    {
+      id: 'universal_electrico_3454', enabled: true, priority: 8, whatsapp_ids: [6],
+      product_key: 'universal_electrico', quick_message_shortcut: 'termotanqueuniversal',
+      ad_source_ids: ['52613813715944'], trigger_patterns: ['universal.*el[eé]ctric'], tag_name: 'Termotanque',
+    },
+    {
+      id: 'promo_500_beige_4592', enabled: true, priority: 6, whatsapp_ids: [8],
+      product_key: 'promo_500_beige', quick_message_shortcut: 'promo500beige',
+      ad_source_ids: ['120250883243270032', '120250883102640032'], trigger_patterns: ['aquafort\\s+500\\s*l?\\s*beige'], tag_name: 'Tanque Beige',
+    },
+    {
+      id: 'miami_combo_4592', enabled: true, priority: 7, whatsapp_ids: [8],
+      product_key: 'miami_combo', quick_message_shortcut: 'miamicombo',
+      ad_source_ids: ['120250476078970032', '120250476078960032'], trigger_patterns: ['sill[oó]n(?:es)?\\s+miami', 'mesa\\s+puket'], tag_name: 'Hogar',
+    },
+    {
+      id: 'escalera_16_4592', enabled: true, priority: 7, whatsapp_ids: [8],
+      product_key: 'escalera_16', quick_message_shortcut: 'escalera',
+      ad_source_ids: ['120250908954500032', '120250908954520032'], trigger_patterns: ['\\bescalera\\b', '16\\s*escalones'], tag_name: 'Escalera',
+    },
+  ];
+  const cfg = { ...DEFAULT_CONFIG, enabled_whatsapp_ids: [6, 8] };
+  const now = Date.parse('2026-12-29T16:00:00Z');
+  const older = '2026-12-29T15:58:00Z';
+  const mkLine = (id, name) => mkTicket({ whatsappId: id, whatsapp: { id, name, active: true, status: 'CONNECTED' } });
+
+  // 1. 3454 Universal Electrico "Quiero el de 40L ($279.000)" -> 3-msg quoted reply (ignores $279.000 as capacity!)
+  const u40 = classifyLead({
+    ticket: mkLine(6, 'Linea 3454'),
+    messages: [{ id: 'u1', fromMe: false, body: 'Quiero el de 40L ($279.000)', adReferral: { sourceId: '52613813715944' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(u40.action, 'welcome');
+  assert.equal(u40.rule.id, 'universal_electrico_3454');
+  assert.equal(u40.matchedSize, '40');
+  const builtU40 = buildWelcomeMessages({
+    rule: u40.rule, matchedSize: u40.matchedSize, quotedMsgId: u40.questionMsgId,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [{ shortcut: 'termotanqueuniversal', message: '💧 Universal Eléctrico' }],
+  });
+  assert.equal(builtU40.messages.length, 3);
+  assert.match(builtU40.message2.body, /40 Litros \(TUE-40\).*\$279\.000.*41,5 cm/);
+
+  // 2. 3454 Universal Electrico "Quiero info del de 60L o 90L" -> matchedSize '60/90' -> 3-msg with both sizes
+  const u6090 = classifyLead({
+    ticket: mkLine(6, 'Linea 3454'),
+    messages: [{ id: 'u2', fromMe: false, body: 'Quiero info del de 60L o 90L', adReferral: { sourceId: '52613813715944' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(u6090.action, 'welcome');
+  assert.equal(u6090.matchedSize, '60/90');
+
+  // 3. 3454 BioFort 700L icebreaker "¿Cuál es el plazo de entrega?" -> welcome biokit_700_4181 (NOT blocked)
+  const b700 = classifyLead({
+    ticket: mkLine(6, 'Linea 3454'),
+    messages: [{ id: 'u3', fromMe: false, body: '¿Cuál es el plazo de entrega?', adReferral: { sourceId: '120247873017960258' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(b700.action, 'welcome');
+  assert.equal(b700.rule.id, 'biokit_700_4181');
+
+  // 4. 4592 Miami combo generic trigger + ad_source_id -> welcome Hogar; "4 sillones y una mesa" -> handoff Hogar
+  const miamiOk = classifyLead({
+    ticket: mkLine(8, 'Linea 4592'),
+    messages: [{ id: 'm1', fromMe: false, body: '¡Hola! Quiero más información.', adReferral: { sourceId: '120250476078970032' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(miamiOk.action, 'welcome');
+  assert.equal(miamiOk.rule.id, 'miami_combo_4592');
+
+  const miami4 = classifyLead({
+    ticket: mkLine(8, 'Linea 4592'),
+    messages: [
+      { id: 'm2', fromMe: false, body: '¡Hola! Quiero más información.', adReferral: { sourceId: '120250476078970032' }, createdAt: older },
+      { id: 'm3', fromMe: false, body: 'Cuanto me sale 4 sillones y una mesa', createdAt: older },
+    ],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(miami4.action, 'handoff');
+  assert.equal(miami4.rule?.tag_name, 'Hogar');
+
+  // 5. 4592 Escalera 16 escalones -> welcome Escalera; "12 escalones" -> handoff Escalera
+  const escOk = classifyLead({
+    ticket: mkLine(8, 'Linea 4592'),
+    messages: [{ id: 'e1', fromMe: false, body: '¡Hola! Quiero más información', adReferral: { sourceId: '120250908954500032' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(escOk.action, 'welcome');
+  assert.equal(escOk.rule.id, 'escalera_16_4592');
+
+  const esc12 = classifyLead({
+    ticket: mkLine(8, 'Linea 4592'),
+    messages: [{ id: 'e2', fromMe: false, body: 'Tenés escalera de 12 escalones?', adReferral: { sourceId: '120250908954500032' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(esc12.action, 'handoff');
+  assert.equal(esc12.rule?.tag_name, 'Escalera');
+
+  // 6. Regressions from 100-lead replay: "Llegan hasta Miramar", "agrego 1 sillon mas", "familia de 5 integrantes"
+  assert.equal(mentionsLocalityOrAddress('Llegan hasta Miramar???').matched, true);
+  const miamiAdd1 = classifyLead({
+    ticket: mkLine(8, 'Linea 4592'),
+    messages: [{ id: 'm4', fromMe: false, body: '¡Hola! Quiero más información. | Queria saber si agrego 1 sillon mas cuanto saldria', adReferral: { sourceId: '120250476078970032' }, createdAt: older }],
+    rules: RULES_3454_4592, nowMs: now, config: cfg,
+  });
+  assert.equal(miamiAdd1.action, 'handoff');
+  assert.equal(miamiAdd1.rule?.tag_name, 'Hogar');
+});
+
 
 
 

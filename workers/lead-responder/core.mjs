@@ -135,12 +135,18 @@ export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG, jitterSeed = nu
 const KNOWN_AD_BOILERPLATE_PATTERNS = [
   /¡?hola!\s*quiero\s+consultar\s+precios\s+y\s+env[ií]o\s+de\s+los\s+termotanques\s+el[eé]ctricos\s+will\.?\s*🚿?/gi,
   /¡?hola!\s*(?:necesito|quiero)\s+consultar\s+por\s+(?:un\s+termotanque|los\s+termotanques)\s+cooper(?:\s+(?:con\s+entrega|y\s+env[ií]os?)\s+en\s+el\s+d[ií]a)?\.?\s*⚡?/gi,
-  /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+combo\s+biofort\s+500l(?:\s+de\s+\$[\d.]+)?\.?\s*🌱?/gi,
-  /¡?hola!\s*quiero\s+info\s+de\s+las\s+promos\s+del\s+aquafort\s+500l\s+beige\s*\+\s*base\s+mallada\.?/gi,
+  /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+combo\s+biofort\s+(?:500|700)\s*l(?:\s+de\s+\$[\d.]+)?\.?\s*🌱?/gi,
+  /¡?hola!\s*👋?\s*quiero\s+el\s+kit\s+biodigestor\s+de\s+700\s*l\s+con\s+descuento\.?/gi,
+  /¡?hola!\s*vi\s+el\s+reel\s+del\s+biofort\s+700\s*l\.?\s*¿?me\s+pasan\s+precio\s+y\s+plazo\s+de\s+entrega\??/gi,
+  /¿?cu[aá]l\s+es\s+el\s+plazo\s+de\s+entrega\??/gi,
+  /¡?hola!\s*quiero\s+info\s+de\s+las\s+promos\s+del\s+aquafort\s+500\s*l?(?:\s+beige)?(?:\s*\+\s*base\s+mallada)?\.?/gi,
   /¡?hola!\s*vi\s+la\s+promo\s+kit\s+anti-?cortes:\s*cisterna\s+500\s*l\.?/gi,
   /¡?hola!\s*vi\s+la\s+promo\s+tanque\s+1000\s*l\s+beige\s+base\s+mallada\.?\s*(?:consulto\s+entrega\s+en\s+mi\s+zona\.?)?/gi,
   /consulto\s+entrega\s+en\s+mi\s+zona\.?/gi,
+  /\/\s*consultar\s+env[ií]o/gi,
   /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+aquafort\s+de\s+(?:500|750|1000)\s*l(?:\s+con\s+flotante)?\.?/gi,
+  /¡?hola!\s*quiero\s+m[aá]s\s+informaci[oó]n\.?/gi,
+  /¡?hola!\s*me\s+gustar[ií]a\s+conseguir\s+m[aá]s\s+informaci[oó]n\s+sobre\s+esto\.?/gi,
   /link:\s*https?:\/\/\S+/gi,
 ];
 
@@ -152,9 +158,9 @@ export function stripAdBoilerplate(text) {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-const LOCALITY_PHRASE_RE = /\b(?:soy\s+de|vivo\s+en|estoy\s+en|para\s+(?:la\s+)?zona\s+de|zona\s+(?:norte|sur|oeste|este)|llegan\s+a|env[ií]an?\s+a|env[ií]os?\s+a|entregan?\s+en|entrega\s+en|mandan\s+a|despachan\s+a|c[oó]digo\s+postal|cp\s*\d{4}|partido\s+de\s+la\s+costa)\b/i;
+const LOCALITY_PHRASE_RE = /\b(?:soy\s+de|vivo\s+en|estoy\s+en|para\s+(?:la\s+)?zona\s+de|zona\s+(?:norte|sur|oeste|este)|llegan\s+(?:a|hasta)|env[ií]an?\s+(?:a|hasta)|env[ií]os?\s+(?:a|hasta)|entregan?\s+(?:en|hasta)|entrega\s+en|mandan\s+(?:a|hasta)|despachan\s+(?:a|hasta)|c[oó]digo\s+postal|cp\s*\d{4}|partido\s+de\s+la\s+costa)\b/i;
 
-const KNOWN_PLACES_RE = /(?<![a-záéíóúñ])(?:caba|capital\s+federal|gba|buenos\s+aires|bs\s*as|mor[oó]n|castelar|haedo|ramos\s+mej[ií]a|ituzaing[oó]|merlo|moreno|paso\s+del\s+rey|san\s+miguel|mu[ñn]iz|bella\s+vista|jos[eé]\s+c\.?\s*paz|malvinas\s+argentinas|los\s+polvorines|polvorines|tortuguitas|grand\s+bourg|pilar|escobar|gar[ií]n|maschwitz|tigre|pacheco|don\s+torcuato|san\s+fernando|san\s+isidro|mart[ií]nez|vicente\s+l[oó]pez|olivos|munro|san\s+mart[ií]n|villa\s+ballester|ballester|caseros|ciudadela|tres\s+de\s+febrero|hurlingham|la\s+matanza|san\s+justo|laferrere|gonz[aá]lez\s+cat[aá]n|cat[aá]n|isidro\s+casanova|virrey\s+del\s+pino|tapiales|aldo\s+bonzi|lomas\s+de\s+zamora|banfield|temperley|lan[uú]s|avellaneda|quilmes|bernal|ezpeleta|berazategui|florencio\s+varela|varela|almirante\s+brown|adrogu[eé]|burzaco|longchamps|claypole|glew|ezeiza|canning|monte\s+grande|esteban\s+echeverr[ií]a|trist[aá]n\s+su[aá]rez|ca[ñn]uelas|san\s+vicente|alejandro\s+korn|guernica|la\s+plata|berisso|ensenada|city\s+bell|villa\s+elisa|los\s+hornos|lisandro\s+olmos|abasto|campana|z[aá]rate|luj[aá]n|general\s+rodr[ií]guez|rodr[ií]guez|mercedes|marcos\s+paz|mar\s+del\s+plata|necochea|bah[ií]a\s+blanca|tandil|olavarr[ií]a|pinamar|villa\s+gesell|c[oó]rdoba|rosario|santa\s+fe|mendoza|tucum[aá]n|salta|jujuy|neuqu[eé]n|bariloche|r[ií]o\s+negro|chubut|tierra\s+del\s+fuego|ushuaia|misiones|corrientes|chaco|entre\s+r[ií]os|san\s+juan|san\s+luis|la\s+pampa|la\s+rioja|catamarca|formosa|santiago\s+del\s+estero|caballito|palermo|belgrano|n[uú][ñn]ez|barracas|recoleta|almagro|villa\s+urquiza|devoto|mataderos|liniers|lugano|pompeya|boedo|chacarita|colegiales|saavedra|flores|floresta)(?![a-záéíóúñ])/i;
+const KNOWN_PLACES_RE = /(?<![a-záéíóúñ])(?:caba|capital\s+federal|gba|buenos\s+aires|bs\s*as|mor[oó]n|castelar|haedo|ramos\s+mej[ií]a|ituzaing[oó]|merlo|moreno|paso\s+del\s+rey|san\s+miguel|mu[ñn]iz|bella\s+vista|jos[eé]\s+c\.?\s*paz|malvinas\s+argentinas|los\s+polvorines|polvorines|tortuguitas|grand\s+bourg|pilar|escobar|gar[ií]n|maschwitz|tigre|pacheco|don\s+torcuato|san\s+fernando|san\s+isidro|mart[ií]nez|vicente\s+l[oó]pez|olivos|munro|san\s+mart[ií]n|villa\s+ballester|ballester|caseros|ciudadela|tres\s+de\s+febrero|hurlingham|la\s+matanza|san\s+justo|laferrere|gonz[aá]lez\s+cat[aá]n|cat[aá]n|isidro\s+casanova|virrey\s+del\s+pino|tapiales|aldo\s+bonzi|lomas\s+de\s+zamora|banfield|temperley|lan[uú]s|avellaneda|quilmes|bernal|ezpeleta|berazategui|florencio\s+varela|varela|almirante\s+brown|adrogu[eé]|burzaco|longchamps|claypole|glew|ezeiza|canning|monte\s+grande|esteban\s+echeverr[ií]a|trist[aá]n\s+su[aá]rez|ca[ñn]uelas|san\s+vicente|alejandro\s+korn|guernica|la\s+plata|berisso|ensenada|city\s+bell|villa\s+elisa|los\s+hornos|lisandro\s+olmos|abasto|campana|z[aá]rate|luj[aá]n|general\s+rodr[ií]guez|rodr[ií]guez|mercedes|marcos\s+paz|mar\s+del\s+plata|miramar|necochea|bah[ií]a\s+blanca|tandil|olavarr[ií]a|pinamar|villa\s+gesell|c[oó]rdoba|rosario|santa\s+fe|mendoza|tucum[aá]n|salta|jujuy|neuqu[eé]n|bariloche|r[ií]o\s+negro|chubut|tierra\s+del\s+fuego|ushuaia|misiones|corrientes|chaco|entre\s+r[ií]os|san\s+juan|san\s+luis|la\s+pampa|la\s+rioja|catamarca|formosa|santiago\s+del\s+estero|caballito|palermo|belgrano|n[uú][ñn]ez|barracas|recoleta|almagro|villa\s+urquiza|devoto|mataderos|liniers|lugano|pompeya|boedo|chacarita|colegiales|saavedra|flores|floresta)(?![a-záéíóúñ])/i;
 
 // Street address like "Finochietto 990" or "Av Rivadavia 4500", excluding prices/liters/models
 const STREET_ADDRESS_RE = /\b(?:av\.?\s+|calle\s+)?(?!de\b|el\b|la\b|los\b|las\b|por\b|para\b|hasta\b|un\b|uno\b|con\b|sin\b|en\b|es\b|son\b|del\b|will\b|cooper\b|universal\b|biofort\b|aquafort\b|tu\b|tue\b|termo\w*\b|litros?\b|lts?\b|cuotas?\b)[a-záéíóúñ]{4,}\s+\d{3,5}\b(?!(?:\s*(?:l\b|lt|litro|pesos|mil|w\b|watt)))/i;
@@ -171,7 +177,7 @@ export function mentionsLocalityOrAddress(rawText) {
   return { matched: false, detail: null };
 }
 
-const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|colocan|colocaci[oó]n|llave\s+en\s+mano|zanjeo|se\s+vac[ií]a|vaciado|mantenimiento|teniendo\s+po[sz]o|(?:con|sin)\s+po[sz]o|po[sz]o\s+ciego|napas?|caba[ñn]a|alcanza\b|para\s+(?:cu[aá]ntas|\d+|dos|tres|cuatro|cinco|seis|siete|ocho)\s+personas|otros?\s+tama[ñn]os?|otras?\s+medidas?|otros?\s+litros?|c[oó]mo\s+lo\s+reservo|reservar|reunirnos|proyecto|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+(?:100|1000)|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor|tanque\s+chato|patag[oó]nico|slim|bicapa|cuatricapa|enterrar|es\s+lo\s+mismo\s+que)\b/i;
+const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n(?:es)?|colocan|colocaci[oó]n|llave\s+en\s+mano|zanjeo|se\s+vac[ií]a|vaciado|mantenimiento|teniendo\s+po[sz]o|(?:con|sin)\s+po[sz]o|po[sz]o\s+ciego|napas?|caba[ñn]a|alcanza\b|para\s+(?:cu[aá]ntas|\d+|dos|tres|cuatro|cinco|seis|siete|ocho)\s+personas|familia\s+de\s+\d+|integrantes|otros?\s+tama[ñn]os?|otras?\s+medidas?|otros?\s+litros?|otros?\s+modelos?|c[oó]mo\s+lo\s+reservo|reservar|reunirnos|proyecto|(?:de\s+)?a?d[oó]nde\s+(?:son|som|sos|est[aá]n|se\s+encuentran|quedan)|(?:de\s+)?qu[eé]\s+[sz]ona\s+(?:son|som|est[aá]n)|ubicaci[oó]n|direcci[oó]n(?:\s+del\s+local)?|procedencia|origen|m[aá]s\s+grandes?\s+de\s+(?:100|1000)|tiro\s+balanceado|alta\s+recuperaci[oó]n|cone[xc]{1,2}i[oó]n\s+de\s+abajo|autom[aá]tico|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|tarjeta\s+naranja|en\s+cuotas|cuotas?\s+(?:con|ser[ií]a)|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor|tanque\s+chato|patag[oó]nico|slim|bicapa|cuatricapa|enterrar|es\s+lo\s+mismo\s+que|tienen\s+bomba|\bbomba\b|color\s+marr[oó]n|otros?\s+colores?|agrego\s+\d+\s+sill\w*|[3-9]\s+sill(?:ones?|as?)|llegar\s+ma[ñn]ana|para\s+ma[ñn]ana|cu[aá]ndo\s+pueden\s+entregar|qu[eé]\s+ancho|todo\s+es\s+de\s+700|solo\s+el\s+biodigestor|busco\s+\d+\s+equipos|12\s+escalones)\b/i;
 
 const WILL_PRICES = {
   '25': { price: '$229.000', extra: 'ideal para 1 a 2 personas · mide 45 × 37 cm · doble conexión superior o inferior' },
@@ -183,6 +189,13 @@ const WILL_PRICES = {
 const BIGAS_PRICES = {
   '55': { price: '$319.000', model: 'TU55', extra: 'mide 82 cm alto × 43 cm diámetro · apto gas natural o envasado' },
   '80': { price: '$345.000', model: 'TU80', extra: 'mide 110 cm alto × 43 cm diámetro · apto gas natural o envasado' },
+};
+
+const UNIVERSAL_ELECTRICO_PRICES = {
+  '40': { price: '$279.000', model: 'TUE-40', extra: 'mide 41,5 cm alto × 43 cm diámetro · salida superior · colgar o apoyar' },
+  '60': { price: '$289.000', model: 'TUE-60', extra: 'mide 56 cm alto × 43 cm diámetro · salida superior · colgar o apoyar' },
+  '90': { price: '$315.000', model: 'TUE-90', extra: 'mide 77 cm alto × 43 cm diámetro · salida superior · colgar o apoyar' },
+  '130': { price: '$390.000', model: 'TUE-130', extra: 'mide 109,5 cm alto × 43 cm diámetro · salida superior · colgar o apoyar' },
 };
 
 const AQUAFORT_BEIGE_PRICES = {
@@ -221,11 +234,14 @@ const FIXED_SIZE_PRODUCT_KEYS = new Set([
   'cisterna_anticortes',
   'promo_1000_beige',
   'promo_750_beige',
+  'promo_500_beige',
   'biokit_500',
   'biokit_600',
   'biokit_700',
   'biokit_750',
   'biokit_1000',
+  'miami_combo',
+  'escalera_16',
 ]);
 
 const BIOKIT_FIXED_SIZE_MAP = {
@@ -249,11 +265,19 @@ export function extractRequestedCapacity(rawText, productKey) {
     return { capacity: '300', unsupported: false };
   }
 
+  // Strip currency prices like "$279.000" so digits in prices are never mistaken for liters
+  const withoutPrices = extra.replace(/\$\s*\d[\d.]*/g, ' ');
+  const normalizedWords = withoutPrices
+    .replace(/\bcuarenta\b/gi, '40')
+    .replace(/\bsesenta\b/gi, '60')
+    .replace(/\bnoventa\b/gi, '90');
+
   const isTankProduct = [
     'tanque_aquafort_beige',
     'tanque_aquafort_gris',
     'promo_1000_beige',
     'promo_750_beige',
+    'promo_500_beige',
     'cisterna_anticortes',
     'biokit_500',
     'biokit_600',
@@ -264,13 +288,13 @@ export function extractRequestedCapacity(rawText, productKey) {
     'septica_biofort',
   ].includes(productKey);
   const matches = isTankProduct
-    ? [...extra.matchAll(/\b(\d{1}\.?\d{3}|\d{3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
+    ? [...normalizedWords.matchAll(/\b(\d{1}\.?\d{3}|\d{3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
         .map(m => m[1].replace(/\./g, ''))
         .filter(n => {
           const v = Number(n);
           return v >= 200 && v <= 5000;
         })
-    : [...extra.matchAll(/\b(\d{2,3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
+    : [...normalizedWords.matchAll(/\b(\d{2,3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
         .map(m => m[1])
         .filter(n => {
           const v = Number(n);
@@ -294,6 +318,13 @@ export function extractRequestedCapacity(rawText, productKey) {
     return { capacity: supported.join('/'), unsupported: false };
   }
 
+  if (productKey === 'universal_electrico') {
+    const supported = unique.filter(c => UNIVERSAL_ELECTRICO_PRICES[c]);
+    const unsupported = unique.filter(c => !UNIVERSAL_ELECTRICO_PRICES[c]);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: supported.join('/'), unsupported: false };
+  }
+
   if (productKey === 'tanque_aquafort_beige' || productKey === 'tanque_aquafort_gris') {
     const table = productKey === 'tanque_aquafort_gris' ? AQUAFORT_GRIS_PRICES : AQUAFORT_BEIGE_PRICES;
     const supported = unique.filter(c => table[c]);
@@ -312,6 +343,12 @@ export function extractRequestedCapacity(rawText, productKey) {
     const unsupported = unique.filter(c => c !== '750');
     if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
     return { capacity: '750', unsupported: false };
+  }
+
+  if (productKey === 'promo_500_beige') {
+    const unsupported = unique.filter(c => c !== '500');
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: '500', unsupported: false };
   }
 
   if (productKey === 'cisterna_anticortes') {
@@ -479,7 +516,7 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
 
   let cap = extractRequestedCapacity(combinedText, matchedRule.product_key);
-  if (cap.unsupported && (matchedRule.product_key === 'promo_1000_beige' || matchedRule.product_key === 'promo_750_beige')) {
+  if (cap.unsupported && (matchedRule.product_key === 'promo_1000_beige' || matchedRule.product_key === 'promo_750_beige' || matchedRule.product_key === 'promo_500_beige')) {
     const generalBeigeRule = activeRules.find(r => r.product_key === 'tanque_aquafort_beige');
     if (generalBeigeRule) {
       const beigeCap = extractRequestedCapacity(combinedText, generalBeigeRule.product_key);
@@ -489,7 +526,7 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
       }
     }
   }
-  if (cap.unsupported && matchedRule.product_key === 'biokit_500' && cap.requested) {
+  if (cap.unsupported && (matchedRule.product_key === 'biokit_500' || matchedRule.product_key === 'biokit_700') && cap.requested) {
     const targetRule = activeRules.find(r => r.product_key === `biokit_${cap.requested}`);
     if (targetRule) {
       matchedRule = targetRule;
@@ -545,6 +582,18 @@ function buildCapacitySpecText(productKey, matchedSize) {
     const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s} L (${BIGAS_PRICES[s].model}):* *${BIGAS_PRICES[s].price}* _(${BIGAS_PRICES[s].extra})_`);
     if (parts.length) {
       return `En *Termotanque a Gas Universal BIGAS* (contado contra entrega, 5% OFF incluido):\n• ${parts.join('\n• ')}`;
+    }
+  }
+
+  if (productKey === 'universal_electrico') {
+    if (sizes.length === 1 && UNIVERSAL_ELECTRICO_PRICES[sizes[0]]) {
+      const s = sizes[0];
+      const info = UNIVERSAL_ELECTRICO_PRICES[s];
+      return `El *Termotanque Eléctrico Universal de ${s} Litros (${info.model})* está *${info.price}* de contado contra entrega _(${info.extra})_ 💧`;
+    }
+    const parts = sizes.filter(s => UNIVERSAL_ELECTRICO_PRICES[s]).map(s => `*${s} L (${UNIVERSAL_ELECTRICO_PRICES[s].model}):* *${UNIVERSAL_ELECTRICO_PRICES[s].price}* _(${UNIVERSAL_ELECTRICO_PRICES[s].extra})_`);
+    if (parts.length) {
+      return `En *Termotanque Eléctrico Universal* (contado contra entrega):\n• ${parts.join('\n• ')}`;
     }
   }
 
@@ -669,7 +718,9 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
   if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
       ? `Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y chequear si tu localidad entra con envío gratis 🚚👇`
-      : 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
+      : hasKnownSize
+        ? 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
+        : 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
     msg2Source = 'compact_intro';
   } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
