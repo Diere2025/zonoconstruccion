@@ -165,6 +165,141 @@ update public.zticket_lead_rules
        updated_at = now()
  where id = 'universal_bigas_8386';
 
+-- Ready-to-enable rules for Linea 6073 (whatsappId = 5): Cisterna Anti-Cortes + Tanques AquaFort Beige/Gris.
+-- Note: whatsappId 5 is NOT added to zticket_lead_config.enabled_whatsapp_ids until explicitly activated.
+insert into public.zticket_lead_rules (
+  id, enabled, priority, whatsapp_ids, product_key, quick_message_shortcut,
+  ad_source_ids, trigger_patterns, tag_name,
+  fallback_media_path, fallback_file_name, fallback_body,
+  insist2_quick_message_shortcut, insist2_media_path, insist2_file_name, insist2_body
+) values
+(
+  'cisterna_anticortes_6073',
+  true,
+  10,
+  array[5]::integer[],
+  'cisterna_anticortes',
+  'promocisterna500',
+  array['52613811449944'],
+  array[
+    'kit\s+anti-?cortes',
+    'cisterna\s+500',
+    '\bcisterna\b'
+  ],
+  'cisterna',
+  'quickMessage/promocisterna500.jpg',
+  'promocisterna500.jpg',
+  E'Te paso el detalle de las *Promociones del Combo Anti-Cortes Cisterna Aquafort 500L* (con *5 años de garantía oficial*):\n\n💧 *Opción 1: Cisterna 500L sola* ➔ *$131.400 final*\n\n💧 *Opción 2: Cisterna 500L + automático eléctrico* ➔ *$142.400 final*\n\n⭐️ *Opción 3 (Recomendado): Kit Anti-Cortes completo*\n*Cisterna 500L + bomba periférica 1/2 HP + automático eléctrico* ➔ *$190.900 final*\n\n✅ *Agua todo el verano:* Reserva reforzada y presión constante incluso cuando baja la presión de red.\n\n🚚 *ENVÍO GRATIS* a todo CABA y Gran Buenos Aires.\n\n🤝 *PAGO CONTRA ENTREGA:* Pagás de contado recién al recibir en tu domicilio, sin señas previas.',
+  'medidascisterna',
+  null,
+  null,
+  E'📋 *FICHA DE DIMENSIONES - CISTERNAS REFORZADAS*\n500L: 84cm diámetro × 100cm alto.'
+),
+(
+  'promo_1000_beige_6073',
+  true,
+  15,
+  array[5]::integer[],
+  'promo_1000_beige',
+  'promo1000beige',
+  array['52613809954344'],
+  array[
+    'promo\s+tanque\s+1000\s*l?\s+beige',
+    'tanque\s+1000\s*l?\s+beige\s+base\s+mallada'
+  ],
+  'Tanque Beige',
+  'quickMessage/promo1000beige.jpg',
+  'promo1000beige.jpg',
+  E'Te paso el detalle de las *Promociones para el Tanque Aquafort 1000L Tricapa Beige* (con *15 años de garantía escrita*):\n\n💧 *Opción 1: Tanque solo* ➔ *$219.900 final*\n\n💧 *Opción 2: Tanque + flotante* ➔ *$229.900 final*\n\n⭐️ *Opción 3 (Recomendado): Combo completo*\n*Tanque + base mallada reforzada + flotante* ➔ *$280.900 final*\n\n✅ *Tecnología Tricapa Beige:* Ultra resistente al sol y a los cambios de clima. No se raja ni se deforma.\n\n🚚 *ENVÍO GRATIS* a todo CABA y Gran Buenos Aires.\n\n🤝 *PAGO CONTRA ENTREGA:* Pagás de contado recién al recibir en tu domicilio, sin señas previas.',
+  'medidastanques',
+  'quickMessage/medidastanques_lote3_dic2026.jpg',
+  'medidastanques_lote3_dic2026.jpg',
+  E'📋 *DIMENSIONES DE TANQUES - LÍNEA AQUAFORT REFORZADA*\n1000L: 105cm diámetro × 147cm alto.'
+),
+(
+  'promo_750_beige_6073',
+  true,
+  18,
+  array[5]::integer[],
+  'promo_750_beige',
+  'promo750beige',
+  array['120250883246630032'],
+  array[
+    'aquafort\s+750\s*l?\s+beige',
+    'tanque\s+750\s*l?\s+beige'
+  ],
+  'Tanque Beige',
+  'quickMessage/zticket_750l_beige_sin_precios.jpg',
+  'zticket_750l_beige_sin_precios.jpg',
+  E'Te paso el detalle de las *Promociones para el Tanque Aquafort 750L Tricapa Beige* (con *15 años de garantía escrita*):\n\n💧 *Opción 1: Tanque solo* ➔ *$164.900 final*\n\n💧 *Opción 2: Tanque + flotante* ➔ *$174.900 final*\n\n⭐️ *Opción 3 (Recomendado): Combo completo*\n*Tanque + base mallada reforzada + flotante* ➔ *$224.900 final* _(con $1.000 de descuento en combo)_\n\n✅ *Tecnología Tricapa Beige:* Ultra resistente al sol y a los cambios de clima. No se raja ni se deforma.\n\n🚚 *ENVÍO GRATIS* a todo CABA y Gran Buenos Aires.\n\n🤝 *PAGO CONTRA ENTREGA:* Pagás de contado recién al recibir en tu domicilio, sin señas previas.',
+  'medidastanques',
+  'quickMessage/medidastanques_lote3_dic2026.jpg',
+  'medidastanques_lote3_dic2026.jpg',
+  E'📋 *DIMENSIONES DE TANQUES - LÍNEA AQUAFORT REFORZADA*\n750L: 105cm diámetro × 100cm alto.'
+),
+(
+  'tanque_aquafort_gris_6073',
+  true,
+  20,
+  array[5]::integer[],
+  'tanque_aquafort_gris',
+  'aquafortgris',
+  array['120250523101350032'],
+  array[
+    'aquafort\s+de\s+500\s*l?\s+con\s+flotante',
+    'tanques?\s+aquafort\s+.*gris',
+    '\btricapa\s+gris\b',
+    '\btanque\s+gris\b'
+  ],
+  'Tanques Gris',
+  'quickMessage/aquafortgris.png',
+  'aquafortgris.png',
+  E'💧 *TANQUES AQUAFORT TRICAPA GRIS*\n*Todos con flotante incluido*\n\n▪️ *300 litros:* $121.900\n▪️ *500 litros:* $133.900\n▪️ *600 litros:* $147.900\n▪️ *750 litros:* $174.900\n▪️ *1.000 litros:* $214.900\n\n➕ *Base de hierro mallada reforzada:* $51.000\n\n✅ Flotante, tapa, brida y aireador\n✅ *15 años de garantía*\n✅ Protección UV\n🚚 *Envío gratis*\n\n💳 Podés abonar en *3 o 6 cuotas* con tarjeta de crédito, consultanos los valores.',
+  'medidastanques',
+  'quickMessage/medidastanques_lote3_dic2026.jpg',
+  'medidastanques_lote3_dic2026.jpg',
+  E'📋 *DIMENSIONES DE TANQUES - LÍNEA AQUAFORT REFORZADA*\n300L a 1000L.'
+),
+(
+  'tanque_aquafort_beige_6073',
+  true,
+  25,
+  array[5]::integer[],
+  'tanque_aquafort_beige',
+  'aquafort',
+  array[]::text[],
+  array[
+    '\baquafort\b',
+    'tanques?\s+(?:de\s+agua|tricapa|beige)',
+    'tanque\s+de\s+(?:300|500|600|750|1\.?000)\s*l'
+  ],
+  'Tanque Beige',
+  'quickMessage/aquafort.png',
+  'aquafort.png',
+  E'💧 Te comparto los precios de los tanques *Aquafort Tricapa Beige con flotante incluido:*\n\n▪️ *300 litros:* $121.900\n▪️ *500 litros:* $133.900\n▪️ *600 litros:* $147.900\n▪️ *750 litros:* $174.900\n▪️ *1.000 litros:* $229.900\n\n➕ Para armar el *combo completo*, podés agregar la *base de hierro mallada reforzada*. VALOR $51.000.\n\n*Todos incluyen:*\n✅ Flotante, tapa, brida y aireador\n✅ *15 años de garantía*\n✅ *Protección UV* para una mayor vida útil\n🚚 *Envío gratis*\n\n💳 Podés abonar en *3 o 6 cuotas* con tarjeta de crédito, consultanos los valores.',
+  'medidastanques',
+  'quickMessage/medidastanques_lote3_dic2026.jpg',
+  'medidastanques_lote3_dic2026.jpg',
+  E'📋 *DIMENSIONES DE TANQUES - LÍNEA AQUAFORT REFORZADA*\n300L a 1000L.'
+)
+on conflict (id) do update
+   set enabled = excluded.enabled,
+       priority = excluded.priority,
+       whatsapp_ids = excluded.whatsapp_ids,
+       product_key = excluded.product_key,
+       quick_message_shortcut = excluded.quick_message_shortcut,
+       ad_source_ids = excluded.ad_source_ids,
+       trigger_patterns = excluded.trigger_patterns,
+       tag_name = excluded.tag_name,
+       fallback_media_path = excluded.fallback_media_path,
+       fallback_file_name = excluded.fallback_file_name,
+       fallback_body = excluded.fallback_body,
+       insist2_quick_message_shortcut = excluded.insist2_quick_message_shortcut,
+       insist2_media_path = excluded.insist2_media_path,
+       insist2_file_name = excluded.insist2_file_name,
+       insist2_body = excluded.insist2_body,
+       updated_at = now();
+
 create table if not exists public.zticket_lead_automation (
   ticket_id text primary key,
   numeric_id integer not null,

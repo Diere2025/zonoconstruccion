@@ -648,4 +648,154 @@ test('runCycle serializes due insistencias in a FIFO queue (1 per cycle + global
   assert.equal(resCooldown.insistQueued, 2);
 });
 
+test('Linea 6073 rules classify Cisterna 500L, Promo 1000L Beige (ignoring "Consulto entrega en mi zona"), AquaFort Gris, and hand off tank specialty queries', () => {
+  const now = Date.parse('2026-12-29T14:00:00Z');
+  const older = '2026-12-29T13:58:00Z';
+  const cfg6073 = { ...DEFAULT_CONFIG, enabled_whatsapp_ids: [4, 1, 5] };
+  const rules6073 = [
+    {
+      id: 'cisterna_anticortes_6073',
+      enabled: true,
+      priority: 10,
+      whatsapp_ids: [5],
+      product_key: 'cisterna_anticortes',
+      quick_message_shortcut: 'promocisterna500',
+      ad_source_ids: ['52613811449944'],
+      trigger_patterns: ['kit\\s+anti-?cortes', 'cisterna\\s+500', '\\bcisterna\\b'],
+      tag_name: 'cisterna',
+      fallback_body: 'Te paso el detalle de las *Promociones del Combo Anti-Cortes Cisterna Aquafort 500L*',
+    },
+    {
+      id: 'promo_1000_beige_6073',
+      enabled: true,
+      priority: 15,
+      whatsapp_ids: [5],
+      product_key: 'promo_1000_beige',
+      quick_message_shortcut: 'promo1000beige',
+      ad_source_ids: ['52613809954344'],
+      trigger_patterns: ['promo\\s+tanque\\s+1000\\s*l?\\s+beige'],
+      tag_name: 'Tanque Beige',
+      fallback_body: 'Te paso el detalle de las *Promociones para el Tanque Aquafort 1000L Tricapa Beige*',
+    },
+    {
+      id: 'tanque_aquafort_gris_6073',
+      enabled: true,
+      priority: 20,
+      whatsapp_ids: [5],
+      product_key: 'tanque_aquafort_gris',
+      quick_message_shortcut: 'aquafortgris',
+      ad_source_ids: ['120250523101350032'],
+      trigger_patterns: ['aquafort\\s+de\\s+500\\s*l?\\s+con\\s+flotante'],
+      tag_name: 'Tanques Gris',
+      fallback_body: '💧 *TANQUES AQUAFORT TRICAPA GRIS*',
+    },
+    {
+      id: 'tanque_aquafort_beige_6073',
+      enabled: true,
+      priority: 25,
+      whatsapp_ids: [5],
+      product_key: 'tanque_aquafort_beige',
+      quick_message_shortcut: 'aquafort',
+      ad_source_ids: [],
+      trigger_patterns: ['\\baquafort\\b', 'tanque\\s+de\\s+(?:300|500|600|750|1\\.?000)\\s*l'],
+      tag_name: 'Tanque Beige',
+      fallback_body: '💧 Te comparto los precios de los tanques *Aquafort Tricapa Beige con flotante incluido:*',
+    },
+  ];
+  const mk6073 = () => mkTicket({ whatsappId: 5, whatsapp: { id: 5, name: 'Linea 6073', active: true, status: 'CONNECTED' }, queueId: 9 });
+
+  // 1. Promo 1000L Beige with "Consulto entrega en mi zona." -> welcome (NOT false locality!)
+  const p1000 = classifyLead({
+    ticket: mk6073(),
+    messages: [{ id: '1', fromMe: false, body: 'Hola! Vi la promo Tanque 1000L Beige Base Mallada. Consulto entrega en mi zona.', createdAt: older }],
+    rules: rules6073,
+    nowMs: now,
+    config: cfg6073,
+  });
+  assert.equal(p1000.action, 'welcome');
+  assert.equal(p1000.rule.id, 'promo_1000_beige_6073');
+  assert.equal(p1000.rule.tag_name, 'Tanque Beige');
+
+  // Verify buildWelcomeMessages avoids double "Te paso" and skips redundant "y cuántos litros buscás" for fixed-size promo
+  const built1000 = buildWelcomeMessages({
+    rule: p1000.rule,
+    matchedSize: p1000.matchedSize,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [
+      { shortcut: 'saludoenvio', message: '¡Hola! Soy *{{userName}}* de Zono Construcción 😊\n¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇' },
+    ],
+  });
+  assert.equal(built1000.message1.body.startsWith('¡Hola! 👋\n\nTe paso el detalle'), true);
+  assert.match(built1000.message1.body, /Medios de Pago:/);
+  assert.equal(built1000.message2.body, 'Soy *Jazmín* de Zono Construcción 😊\n¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇');
+
+  // 2. Kit Anti-Cortes Cisterna 500L -> welcome with tag cisterna
+  const cist = classifyLead({
+    ticket: mk6073(),
+    messages: [{ id: '1', fromMe: false, body: 'Hola! Vi la promo Kit Anti-Cortes: Cisterna 500L.', createdAt: older }],
+    rules: rules6073,
+    nowMs: now,
+    config: cfg6073,
+  });
+  assert.equal(cist.action, 'welcome');
+  assert.equal(cist.rule.id, 'cisterna_anticortes_6073');
+  assert.equal(cist.rule.tag_name, 'cisterna');
+
+  // 3. Status/IG image ad with Link: -> welcome (NOT misclassified as client photo)
+  const grisStatus = classifyLead({
+    ticket: mk6073(),
+    messages: [{ id: '1', fromMe: false, mediaType: 'image', body: '¡Hola! Quiero consultar por el AquaFort de 500 L con flotante. Link: https://www.instagram.com/p/DgRQl6KgTQ9/', createdAt: older }],
+    rules: rules6073,
+    nowMs: now,
+    config: cfg6073,
+  });
+  assert.equal(grisStatus.action, 'welcome');
+  assert.equal(grisStatus.rule.id, 'tanque_aquafort_gris_6073');
+  assert.equal(grisStatus.rule.tag_name, 'Tanques Gris');
+
+  // 4. Tank specialty question ("tanque chato" or "Cisterna es lo mismo que el tanque?") -> handoff with product tag preserved
+  const chato = classifyLead({
+    ticket: mk6073(),
+    messages: [
+      { id: '1', fromMe: false, body: 'Hola! Vi la promo Tanque 1000L Beige Base Mallada. Consulto entrega en mi zona.', createdAt: older },
+      { id: '2', fromMe: false, body: 'Quisiera saber precio de tanque chato de 500lt', createdAt: older },
+    ],
+    rules: rules6073,
+    nowMs: now,
+    config: cfg6073,
+  });
+  assert.equal(chato.action, 'handoff');
+  assert.equal(chato.reason, 'manual_query');
+  assert.equal(chato.rule?.tag_name, 'Tanque Beige');
+
+  // 5. Real locality ("Soy de Tortuguitas") -> handoff mentions_locality with tag preserved
+  const tort = classifyLead({
+    ticket: mk6073(),
+    messages: [
+      { id: '1', fromMe: false, body: 'Hola! Vi la promo Tanque 1000L Beige Base Mallada. Consulto entrega en mi zona.', createdAt: older },
+      { id: '2', fromMe: false, body: 'Soy de Tortuguitas', createdAt: older },
+    ],
+    rules: rules6073,
+    nowMs: now,
+    config: cfg6073,
+  });
+  assert.equal(tort.action, 'handoff');
+  assert.equal(tort.reason, 'mentions_locality');
+  assert.equal(tort.rule?.tag_name, 'Tanque Beige');
+
+  // 6. Lead clicks 1000L Beige ad but asks for 500L -> automatically falls back to full AquaFort Beige list with matchedSize='500'
+  const ask500 = classifyLead({
+    ticket: mk6073(),
+    messages: [
+      { id: '1', fromMe: false, adReferral: { sourceId: '52613809954344', title: 'Tanque 1000L Beige' }, body: 'Nesecito un tanque de 500 LTS.cuanto esta', createdAt: older },
+    ],
+    rules: rules6073,
+    nowMs: now,
+    config: cfg6073,
+  });
+  assert.equal(ask500.action, 'welcome');
+  assert.equal(ask500.rule.id, 'tanque_aquafort_beige_6073');
+  assert.equal(ask500.matchedSize, '500');
+});
+
 

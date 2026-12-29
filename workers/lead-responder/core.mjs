@@ -134,7 +134,10 @@ const KNOWN_AD_BOILERPLATE_PATTERNS = [
   /¡?hola!\s*(?:necesito|quiero)\s+consultar\s+por\s+(?:un\s+termotanque|los\s+termotanques)\s+cooper(?:\s+(?:con\s+entrega|y\s+env[ií]os?)\s+en\s+el\s+d[ií]a)?\.?\s*⚡?/gi,
   /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+combo\s+biofort\s+500l(?:\s+de\s+\$[\d.]+)?\.?\s*🌱?/gi,
   /¡?hola!\s*quiero\s+info\s+de\s+las\s+promos\s+del\s+aquafort\s+500l\s+beige\s*\+\s*base\s+mallada\.?/gi,
-  /hola!\s*vi\s+la\s+promo\s+kit\s+anti-cortes:\s*cisterna\s+500l\.?/gi,
+  /¡?hola!\s*vi\s+la\s+promo\s+kit\s+anti-?cortes:\s*cisterna\s+500\s*l\.?/gi,
+  /¡?hola!\s*vi\s+la\s+promo\s+tanque\s+1000\s*l\s+beige\s+base\s+mallada\.?\s*(?:consulto\s+entrega\s+en\s+mi\s+zona\.?)?/gi,
+  /consulto\s+entrega\s+en\s+mi\s+zona\.?/gi,
+  /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+aquafort\s+de\s+(?:500|750|1000)\s*l(?:\s+con\s+flotante)?\.?/gi,
   /link:\s*https?:\/\/\S+/gi,
 ];
 
@@ -165,7 +168,7 @@ export function mentionsLocalityOrAddress(rawText) {
   return { matched: false, detail: null };
 }
 
-const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+100|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor)\b/i;
+const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+(?:100|1000)|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor|tanque\s+chato|patag[oó]nico|slim|bicapa|cuatricapa|enterrar|es\s+lo\s+mismo\s+que)\b/i;
 
 const WILL_PRICES = {
   '25': { price: '$229.000', extra: 'ideal para 1 a 2 personas, mide 45 × 37 cm' },
@@ -179,6 +182,24 @@ const BIGAS_PRICES = {
   '80': { price: '$345.000', model: 'TU80' },
 };
 
+const AQUAFORT_BEIGE_PRICES = {
+  '300': { price: '$121.900' },
+  '500': { price: '$133.900' },
+  '600': { price: '$147.900' },
+  '750': { price: '$174.900' },
+  '1000': { price: '$229.900' },
+};
+
+const AQUAFORT_GRIS_PRICES = {
+  '300': { price: '$121.900' },
+  '500': { price: '$133.900' },
+  '600': { price: '$147.900' },
+  '750': { price: '$174.900' },
+  '1000': { price: '$214.900' },
+};
+
+const FIXED_SIZE_PRODUCT_KEYS = new Set(['cisterna_anticortes', 'promo_1000_beige', 'promo_750_beige']);
+
 export function extractRequestedCapacity(rawText, productKey) {
   const extra = stripAdBoilerplate(rawText);
   if (!extra) return { capacity: null, unsupported: false };
@@ -188,12 +209,20 @@ export function extractRequestedCapacity(rawText, productKey) {
     return { capacity: '25', unsupported: false };
   }
 
-  const matches = [...extra.matchAll(/\b(\d{2,3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
-    .map(m => m[1])
-    .filter(n => {
-      const v = Number(n);
-      return v >= 15 && v <= 200;
-    });
+  const isTankProduct = ['tanque_aquafort_beige', 'tanque_aquafort_gris', 'promo_1000_beige', 'promo_750_beige', 'cisterna_anticortes'].includes(productKey);
+  const matches = isTankProduct
+    ? [...extra.matchAll(/\b(\d{1}\.?\d{3}|\d{3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
+        .map(m => m[1].replace(/\./g, ''))
+        .filter(n => {
+          const v = Number(n);
+          return v >= 200 && v <= 5000;
+        })
+    : [...extra.matchAll(/\b(\d{2,3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
+        .map(m => m[1])
+        .filter(n => {
+          const v = Number(n);
+          return v >= 15 && v <= 200;
+        });
 
   if (!matches.length) return { capacity: null, unsupported: false };
   const unique = [...new Set(matches)];
@@ -210,6 +239,32 @@ export function extractRequestedCapacity(rawText, productKey) {
     const unsupported = unique.filter(c => !BIGAS_PRICES[c]);
     if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
     return { capacity: supported.join('/'), unsupported: false };
+  }
+
+  if (productKey === 'tanque_aquafort_beige' || productKey === 'tanque_aquafort_gris') {
+    const table = productKey === 'tanque_aquafort_gris' ? AQUAFORT_GRIS_PRICES : AQUAFORT_BEIGE_PRICES;
+    const supported = unique.filter(c => table[c]);
+    const unsupported = unique.filter(c => !table[c]);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: supported.join('/'), unsupported: false };
+  }
+
+  if (productKey === 'promo_1000_beige') {
+    const unsupported = unique.filter(c => c !== '1000');
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: '1000', unsupported: false };
+  }
+
+  if (productKey === 'promo_750_beige') {
+    const unsupported = unique.filter(c => c !== '750');
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: '750', unsupported: false };
+  }
+
+  if (productKey === 'cisterna_anticortes') {
+    const unsupported = unique.filter(c => c !== '500');
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: '500', unsupported: false };
   }
 
   return { capacity: null, unsupported: false };
@@ -265,7 +320,7 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   const hasAudio = fromCli.some(m => /audio|ptt/i.test(m.mediaType || ''));
   const hasBase64OrPhoto = fromCli.some(m =>
     /^data:image\//i.test(String(m.body || '').trim()) ||
-    (m.mediaType === 'image' && !m.adReferral && !/^¡?hola!/i.test(String(m.body || '').trim()))
+    (m.mediaType === 'image' && !m.adReferral && !/^¡?hola!/i.test(String(m.body || '').trim()) && !/link:\s*https?:\/\//i.test(String(m.body || '')))
   );
   const combinedText = fromCli
     .map(m => String(m.body || '').trim())
@@ -309,10 +364,19 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     return { action: 'handoff', reason: 'mentions_locality', detail: loc.detail, rule: tagRule };
   }
 
-  // Complex, off-catalog or store-location questions -> human
+  // Complex, off-catalog or store-location questions -> human (still preserving product tag if recognizable!)
   const extraText = stripAdBoilerplate(combinedText);
   if (extraText && MANUAL_QUERY_RE.test(extraText)) {
-    return { action: 'handoff', reason: 'manual_query', detail: extraText.slice(0, 120) };
+    const activeRulesForTag = (rules || [])
+      .filter(r => r.enabled)
+      .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)))
+      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+    const haystack = [combinedText, adReferral?.title || '', adReferral?.body || ''].join(' ');
+    const tagRule = activeRulesForTag.find(r =>
+      (adReferral?.sourceId && Array.isArray(r.ad_source_ids) && r.ad_source_ids.includes(String(adReferral.sourceId))) ||
+      (Array.isArray(r.trigger_patterns) && r.trigger_patterns.some(pat => new RegExp(pat, 'i').test(haystack)))
+    ) || null;
+    return { action: 'handoff', reason: 'manual_query', detail: extraText.slice(0, 120), rule: tagRule };
   }
 
   // Match against ordered enabled rules
@@ -339,7 +403,17 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     return { action: 'handoff', reason: 'unmatched_query', detail: combinedText.slice(0, 120), needsAiReview: true, extraText };
   }
 
-  const cap = extractRequestedCapacity(combinedText, matchedRule.product_key);
+  let cap = extractRequestedCapacity(combinedText, matchedRule.product_key);
+  if (cap.unsupported && (matchedRule.product_key === 'promo_1000_beige' || matchedRule.product_key === 'promo_750_beige')) {
+    const generalBeigeRule = activeRules.find(r => r.product_key === 'tanque_aquafort_beige');
+    if (generalBeigeRule) {
+      const beigeCap = extractRequestedCapacity(combinedText, generalBeigeRule.product_key);
+      if (!beigeCap.unsupported && beigeCap.capacity) {
+        matchedRule = generalBeigeRule;
+        cap = beigeCap;
+      }
+    }
+  }
   if (cap.unsupported) {
     return { action: 'handoff', reason: 'unsupported_capacity', detail: cap.requested, rule: matchedRule };
   }
@@ -360,8 +434,10 @@ function findQuickMessage(quickMessages, shortcut) {
   return quickMessages.find(q => String(q.shortcut || '').replace(/^\/+/, '').trim().toLowerCase() === norm) || null;
 }
 
-function buildDirectCapacityLeadIn(productKey, matchedSize) {
-  if (!matchedSize) return '¡Hola! 👋 Te paso precios e info:';
+function buildDirectCapacityLeadIn(productKey, matchedSize, productBody = '') {
+  const alreadyOpensWithIntro = /^(?:💧\s*)?te\s+(?:paso|comparto)/i.test(String(productBody || '').trim());
+  const defaultGreeting = alreadyOpensWithIntro ? '¡Hola! 👋' : '¡Hola! 👋 Te paso precios e info:';
+  if (!matchedSize) return defaultGreeting;
   const sizes = matchedSize.split('/').filter(Boolean);
 
   if (productKey === 'will_cooper') {
@@ -388,7 +464,20 @@ function buildDirectCapacityLeadIn(productKey, matchedSize) {
     }
   }
 
-  return '¡Hola! 👋 Te paso precios e info:';
+  if (productKey === 'tanque_aquafort_beige' || productKey === 'tanque_aquafort_gris') {
+    const table = productKey === 'tanque_aquafort_gris' ? AQUAFORT_GRIS_PRICES : AQUAFORT_BEIGE_PRICES;
+    const label = productKey === 'tanque_aquafort_gris' ? 'AquaFort Tricapa Gris' : 'AquaFort Tricapa Beige';
+    if (sizes.length === 1 && table[sizes[0]]) {
+      const s = sizes[0];
+      return `¡Hola! 👋 El *Tanque ${label} de ${s} Litros* (con flotante incluido) está *${table[s].price}* de contado contra entrega. Te dejo la lista completa:`;
+    }
+    const parts = sizes.filter(s => table[s]).map(s => `*${s}L: ${table[s].price}*`);
+    if (parts.length) {
+      return `¡Hola! 👋 En *Tanques ${label}* (con flotante) los valores de contado son ${parts.join(' y ')}. Te dejo la lista completa:`;
+    }
+  }
+
+  return defaultGreeting;
 }
 
 function sanitizeLegacyWarrantyText(text) {
@@ -421,9 +510,13 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   const productMediaPath = productQm?.mediaPath || rule.fallback_media_path || null;
   const productFileName = productQm?.mediaName || rule.fallback_file_name || null;
 
-  const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize);
+  const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize, productBody);
   const needsPaymentLine = !/medios\s+de\s+pago/i.test(productBody) && !/3\s*(?:o|y)\s*6\s*cuotas/i.test(productBody);
   const msg1Body = [leadIn, productBody, needsPaymentLine ? PAYMENT_FOOTER_LINE : ''].filter(Boolean).join('\n\n').trim();
+
+  // Fixed-size promo rules (e.g. Cisterna 500L, Promo 1000L Beige, Promo 750L Beige) already know the capacity,
+  // so Message 2 doesn't ask "y cuántos litros buscás?" redundantly.
+  const hasKnownSize = Boolean(matchedSize || FIXED_SIZE_PRODUCT_KEYS.has(rule.product_key));
 
   // If the product quick message already asks for locality directly, keep Message 2 ultra-short.
   const productAlreadyAsksLocality = /env[ií]o\s+gratis/i.test(productBody) && /localidad/i.test(productBody);
@@ -441,15 +534,15 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
       .trim();
     msg2Source = `quick_message:/${String(saludoEnvioQm.shortcut || 'saludoenvio').replace(/^\/+/, '')}`;
   } else {
-    const offHoursAsk = matchedSize
-      ? 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
+    const offHoursAsk = hasKnownSize
+      ? 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
       : 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
     msg2Body = shift.isPersonal
-      ? `Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
+      ? `Soy *${shift.sellerName}* de Zono Construcción 😊\n${hasKnownSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
       : `Somos el equipo de *Zono Construcción* 😊\n${offHoursAsk}`;
     msg2Source = 'short_saludo_template';
   }
-  msg2Body = polishMessage2(msg2Body, matchedSize);
+  msg2Body = polishMessage2(msg2Body, hasKnownSize);
 
   return {
     source: productQm ? `quick_message:/${String(productQm.shortcut || '').replace(/^\/+/, '')}` : 'rule_fallback',
