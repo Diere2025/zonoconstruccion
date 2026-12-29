@@ -84,3 +84,4 @@ output/logistics-planning/
 
 # Private pending-sales evidence and scheduler credential
 /output/route-sales/
+/output/lead-responder/

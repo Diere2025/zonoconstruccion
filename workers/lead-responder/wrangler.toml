@@ -1,0 +1,17 @@
+name = "zono-lead-responder"
+main = "index.mjs"
+compatibility_date = "2026-12-01"
+account_id = "b6174428e949acf36731604b99f1a5a1"
+workers_dev = true
+preview_urls = false
+keep_vars = true
+
+[observability]
+enabled = true
+
+[limits]
+cpu_ms = 300000
+
+# Schedules se activan explícitamente cuando pase la validación dry-run y los endpoints de ZTicket estén listos.
+# [triggers]
+# crons = ["* * * * *"]

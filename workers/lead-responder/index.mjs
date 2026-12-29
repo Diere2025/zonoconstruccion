@@ -1,0 +1,615 @@
+import {
+  DEFAULT_CONFIG,
+  buildInsist1Message,
+  buildInsist2Message,
+  buildWelcomeMessages,
+  classifyLead,
+  formatDailyReport,
+  inspectTrackedConversation,
+  isInsistBusinessHours,
+  nextInsistWindow,
+  resolveShift,
+} from './core.mjs';
+import { DEFAULT_AI_MIN_CONFIDENCE, DEFAULT_AI_MODEL, interpretLead } from './interpret.mjs';
+
+const REPORT_GROUP = '-5320088914';
+
+function zticketBase(env) {
+  return String(env.ZTICKET_BASE_URL || 'https://zticket.zono.com.ar').replace(/\/+$/, '');
+}
+
+async function zticket(env, path, { method, params, body } = {}) {
+  const url = new URL(zticketBase(env) + '/integration/v1' + path);
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+    }
+  }
+  const actualMethod = method || (body !== undefined ? 'POST' : 'GET');
+  const res = await fetch(url, {
+    method: actualMethod,
+    headers: {
+      Authorization: 'Bearer ' + env.ZTICKET_INTEGRATION_TOKEN,
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  const result = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, result };
+}
+
+function createDb(env) {
+  const base = String(env.SUPABASE_URL || '').replace(/\/+$/, '') + '/rest/v1/';
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  return async function db(path, { method = 'GET', body, prefer } = {}) {
+    const res = await fetch(base + path, {
+      method,
+      headers: {
+        apikey: key,
+        Authorization: 'Bearer ' + key,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(prefer ? { Prefer: prefer } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(25000),
+    });
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : null;
+    if (!res.ok) throw Error(`Supabase HTTP ${res.status}: ${text.slice(0, 200)}`);
+    return json;
+  };
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function sendMessageWithAck(env, ticketId, payload) {
+  const res = await zticket(env, `/tickets/${ticketId}/messages`, { method: 'POST', body: payload });
+  if (!res.ok) throw Error(`ZTicket envío falló (HTTP ${res.status})`);
+  const sentId = res.result?.id;
+  if (res.result?.ack >= 1) return { id: sentId, ack: res.result.ack, mediaType: res.result.mediaType ?? null };
+  for (const delay of [1000, 2500, 5000, 8000]) {
+    await sleep(delay);
+    if (!sentId) break;
+    const check = await zticket(env, `/messages/${encodeURIComponent(sentId)}`).catch(() => null);
+    if (check?.ok && check.result?.ack >= 1) {
+      return { id: check.result.id, ack: check.result.ack, mediaType: check.result.mediaType ?? null };
+    }
+  }
+  return { id: sentId || null, ack: res.result?.ack ?? 0, mediaType: res.result?.mediaType ?? null };
+}
+
+async function patchTicketSafe(env, ticketId, patch) {
+  const res = await zticket(env, `/tickets/${ticketId}`, { method: 'PATCH', body: patch });
+  if (res.status === 404 || res.status === 405) {
+    return { supported: false, ok: false, status: res.status };
+  }
+  return { supported: true, ok: res.ok, status: res.status, result: res.result };
+}
+
+async function listQuickMessagesSafe(env) {
+  const res = await zticket(env, '/quick-messages').catch(() => ({ ok: false, status: 0, result: null }));
+  if (!res.ok) return { supported: false, items: [] };
+  const items = Array.isArray(res.result) ? res.result : (res.result?.quickMessages || res.result?.records || []);
+  return { supported: true, items };
+}
+
+async function fetchCandidateTickets(env, enabledWhatsappIds, { includeOpen = false } = {}) {
+  const statuses = includeOpen ? ['pending', 'open'] : ['pending'];
+  const map = new Map();
+  for (const status of statuses) {
+    let cursor;
+    for (let page = 0; page < 4; page++) {
+      const res = await zticket(env, '/tickets', {
+        params: {
+          status,
+          onlyActiveLines: 'true',
+          cursorUpdatedAt: cursor?.updatedAt,
+          cursorId: cursor?.id,
+        },
+      });
+      if (!res.ok) throw Error(`ZTicket /tickets HTTP ${res.status}`);
+      const batch = res.result?.tickets || [];
+      for (const t of batch) {
+        if (t.isGroup) continue;
+        if (enabledWhatsappIds.length && !enabledWhatsappIds.includes(Number(t.whatsappId))) continue;
+        map.set(t.id, t);
+      }
+      const last = batch[batch.length - 1];
+      if (!res.result?.hasMore || !last || cursor?.id === last.id) break;
+      cursor = last;
+    }
+  }
+  return [...map.values()];
+}
+
+export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun = false, persistInDryRun = true, maxTickets = 40 } = {}) {
+  const db = env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY ? createDb(env) : null;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const cfgRow = db ? (await db('zticket_lead_config?id=eq.true'))?.[0] : null;
+  const config = { ...DEFAULT_CONFIG, ...(cfgRow || {}) };
+  const dryRun = dryRunOverride !== null ? Boolean(dryRunOverride) : Boolean(config.dry_run);
+
+  if (!dryRun && !config.enabled) {
+    return { skipped: true, reason: 'Automatización desactivada en zticket_lead_config' };
+  }
+
+  let runId = null;
+  if (db && (!dryRun || persistInDryRun)) {
+    const runKey = `${dryRun ? 'dry' : 'live'}:${new Date(nowMs).toISOString().slice(0, 16)}`;
+    runId = await db('rpc/claim_zticket_lead_run', {
+      method: 'POST',
+      body: { p_key: runKey, p_mode: dryRun ? 'dry_run' : 'live' },
+    });
+    if (!runId) return { skipped: true, reason: 'Otra ejecución en curso o ya ejecutada en este minuto' };
+  }
+
+  const summary = {
+    dryRun,
+    at: nowIso,
+    quickMessagesSupported: false,
+    scanned: 0,
+    welcomed: 0,
+    insist1Sent: 0,
+    insist2Sent: 0,
+    handedOff: 0,
+    handedOffLocality: 0,
+    handedOffReplied: 0,
+    autoClosed: 0,
+    waitingDebounce: 0,
+    skipped: 0,
+    errors: 0,
+    decisions: [],
+  };
+
+  try {
+    const rules = db
+      ? await db('zticket_lead_rules?enabled=eq.true&order=priority.asc')
+      : (env._inlineRules || []);
+    const rulesById = new Map(rules.map(r => [r.id, r]));
+
+    const qm = await listQuickMessagesSafe(env);
+    summary.quickMessagesSupported = qm.supported;
+
+    // 1. Scan new incoming leads on enabled lines
+    const candidates = await fetchCandidateTickets(env, config.enabled_whatsapp_ids || [4], {
+      includeOpen: dryRun && includeOpenInDryRun,
+    });
+    const trackedRows = db
+      ? await db('zticket_lead_automation?select=*')
+      : [];
+    const trackedById = new Map(trackedRows.map(r => [r.ticket_id, r]));
+
+    const detectFloorMs = config.detect_from ? Date.parse(config.detect_from) : 0;
+
+    for (const ticket of candidates.slice(0, maxTickets)) {
+      const existing = trackedById.get(ticket.id);
+      if (existing && existing.state !== 'pending_debounce') continue;
+      if (detectFloorMs && Date.parse(ticket.createdAt) < detectFloorMs && (!dryRun || ticket.status === 'open')) continue;
+
+      summary.scanned++;
+      try {
+        const msgRes = await zticket(env, `/tickets/${ticket.id}/messages`);
+        if (!msgRes.ok) throw Error(`Mensajes HTTP ${msgRes.status}`);
+        const messages = msgRes.result?.messages || [];
+
+        let decision = classifyLead({ ticket, messages, rules, nowMs, config });
+        const shift = resolveShift(nowMs, config);
+        const visibleCli = messages.filter(m => !m.isDeleted && !m.isNote && !m.fromMe);
+        const firstCliAt = visibleCli[0]?.createdAt || ticket.createdAt;
+        const lastCliAt = visibleCli[visibleCli.length - 1]?.createdAt || ticket.updatedAt;
+
+        // Hybrid AI fallback/verification: ONLY when rules saw free/extra text (never on pure ad triggers -> $0 fast path)
+        const shouldInvokeAi = Boolean(
+          config.ai_enabled !== false &&
+          (env.GEMINI_API_KEY || env.OPENAI_API_KEY) &&
+          visibleCli.length > 0 &&
+          (decision.needsAiReview || (decision.action === 'welcome' && decision.hasExtraText))
+        );
+        let aiMeta = null;
+        if (shouldInvokeAi) {
+          const lineRules = rules.filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)));
+          const adReferral = visibleCli.find(m => m.adReferral?.sourceId || m.adReferral?.title)?.adReferral || null;
+          try {
+            aiMeta = await interpretLead(env, {
+              lineName: ticket.whatsapp?.name,
+              clientMessages: visibleCli,
+              adReferral,
+              rules: lineRules,
+              model: config.ai_model || DEFAULT_AI_MODEL,
+            });
+            const minConf = Number(config.ai_min_confidence ?? DEFAULT_AI_MIN_CONFIDENCE);
+            const aiRule = aiMeta?.ruleId ? rulesById.get(aiMeta.ruleId) || null : null;
+            if (aiMeta) {
+              if (aiMeta.mentionsLocality) {
+                decision = { action: 'handoff', reason: 'ai_mentions_locality', detail: aiMeta.reason, rule: aiRule || decision.rule || null, aiMeta };
+              } else if (aiMeta.needsHuman || aiMeta.confidence < minConf || !aiRule) {
+                decision = {
+                  action: 'handoff',
+                  reason: aiMeta.needsHuman ? 'ai_needs_human' : 'ai_low_confidence',
+                  detail: `${aiMeta.reason} (conf:${aiMeta.confidence})`,
+                  rule: (aiMeta.confidence >= 0.8 ? aiRule : null) || decision.rule || null,
+                  aiMeta,
+                };
+              } else {
+                decision = {
+                  action: 'welcome',
+                  rule: aiRule,
+                  matchedSize: aiMeta.requestedSize || decision.matchedSize || null,
+                  adSourceId: adReferral?.sourceId || decision.adSourceId || null,
+                  aiMeta,
+                };
+              }
+            }
+          } catch (aiErr) {
+            aiMeta = { error: String(aiErr.message).slice(0, 120) };
+            // On AI failure: keep deterministic welcome only if rules already matched cleanly; unmatched stays handoff.
+          }
+        }
+
+        if (decision.action === 'skip') {
+          summary.skipped++;
+          continue;
+        }
+
+        if (decision.action === 'wait_debounce') {
+          summary.waitingDebounce++;
+          summary.decisions.push({ numericId: ticket.numericId, contact: ticket.contact?.name, action: 'wait_debounce' });
+          if (db && (!dryRun || persistInDryRun)) {
+            await db('zticket_lead_automation', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: {
+                ticket_id: ticket.id,
+                numeric_id: ticket.numericId,
+                whatsapp_id: Number(ticket.whatsappId),
+                line_name: ticket.whatsapp?.name || null,
+                contact_name: ticket.contact?.name || null,
+                contact_number: ticket.contact?.number || null,
+                state: 'pending_debounce',
+                first_client_msg_at: firstCliAt,
+                last_client_msg_at: lastCliAt,
+                next_action_at: new Date(decision.waitUntilMs).toISOString(),
+                updated_at: nowIso,
+              },
+            });
+          }
+          continue;
+        }
+
+        if (decision.action === 'handoff') {
+          summary.handedOff++;
+          if (decision.reason === 'mentions_locality' || decision.reason === 'ai_mentions_locality') summary.handedOffLocality++;
+          const handoffTag = decision.rule?.tag_name || null;
+          const rec = {
+            numericId: ticket.numericId,
+            contact: ticket.contact?.name,
+            phone: ticket.contact?.number,
+            action: 'handoff',
+            reason: decision.reason,
+            detail: decision.detail || null,
+            tag: handoffTag,
+            assignTo: shift.userId,
+            ai: aiMeta,
+            cliText: visibleCli.map(m => m.body || '').join(' | ').slice(0, 140),
+          };
+          summary.decisions.push(rec);
+          if (!dryRun) {
+            if (handoffTag) {
+              await zticket(env, `/tickets/${ticket.id}/tags`, {
+                method: 'POST',
+                body: { tagNames: [handoffTag] },
+              }).catch(() => null);
+            }
+            await patchTicketSafe(env, ticket.id, { userId: shift.userId, status: 'open' });
+          }
+          if (db && (!dryRun || persistInDryRun)) {
+            await db('zticket_lead_automation', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: {
+                ticket_id: ticket.id,
+                numeric_id: ticket.numericId,
+                whatsapp_id: Number(ticket.whatsappId),
+                line_name: ticket.whatsapp?.name || null,
+                contact_name: ticket.contact?.name || null,
+                contact_number: ticket.contact?.number || null,
+                state: dryRun ? 'dry_run_preview' : 'handed_off',
+                rule_id: decision.rule?.id || null,
+                product_key: decision.rule?.product_key || null,
+                assigned_user_id: shift.userId,
+                handoff_reason: decision.reason,
+                tag_applied: dryRun ? null : handoffTag,
+                first_client_msg_at: firstCliAt,
+                last_client_msg_at: lastCliAt,
+                dry_run_plan: dryRun ? rec : null,
+                updated_at: nowIso,
+              },
+            });
+          }
+          continue;
+        }
+
+        if (decision.action === 'welcome') {
+          const built = buildWelcomeMessages({
+            rule: decision.rule,
+            matchedSize: decision.matchedSize,
+            shift,
+            quickMessages: qm.items,
+          });
+          const insist1At = nextInsistWindow(nowMs + Number(config.insist1_delay_hours) * 3600000, config);
+          const plan = {
+            numericId: ticket.numericId,
+            contact: ticket.contact?.name,
+            phone: ticket.contact?.number,
+            action: dryRun ? 'dry_run_welcome' : 'welcomed',
+            ruleId: decision.rule.id,
+            matchedSize: decision.matchedSize,
+            shift: shift.mode,
+            signedAs: shift.sellerName || 'Equipo Zono',
+            tag: decision.rule.tag_name,
+            source: built.source,
+            msg1Preview: built.message1.body.slice(0, 140),
+            msg1MediaPath: built.message1.mediaPath,
+            msg2Preview: built.message2.body.slice(0, 140),
+            insist1PlannedAt: new Date(insist1At).toISOString(),
+            cliText: visibleCli.map(m => m.body || '').join(' | ').slice(0, 140),
+          };
+          summary.decisions.push(plan);
+          summary.welcomed++;
+
+          if (!dryRun) {
+            const m1Payload = {
+              body: built.message1.body,
+              clientRequestId: `lead-auto-${ticket.numericId}-w1`,
+              ...(built.message1.mediaPath ? { mediaPath: built.message1.mediaPath, fileName: built.message1.fileName } : {}),
+            };
+            const sent1 = await sendMessageWithAck(env, ticket.id, m1Payload);
+            await sleep(2500);
+            const sent2 = await sendMessageWithAck(env, ticket.id, {
+              body: built.message2.body,
+              clientRequestId: `lead-auto-${ticket.numericId}-w2`,
+            });
+            if (decision.rule.tag_name) {
+              await zticket(env, `/tickets/${ticket.id}/tags`, {
+                method: 'POST',
+                body: { tagNames: [decision.rule.tag_name] },
+              }).catch(() => null);
+            }
+            const botIds = [sent1.id, sent2.id].filter(Boolean);
+            if (db) {
+              await db('zticket_lead_automation', {
+                method: 'POST',
+                prefer: 'resolution=merge-duplicates',
+                body: {
+                  ticket_id: ticket.id,
+                  numeric_id: ticket.numericId,
+                  whatsapp_id: Number(ticket.whatsappId),
+                  line_name: ticket.whatsapp?.name || null,
+                  contact_name: ticket.contact?.name || null,
+                  contact_number: ticket.contact?.number || null,
+                  state: 'welcomed',
+                  rule_id: decision.rule.id,
+                  product_key: decision.rule.product_key,
+                  matched_size: decision.matchedSize,
+                  ad_source_id: decision.adSourceId,
+                  signed_seller_name: shift.sellerName || 'Equipo Zono',
+                  first_client_msg_at: firstCliAt,
+                  last_client_msg_at: lastCliAt,
+                  welcome_sent_at: nowIso,
+                  next_action_at: new Date(insist1At).toISOString(),
+                  bot_message_ids: botIds,
+                  tag_applied: decision.rule.tag_name,
+                  updated_at: nowIso,
+                },
+              });
+            }
+          } else if (db && persistInDryRun) {
+            await db('zticket_lead_automation', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: {
+                ticket_id: ticket.id,
+                numeric_id: ticket.numericId,
+                whatsapp_id: Number(ticket.whatsappId),
+                line_name: ticket.whatsapp?.name || null,
+                contact_name: ticket.contact?.name || null,
+                contact_number: ticket.contact?.number || null,
+                state: 'dry_run_preview',
+                rule_id: decision.rule.id,
+                product_key: decision.rule.product_key,
+                matched_size: decision.matchedSize,
+                signed_seller_name: shift.sellerName || 'Equipo Zono',
+                first_client_msg_at: firstCliAt,
+                last_client_msg_at: lastCliAt,
+                dry_run_plan: plan,
+                updated_at: nowIso,
+              },
+            });
+          }
+        }
+      } catch (err) {
+        summary.errors++;
+        summary.decisions.push({ numericId: ticket.numericId, action: 'error', error: err.message });
+      }
+    }
+
+    // 2. Process active follow-ups (welcomed -> insist1 -> insist2 -> silent auto_close)
+    const activeFollowups = trackedRows.filter(r => ['welcomed', 'insist1_sent', 'insist2_sent'].includes(r.state));
+    for (const row of activeFollowups) {
+      try {
+        const msgRes = await zticket(env, `/tickets/${row.ticket_id}/messages`);
+        if (!msgRes.ok) continue;
+        const messages = msgRes.result?.messages || [];
+        const refSinceMs = Date.parse(row.insist2_sent_at || row.insist1_sent_at || row.welcome_sent_at || row.created_at);
+        const live = inspectTrackedConversation({
+          messages,
+          botMessageIds: row.bot_message_ids || [],
+          sinceMs: refSinceMs,
+        });
+
+        const shift = resolveShift(nowMs, config);
+        if (live.status === 'client_replied') {
+          summary.handedOff++;
+          summary.handedOffReplied++;
+          if (!dryRun) {
+            await patchTicketSafe(env, row.ticket_id, { userId: shift.userId, status: 'open' });
+            if (db) {
+              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+                method: 'PATCH',
+                body: { state: 'handed_off', assigned_user_id: shift.userId, handoff_reason: 'lead_replied', next_action_at: null, updated_at: nowIso },
+              });
+            }
+          }
+          continue;
+        }
+        if (live.status === 'human_intervened') {
+          if (!dryRun && db) {
+            await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+              method: 'PATCH',
+              body: { state: 'skipped_manual', handoff_reason: 'human_intervened', next_action_at: null, updated_at: nowIso },
+            });
+          }
+          continue;
+        }
+
+        const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
+        if (nowMs < dueMs) continue;
+
+        const rule = rulesById.get(row.rule_id) || null;
+        if (row.state === 'welcomed') {
+          if (!isInsistBusinessHours(nowMs, config)) continue;
+          const text = buildInsist1Message({ numericId: row.numeric_id, shift, quickMessages: qm.items });
+          const next2 = nextInsistWindow(nowMs + Number(config.insist2_delay_hours) * 3600000, config);
+          summary.insist1Sent++;
+          if (!dryRun) {
+            const sent = await sendMessageWithAck(env, row.ticket_id, {
+              body: text,
+              clientRequestId: `lead-auto-${row.numeric_id}-i1`,
+            });
+            if (db) {
+              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+                method: 'PATCH',
+                body: {
+                  state: 'insist1_sent',
+                  insist1_sent_at: nowIso,
+                  next_action_at: new Date(next2).toISOString(),
+                  bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),
+                  updated_at: nowIso,
+                },
+              });
+            }
+          }
+        } else if (row.state === 'insist1_sent') {
+          if (!isInsistBusinessHours(nowMs, config)) continue;
+          const i2 = buildInsist2Message({ rule, quickMessages: qm.items });
+          const closeAt = nowMs + Number(config.auto_close_delay_hours) * 3600000;
+          summary.insist2Sent++;
+          if (!dryRun) {
+            const sent = await sendMessageWithAck(env, row.ticket_id, {
+              body: i2.body,
+              clientRequestId: `lead-auto-${row.numeric_id}-i2`,
+              ...(i2.mediaPath ? { mediaPath: i2.mediaPath, fileName: i2.fileName } : {}),
+            });
+            if (db) {
+              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+                method: 'PATCH',
+                body: {
+                  state: 'insist2_sent',
+                  insist2_sent_at: nowIso,
+                  next_action_at: new Date(closeAt).toISOString(),
+                  bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),
+                  updated_at: nowIso,
+                },
+              });
+            }
+          }
+        } else if (row.state === 'insist2_sent') {
+          summary.autoClosed++;
+          if (!dryRun) {
+            await patchTicketSafe(env, row.ticket_id, { status: 'closed' });
+            if (config.auto_close_tag) {
+              await zticket(env, `/tickets/${row.ticket_id}/tags`, {
+                method: 'POST',
+                body: { tagNames: [config.auto_close_tag] },
+              }).catch(() => null);
+            }
+            if (db) {
+              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+                method: 'PATCH',
+                body: { state: 'auto_closed', closed_at: nowIso, next_action_at: null, updated_at: nowIso },
+              });
+            }
+          }
+        }
+      } catch (err) {
+        summary.errors++;
+        summary.decisions.push({ numericId: row.numeric_id, action: 'followup_error', error: err.message });
+      }
+    }
+
+    if (db && runId) {
+      await db(`zticket_lead_runs?id=eq.${encodeURIComponent(runId)}`, {
+        method: 'PATCH',
+        body: { status: 'completed', finished_at: new Date().toISOString(), summary },
+      });
+    }
+    return summary;
+  } catch (err) {
+    if (db && runId) {
+      await db(`zticket_lead_runs?id=eq.${encodeURIComponent(runId)}`, {
+        method: 'PATCH',
+        body: { status: 'failed', finished_at: new Date().toISOString(), last_error: String(err.message).slice(0, 300) },
+      }).catch(() => null);
+    }
+    throw err;
+  }
+}
+
+export default {
+  async scheduled(_event, env) {
+    await runCycle(env, { includeOpenInDryRun: true });
+  },
+  async fetch(request, env) {
+    if (!env.CONTROL_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.CONTROL_TOKEN) {
+      return new Response(null, { status: 404 });
+    }
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === '/status' && request.method === 'GET') {
+        const db = createDb(env);
+        const [config, rules, runs, recent] = await Promise.all([
+          db('zticket_lead_config?id=eq.true'),
+          db('zticket_lead_rules?order=priority.asc'),
+          db('zticket_lead_runs?order=started_at.desc&limit=10'),
+          db('zticket_lead_automation?order=updated_at.desc&limit=20'),
+        ]);
+        return Response.json({ config: config?.[0] || null, rules, runs, recent });
+      }
+      if (url.pathname === '/preview' && request.method === 'POST') {
+        const includeOpen = url.searchParams.get('includeOpen') === 'true';
+        return Response.json(await runCycle(env, { dryRunOverride: true, includeOpenInDryRun: includeOpen, persistInDryRun: false }));
+      }
+      if (url.pathname === '/run' && request.method === 'POST') {
+        return Response.json(await runCycle(env));
+      }
+      if (url.pathname === '/report' && request.method === 'POST') {
+        const summary = await runCycle(env, { dryRunOverride: true, persistInDryRun: false });
+        const text = formatDailyReport(summary);
+        if (env.TELEGRAM_TOKEN && url.searchParams.get('send') === 'true') {
+          await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: REPORT_GROUP, text, link_preview_options: { is_disabled: true } }),
+          });
+        }
+        return Response.json({ text, summary });
+      }
+    } catch (err) {
+      return Response.json({ error: err.message }, { status: 500 });
+    }
+    return new Response(null, { status: 404 });
+  },
+};

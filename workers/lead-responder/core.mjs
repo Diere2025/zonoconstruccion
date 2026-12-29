@@ -1,0 +1,447 @@
+// Pure decision, scheduling and message-building logic for ZTicket automated lead responder.
+export const TIME_ZONE = 'America/Argentina/Buenos_Aires';
+
+export const DEFAULT_CONFIG = {
+  enabled: false,
+  dry_run: true,
+  enabled_whatsapp_ids: [4],
+  debounce_seconds: 30,
+  insist1_delay_hours: 4,
+  insist2_delay_hours: 28,
+  auto_close_delay_hours: 24,
+  jazmin_user_id: 3,
+  ludmila_user_id: 4,
+  shift_cutoff_minute: 17 * 60 + 30, // 17:30 AR
+  night_start_minute: 22 * 60,       // 22:00 AR
+  day_start_minute: 8 * 60,          // 08:00 AR
+  insist_start_minute: 8 * 60 + 30,  // 08:30 AR
+  insist_end_minute: 20 * 60 + 30,   // 20:30 AR
+  auto_close_tag: 'Sin respuesta auto',
+  ai_enabled: true,
+  ai_model: 'gemini-3.5-flash-lite',
+  ai_min_confidence: 0.85,
+};
+
+const localPartsFmt = new Intl.DateTimeFormat('en-GB', {
+  timeZone: TIME_ZONE,
+  weekday: 'short',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+const WEEKDAY_MAP = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+export function getLocalParts(ms = Date.now()) {
+  const parts = Object.fromEntries(localPartsFmt.formatToParts(new Date(ms)).map(p => [p.type, p.value]));
+  const hour = Number(parts.hour);
+  const minute = Number(parts.minute);
+  return {
+    weekday: WEEKDAY_MAP[parts.weekday] ?? 0,
+    year: Number(parts.year),
+    month: Number(parts.month),
+    day: Number(parts.day),
+    hour,
+    minute,
+    minuteOfDay: hour * 60 + minute,
+    dateLabel: `${parts.day}/${parts.month}/${parts.year}`,
+    stamp: `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`,
+  };
+}
+
+export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG) {
+  const c = { ...DEFAULT_CONFIG, ...cfg };
+  const p = getLocalParts(nowMs);
+  if (p.weekday === 0) {
+    return { mode: 'team', sellerName: null, userId: c.jazmin_user_id, isPersonal: false };
+  }
+  if (p.minuteOfDay >= c.day_start_minute && p.minuteOfDay < c.shift_cutoff_minute) {
+    return { mode: 'jazmin', sellerName: 'Jazmín', userId: c.jazmin_user_id, isPersonal: true };
+  }
+  if (p.minuteOfDay >= c.shift_cutoff_minute && p.minuteOfDay < c.night_start_minute) {
+    return { mode: 'ludmila', sellerName: 'Ludmila', userId: c.ludmila_user_id, isPersonal: true };
+  }
+  return { mode: 'team', sellerName: null, userId: c.jazmin_user_id, isPersonal: false };
+}
+
+export function isInsistBusinessHours(nowMs = Date.now(), cfg = DEFAULT_CONFIG) {
+  const c = { ...DEFAULT_CONFIG, ...cfg };
+  const p = getLocalParts(nowMs);
+  if (p.weekday === 0) return false;
+  return p.minuteOfDay >= c.insist_start_minute && p.minuteOfDay < c.insist_end_minute;
+}
+
+// Shifts a target UTC timestamp forward into the next valid Mon-Sat business-hours window (AR).
+export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG) {
+  const c = { ...DEFAULT_CONFIG, ...cfg };
+  let cursor = targetMs;
+  for (let guard = 0; guard < 10; guard++) {
+    const p = getLocalParts(cursor);
+    if (p.weekday === 0) {
+      // Jump to Monday at insist_start_minute + 30 min (09:00 AR)
+      const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute + 30;
+      cursor += remainingMin * 60000;
+      continue;
+    }
+    if (p.minuteOfDay < c.insist_start_minute) {
+      cursor += (c.insist_start_minute - p.minuteOfDay) * 60000;
+      return cursor;
+    }
+    if (p.minuteOfDay >= c.insist_end_minute) {
+      // Jump to next day at insist_start_minute + 30 min (09:00 AR)
+      const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute + 30;
+      cursor += remainingMin * 60000;
+      continue;
+    }
+    return cursor;
+  }
+  return cursor;
+}
+
+const KNOWN_AD_BOILERPLATE_PATTERNS = [
+  /¡?hola!\s*quiero\s+consultar\s+precios\s+y\s+env[ií]o\s+de\s+los\s+termotanques\s+el[eé]ctricos\s+will\.?\s*🚿?/gi,
+  /¡?hola!\s*(?:necesito|quiero)\s+consultar\s+por\s+(?:un\s+termotanque|los\s+termotanques)\s+cooper(?:\s+(?:con\s+entrega|y\s+env[ií]os?)\s+en\s+el\s+d[ií]a)?\.?\s*⚡?/gi,
+  /¡?hola!\s*quiero\s+consultar\s+por\s+el\s+combo\s+biofort\s+500l(?:\s+de\s+\$[\d.]+)?\.?\s*🌱?/gi,
+  /¡?hola!\s*quiero\s+info\s+de\s+las\s+promos\s+del\s+aquafort\s+500l\s+beige\s*\+\s*base\s+mallada\.?/gi,
+  /hola!\s*vi\s+la\s+promo\s+kit\s+anti-cortes:\s*cisterna\s+500l\.?/gi,
+  /link:\s*https?:\/\/\S+/gi,
+];
+
+export function stripAdBoilerplate(text) {
+  let out = String(text || '');
+  for (const re of KNOWN_AD_BOILERPLATE_PATTERNS) {
+    out = out.replace(re, ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+const LOCALITY_PHRASE_RE = /\b(?:soy\s+de|vivo\s+en|estoy\s+en|para\s+(?:la\s+)?zona\s+de|zona\s+(?:norte|sur|oeste|este)|llegan\s+a|env[ií]an?\s+a|env[ií]os?\s+a|entregan?\s+en|entrega\s+en|mandan\s+a|despachan\s+a|c[oó]digo\s+postal|cp\s*\d{4}|partido\s+de\s+la\s+costa)\b/i;
+
+const KNOWN_PLACES_RE = /\b(?:caba|capital\s+federal|gba|buenos\s+aires|bs\s*as|mor[oó]n|castelar|haedo|ramos\s+mej[ií]a|ituzaing[oó]|merlo|moreno|paso\s+del\s+rey|san\s+miguel|mu[ñn]iz|bella\s+vista|jos[eé]\s+c\.?\s*paz|malvinas\s+argentinas|los\s+polvorines|polvorines|tortuguitas|grand\s+bourg|pilar|escobar|gar[ií]n|maschwitz|tigre|pacheco|don\s+torcuato|san\s+fernando|san\s+isidro|mart[ií]nez|vicente\s+l[oó]pez|olivos|munro|san\s+mart[ií]n|villa\s+ballester|ballester|caseros|ciudadela|tres\s+de\s+febrero|hurlingham|la\s+matanza|san\s+justo|laferrere|gonz[aá]lez\s+cat[aá]n|cat[aá]n|isidro\s+casanova|virrey\s+del\s+pino|tapiales|aldo\s+bonzi|lomas\s+de\s+zamora|banfield|temperley|lan[uú]s|avellaneda|quilmes|bernal|ezpeleta|berazategui|florencio\s+varela|varela|almirante\s+brown|adrogu[eé]|burzaco|longchamps|claypole|glew|ezeiza|canning|monte\s+grande|esteban\s+echeverr[ií]a|trist[aá]n\s+su[aá]rez|ca[ñn]uelas|san\s+vicente|alejandro\s+korn|guernica|la\s+plata|berisso|ensenada|city\s+bell|villa\s+elisa|los\s+hornos|lisandro\s+olmos|abasto|campana|z[aá]rate|luj[aá]n|general\s+rodr[ií]guez|rodr[ií]guez|mercedes|marcos\s+paz|mar\s+del\s+plata|necochea|bah[ií]a\s+blanca|tandil|olavarr[ií]a|pinamar|villa\s+gesell|c[oó]rdoba|rosario|santa\s+fe|mendoza|tucum[aá]n|salta|jujuy|neuqu[eé]n|bariloche|r[ií]o\s+negro|chubut|tierra\s+del\s+fuego|ushuaia|misiones|corrientes|chaco|entre\s+r[ií]os|san\s+juan|san\s+luis|la\s+pampa|la\s+rioja|catamarca|formosa|santiago\s+del\s+estero|caballito|palermo|belgrano|n[uú][ñn]ez|barracas|recoleta|almagro|villa\s+urquiza|devoto|mataderos|liniers|lugano|pompeya|boedo|chacarita|colegiales|saavedra|flores|floresta)\b/i;
+
+// Street address like "Finochietto 990" or "Av Rivadavia 4500", excluding prices/liters/models
+const STREET_ADDRESS_RE = /\b(?:av\.?\s+|calle\s+)?(?!de\b|el\b|la\b|los\b|las\b|por\b|para\b|hasta\b|un\b|uno\b|con\b|sin\b|en\b|es\b|son\b|del\b|will\b|cooper\b|universal\b|biofort\b|aquafort\b|tu\b|tue\b|termo\w*\b|litros?\b|lts?\b|cuotas?\b)[a-záéíóúñ]{4,}\s+\d{3,5}\b(?!(?:\s*(?:l\b|lt|litro|pesos|mil|w\b|watt)))/i;
+
+export function mentionsLocalityOrAddress(rawText) {
+  const extra = stripAdBoilerplate(rawText);
+  if (!extra) return { matched: false, detail: null };
+  const phrase = extra.match(LOCALITY_PHRASE_RE);
+  if (phrase) return { matched: true, detail: `frase:${phrase[0]}` };
+  const place = extra.match(KNOWN_PLACES_RE);
+  if (place) return { matched: true, detail: `lugar:${place[0]}` };
+  const addr = extra.match(STREET_ADDRESS_RE);
+  if (addr) return { matched: true, detail: `direccion:${addr[0]}` };
+  return { matched: false, detail: null };
+}
+
+const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+100|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor)\b/i;
+
+const WILL_PRICES = {
+  '25': { price: '$229.000', extra: 'ideal para 1 a 2 personas, mide 45 × 37 cm' },
+  '50': { price: '$249.900', extra: 'ideal para 2 a 3 personas, doble conexión superior o inferior' },
+  '80': { price: '$284.900', extra: 'ideal para 3 a 4 personas, doble conexión superior o inferior' },
+  '100': { price: '$309.900', extra: 'ideal para 4 a 5 personas, doble conexión superior o inferior' },
+};
+
+const BIGAS_PRICES = {
+  '55': { price: '$319.000', model: 'TU55' },
+  '80': { price: '$345.000', model: 'TU80' },
+};
+
+export function extractRequestedCapacity(rawText, productKey) {
+  const extra = stripAdBoilerplate(rawText);
+  if (!extra) return { capacity: null, unsupported: false };
+
+  // Special case: "El de 229000 cual es" -> 25L
+  if (productKey === 'will_cooper' && /\b229\.?000\b/.test(extra)) {
+    return { capacity: '25', unsupported: false };
+  }
+
+  const matches = [...extra.matchAll(/\b(\d{2,3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
+    .map(m => m[1])
+    .filter(n => {
+      const v = Number(n);
+      return v >= 15 && v <= 200;
+    });
+
+  if (!matches.length) return { capacity: null, unsupported: false };
+  const unique = [...new Set(matches)];
+
+  if (productKey === 'will_cooper') {
+    const supported = unique.filter(c => WILL_PRICES[c]);
+    const unsupported = unique.filter(c => !WILL_PRICES[c]);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: supported.join('/'), unsupported: false };
+  }
+
+  if (productKey === 'universal_bigas') {
+    const supported = unique.filter(c => BIGAS_PRICES[c]);
+    const unsupported = unique.filter(c => !BIGAS_PRICES[c]);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: supported.join('/'), unsupported: false };
+  }
+
+  return { capacity: null, unsupported: false };
+}
+
+export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), config = DEFAULT_CONFIG }) {
+  const c = { ...DEFAULT_CONFIG, ...config };
+  if (!ticket || ticket.isGroup) return { action: 'skip', reason: 'group_or_invalid' };
+  if (!ticket.whatsapp?.active || ticket.whatsapp?.status !== 'CONNECTED') {
+    return { action: 'skip', reason: 'line_inactive_or_disconnected' };
+  }
+  if (Array.isArray(c.enabled_whatsapp_ids) && c.enabled_whatsapp_ids.length && !c.enabled_whatsapp_ids.includes(Number(ticket.whatsappId))) {
+    return { action: 'skip', reason: 'line_not_enabled' };
+  }
+
+  const allTags = [...(ticket.tags || []), ...(ticket.contact?.tags || [])]
+    .map(t => String(t?.name || t || '').trim().toLowerCase());
+  if (allTags.some(t => t === 'cliente' || t === 'reclamos' || t === 'nuevo cliente')) {
+    return { action: 'handoff', reason: 'existing_customer_or_claim' };
+  }
+
+  const visible = (messages || []).filter(m => !m.isDeleted && !m.isNote);
+  const fromMe = visible.filter(m => m.fromMe);
+  if (fromMe.length > 0) {
+    return { action: 'skip', reason: 'already_has_outgoing_messages' };
+  }
+
+  const fromCli = visible.filter(m => !m.fromMe);
+  if (fromCli.length === 0) {
+    return { action: 'skip', reason: 'no_client_messages' };
+  }
+
+  const lastCliAt = Date.parse(fromCli[fromCli.length - 1].createdAt);
+  if (Number.isFinite(lastCliAt) && (nowMs - lastCliAt) < c.debounce_seconds * 1000) {
+    return { action: 'wait_debounce', reason: 'debounce_active', waitUntilMs: lastCliAt + c.debounce_seconds * 1000 };
+  }
+
+  const hasAudio = fromCli.some(m => /audio|ptt/i.test(m.mediaType || ''));
+  const combinedText = fromCli.map(m => String(m.body || '').trim()).filter(Boolean).join(' | ');
+  const adReferral = fromCli.find(m => m.adReferral?.sourceId || m.adReferral?.title)?.adReferral || null;
+
+  if (!combinedText && !adReferral) {
+    return { action: 'handoff', reason: hasAudio ? 'audio_only' : 'media_without_text' };
+  }
+  if (hasAudio) {
+    return { action: 'handoff', reason: 'contains_audio' };
+  }
+
+  // Strict locality / address rule: hand off to human so shipping is answered with 100% accuracy
+  const loc = mentionsLocalityOrAddress(combinedText);
+  if (loc.matched) {
+    // Still identify product rule (if clear) so we can tag the ticket before handoff!
+    const activeRules = (rules || [])
+      .filter(r => r.enabled)
+      .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)))
+      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+    const haystack = [combinedText, adReferral?.title || '', adReferral?.body || ''].join(' ');
+    const tagRule = activeRules.find(r =>
+      (adReferral?.sourceId && Array.isArray(r.ad_source_ids) && r.ad_source_ids.includes(String(adReferral.sourceId))) ||
+      (Array.isArray(r.trigger_patterns) && r.trigger_patterns.some(pat => new RegExp(pat, 'i').test(haystack)))
+    ) || null;
+    return { action: 'handoff', reason: 'mentions_locality', detail: loc.detail, rule: tagRule };
+  }
+
+  // Complex, off-catalog or store-location questions -> human
+  const extraText = stripAdBoilerplate(combinedText);
+  if (extraText && MANUAL_QUERY_RE.test(extraText)) {
+    return { action: 'handoff', reason: 'manual_query', detail: extraText.slice(0, 120) };
+  }
+
+  // Match against ordered enabled rules
+  const activeRules = (rules || [])
+    .filter(r => r.enabled)
+    .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)))
+    .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+
+  let matchedRule = null;
+  for (const rule of activeRules) {
+    if (adReferral?.sourceId && Array.isArray(rule.ad_source_ids) && rule.ad_source_ids.includes(String(adReferral.sourceId))) {
+      matchedRule = rule;
+      break;
+    }
+    const patterns = Array.isArray(rule.trigger_patterns) ? rule.trigger_patterns : [];
+    const haystack = [combinedText, adReferral?.title || '', adReferral?.body || ''].join(' ');
+    if (patterns.some(pat => new RegExp(pat, 'i').test(haystack))) {
+      matchedRule = rule;
+      break;
+    }
+  }
+
+  if (!matchedRule) {
+    return { action: 'handoff', reason: 'unmatched_query', detail: combinedText.slice(0, 120), needsAiReview: true, extraText };
+  }
+
+  const cap = extractRequestedCapacity(combinedText, matchedRule.product_key);
+  if (cap.unsupported) {
+    return { action: 'handoff', reason: 'unsupported_capacity', detail: cap.requested, rule: matchedRule };
+  }
+
+  return {
+    action: 'welcome',
+    rule: matchedRule,
+    matchedSize: cap.capacity,
+    adSourceId: adReferral?.sourceId || null,
+    hasExtraText: Boolean(extraText),
+    extraText,
+  };
+}
+
+function findQuickMessage(quickMessages, shortcut) {
+  if (!shortcut || !Array.isArray(quickMessages)) return null;
+  const norm = String(shortcut).replace(/^\/+/, '').trim().toLowerCase();
+  return quickMessages.find(q => String(q.shortcut || '').replace(/^\/+/, '').trim().toLowerCase() === norm) || null;
+}
+
+function buildDirectCapacityLeadIn(productKey, matchedSize) {
+  if (!matchedSize) return '¡Hola! 👋 Te paso toda la info y los precios vigentes:';
+  const sizes = matchedSize.split('/').filter(Boolean);
+
+  if (productKey === 'will_cooper') {
+    if (sizes.length === 1 && WILL_PRICES[sizes[0]]) {
+      const s = sizes[0];
+      const info = WILL_PRICES[s];
+      return `¡Hola! 👋 El *Termotanque Eléctrico Will (antes Cooper) de ${s} Litros* está *${info.price}* de contado contra entrega (${info.extra}). Te paso la ficha completa:`;
+    }
+    const parts = sizes.filter(s => WILL_PRICES[s]).map(s => `*${s}L: ${WILL_PRICES[s].price}*`);
+    if (parts.length) {
+      return `¡Hola! 👋 En *Termotanque Eléctrico Will (antes Cooper)* los valores de contado contra entrega son ${parts.join(' y ')}. Te paso la ficha completa:`;
+    }
+  }
+
+  if (productKey === 'universal_bigas') {
+    if (sizes.length === 1 && BIGAS_PRICES[sizes[0]]) {
+      const s = sizes[0];
+      const info = BIGAS_PRICES[s];
+      return `¡Hola! 👋 El *Termotanque a Gas Universal BIGAS de ${s} Litros (${info.model})* está *${info.price}* _(5% OFF incluido, de contado contra entrega, apto gas natural o envasado)_. Te paso la ficha completa:`;
+    }
+    const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s}L: ${BIGAS_PRICES[s].price}*`);
+    if (parts.length) {
+      return `¡Hola! 👋 En *Termotanque a Gas Universal BIGAS* los valores de contado son ${parts.join(' y ')} _(5% OFF incluido)_. Te paso la ficha completa:`;
+    }
+  }
+
+  return '¡Hola! 👋 Te paso toda la info y los precios vigentes:';
+}
+
+export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages = [] }) {
+  const productQm = findQuickMessage(quickMessages, rule.quick_message_shortcut);
+  const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
+  const enviosQm = findQuickMessage(quickMessages, 'Envios1');
+
+  const productBody = (productQm?.message || rule.fallback_body || '').trim();
+  const productMediaPath = productQm?.mediaPath || rule.fallback_media_path || null;
+  const productFileName = productQm?.mediaName || rule.fallback_file_name || null;
+
+  const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize);
+  const msg1Body = `${leadIn}\n\n${productBody}`.trim();
+
+  let msg2Body;
+  let msg2Source;
+  if (saludoEnvioQm?.message && shift.isPersonal) {
+    msg2Body = saludoEnvioQm.message
+      .replace(/\{\{\s*userName\s*\}\}/gi, shift.sellerName)
+      .trim();
+    msg2Source = `quick_message:/${String(saludoEnvioQm.shortcut || 'saludoenvio').replace(/^\/+/, '')}`;
+  } else {
+    const introLine = shift.isPersonal
+      ? `¡Mi nombre es *${shift.sellerName}* de Zono Construcción! 😊\n_Estoy acá para asesorarte en lo que necesites._`
+      : '¡Somos el equipo de *Zono Construcción*! 😊\n_Estamos para asesorarte en lo que necesites._';
+
+    const paymentLine = '💳 *Medios de Pago:* Aceptamos Efectivo, Transferencia y Tarjetas Bancarias (3 o 6 cuotas).';
+    const enviosBlock = (enviosQm?.message || '').trim() ||
+      'Tenemos *envío gratis* en casi todas las localidades 🚚\n\nComentame de qué localidad sos, así chequeo qué días vamos y te confirmo si entra sin cargo👇';
+
+    msg2Body = [introLine, paymentLine, enviosBlock].join('\n\n');
+    msg2Source = enviosQm ? 'template+quick_message:/Envios1' : 'template_fallback';
+  }
+
+  return {
+    source: productQm ? `quick_message:/${String(productQm.shortcut || '').replace(/^\/+/, '')}` : 'rule_fallback',
+    msg2Source,
+    message1: {
+      body: msg1Body,
+      mediaPath: productMediaPath,
+      fileName: productFileName,
+    },
+    message2: {
+      body: msg2Body,
+    },
+  };
+}
+
+export function resolveSpintax(text, seed = 0) {
+  let step = Math.abs(Number(seed) || 0);
+  return String(text || '').replace(/\{([^{}]+)\}/g, (_m, group) => {
+    const opts = group.split('|').map(s => s.trim()).filter(Boolean);
+    if (!opts.length) return '';
+    const pick = opts[step % opts.length];
+    step += 7;
+    return pick;
+  });
+}
+
+const INSIST1_VARIANTS = [
+  '¡Hola! ¿Tuviste oportunidad de ver la propuesta?\n\nSi me comentás de qué localidad sos, te confirmo si tenés *envío gratis* y qué días pasamos 🚚',
+  '¡Buenas! Paso por acá para ver si pudiste mirar la info.\n\n¿Te quedó alguna duda puntual o querés que chequeemos envío sin cargo a tu localidad? 👇',
+  '¡Hola nuevamente! ¿Pudiste ver los precios que te pasé?\n\nDecime de qué localidad sos y te confirmo si entra con *envío gratis* 🚚',
+];
+
+export function buildInsist1Message({ numericId, shift, quickMessages = [] }) {
+  const qm = findQuickMessage(quickMessages, 'Insistencia1');
+  if (qm?.message) {
+    const expanded = resolveSpintax(qm.message, numericId).replace(/\{\{\s*userName\s*\}\}/gi, shift?.sellerName || 'Zono Construcción');
+    return expanded.trim();
+  }
+  const idx = Math.abs(Number(numericId) || 0) % INSIST1_VARIANTS.length;
+  const text = INSIST1_VARIANTS[idx];
+  if (shift?.isPersonal && idx === 0) {
+    return `¡Hola! Te habla *${shift.sellerName}* de Zono Construcción 😊 ¿Tuviste oportunidad de ver la propuesta?\n\nSi me comentás de qué localidad sos, te confirmo si tenés *envío gratis* y qué días pasamos 🚚`;
+  }
+  return text;
+}
+
+export function buildInsist2Message({ rule, quickMessages = [] }) {
+  const qm = findQuickMessage(quickMessages, rule?.insist2_quick_message_shortcut);
+  const rawBody = (qm?.message || rule?.insist2_body || '¡Hola de nuevo! 😊 Cualquier duda con medidas, instalación o entrega, acá estamos para ayudarte. Recordá que abonás al recibir (sin seña).').trim();
+  const body = qm?.message
+    ? `¡Hola de nuevo! 😊 Te dejo a mano las medidas por si estabas midiendo el lugar:\n\n${rawBody}\n\nRecordá que *abonás recién al recibir en tu domicilio (sin señas)* 🚚 Cualquier duda acá estoy 👇`
+    : rawBody;
+  const mediaPath = qm?.mediaPath || rule?.insist2_media_path || null;
+  const fileName = qm?.mediaName || rule?.insist2_file_name || null;
+  return { body, mediaPath, fileName };
+}
+
+// Inspects live messages of an already-tracked ticket to detect client reply or human intervention.
+export function inspectTrackedConversation({ messages, botMessageIds = [], sinceMs }) {
+  const botSet = new Set(botMessageIds || []);
+  const visible = (messages || []).filter(m => !m.isDeleted && !m.isNote);
+
+  const clientReplied = visible.some(m => !m.fromMe && Date.parse(m.createdAt) > sinceMs);
+  if (clientReplied) return { status: 'client_replied' };
+
+  const humanIntervened = visible.some(m => m.fromMe && !botSet.has(m.id));
+  if (humanIntervened) return { status: 'human_intervened' };
+
+  return { status: 'silent' };
+}
+
+export function formatDailyReport(summary, nowMs = Date.now()) {
+  const { stamp } = getLocalParts(nowMs);
+  const modeLabel = summary.dryRun ? 'MODO SOMBRA (dry-run)' : 'EN VIVO';
+  return [
+    `🤖 Automatización Leads ZTicket · ${stamp}`,
+    `Modo: ${modeLabel}`,
+    `• Evaluados: ${summary.scanned}`,
+    `• Bienvenidas (2 msgs): ${summary.welcomed}`,
+    `• Insistencia 1: ${summary.insist1Sent}`,
+    `• Insistencia 2 (valor): ${summary.insist2Sent}`,
+    `• Derivados a asesor: ${summary.handedOff} (localidad: ${summary.handedOffLocality || 0}, respondieron: ${summary.handedOffReplied || 0})`,
+    `• Auto-cerrados sin respuesta: ${summary.autoClosed}`,
+    `• En espera debounce: ${summary.waitingDebounce} · Errores: ${summary.errors}`,
+  ].join('\n');
+}

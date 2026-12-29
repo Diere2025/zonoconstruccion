@@ -1,0 +1,371 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  DEFAULT_CONFIG,
+  buildInsist1Message,
+  buildInsist2Message,
+  buildWelcomeMessages,
+  classifyLead,
+  inspectTrackedConversation,
+  isInsistBusinessHours,
+  mentionsLocalityOrAddress,
+  nextInsistWindow,
+  resolveShift,
+} from '../workers/lead-responder/core.mjs';
+import { runCycle } from '../workers/lead-responder/index.mjs';
+
+const RULES = [
+  {
+    id: 'universal_bigas_8386',
+    enabled: true,
+    priority: 5,
+    whatsapp_ids: [4],
+    product_key: 'universal_bigas',
+    quick_message_shortcut: 'universalbigas',
+    ad_source_ids: [],
+    trigger_patterns: ['\\ba\\s*gas\\b', '\\bgas\\s+natural\\b', '\\bbigas\\b'],
+    tag_name: 'Linea Termotanque',
+    fallback_media_path: '1797878373483.jpeg',
+    fallback_file_name: 'termotanque-universal-bigas.jpeg',
+    fallback_body: 'Ficha Universal BIGAS 55L $319.000 / 80L $345.000',
+    insist2_body: 'Recordatorio Universal BIGAS contra entrega',
+  },
+  {
+    id: 'will_electrico_8386',
+    enabled: true,
+    priority: 10,
+    whatsapp_ids: [4],
+    product_key: 'will_cooper',
+    quick_message_shortcut: 'will',
+    ad_source_ids: ['120247950599640258'],
+    trigger_patterns: ['termotanques?\\s+el[eé]ctricos?\\s+will', 'termotanque\\s+cooper'],
+    tag_name: 'Linea Termotanque',
+    fallback_media_path: '1797954577592.jpeg',
+    fallback_file_name: 'termotanque-will.jpeg',
+    fallback_body: 'Ficha WILL 25L $229.000 / 50L $249.900 / 80L $284.900 / 100L $309.900',
+    insist2_media_path: '1797951963058.jpeg',
+    insist2_file_name: 'medidas-will.jpeg',
+    insist2_body: 'Medidas WILL 25L/50L/80L/100L + contra entrega sin seña',
+  },
+];
+
+function mkTicket(overrides = {}) {
+  return {
+    id: '11111111-1111-1111-1111-111111111111',
+    numericId: 33001,
+    status: 'pending',
+    isGroup: false,
+    userId: null,
+    whatsappId: 4,
+    whatsapp: { id: 4, name: 'Linea 8386', active: true, status: 'CONNECTED' },
+    tags: [],
+    contact: { id: '1', name: 'Juan', number: '5491155551111', tags: [] },
+    createdAt: '2026-12-29T13:00:00.000Z',
+    updatedAt: '2026-12-29T13:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('resolveShift assigns Jazmin until 17:30 AR, Ludmila 17:30-22:00 AR, and team overnight/Sundays', () => {
+  // Tuesday 29/12/2026 17:29 AR = 20:29Z -> Jazmin
+  const s1 = resolveShift(Date.parse('2026-12-29T20:29:00Z'));
+  assert.equal(s1.mode, 'jazmin');
+  assert.equal(s1.sellerName, 'Jazmín');
+  assert.equal(s1.userId, 3);
+
+  // Tuesday 29/12/2026 17:30 AR = 20:30Z -> Ludmila
+  const s2 = resolveShift(Date.parse('2026-12-29T20:30:00Z'));
+  assert.equal(s2.mode, 'ludmila');
+  assert.equal(s2.sellerName, 'Ludmila');
+  assert.equal(s2.userId, 4);
+
+  // Tuesday 29/12/2026 22:15 AR = 2026-12-30T01:15Z -> team (neutral signature)
+  const s3 = resolveShift(Date.parse('2026-12-30T01:15:00Z'));
+  assert.equal(s3.mode, 'team');
+  assert.equal(s3.isPersonal, false);
+
+  // Sunday 27/12/2026 14:00 AR = 17:00Z -> team
+  const s4 = resolveShift(Date.parse('2026-12-27T17:00:00Z'));
+  assert.equal(s4.mode, 'team');
+  assert.equal(isInsistBusinessHours(Date.parse('2026-12-27T17:00:00Z')), false);
+});
+
+test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 08:30-20:30 AR', () => {
+  // Tuesday 21:00 AR (2026-12-30T00:00Z) -> Wednesday 09:00 AR (2026-12-30T12:00Z)
+  const shifted = nextInsistWindow(Date.parse('2026-12-30T00:00:00Z'));
+  assert.equal(isInsistBusinessHours(shifted), true);
+  assert.equal(new Date(shifted).toISOString(), '2026-12-30T12:00:00.000Z');
+
+  // Saturday 21:00 AR (2026-12-27T00:00Z) -> skips Sunday -> Monday 09:00 AR (2026-12-28T12:00Z)
+  const skipSun = nextInsistWindow(Date.parse('2026-12-27T00:00:00Z'));
+  assert.equal(isInsistBusinessHours(skipSun), true);
+  assert.equal(new Date(skipSun).toISOString(), '2026-12-28T12:00:00.000Z');
+});
+
+test('mentionsLocalityOrAddress catches localities/addresses while ignoring ad trigger boilerplate', () => {
+  assert.equal(mentionsLocalityOrAddress('¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿').matched, false);
+  assert.equal(mentionsLocalityOrAddress('¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿 | De 50 litros').matched, false);
+  assert.equal(mentionsLocalityOrAddress('¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿 vivo en Ezeiza').matched, true);
+  assert.equal(mentionsLocalityOrAddress('Soy de Morón').matched, true);
+  assert.equal(mentionsLocalityOrAddress('sería entrada superior 80 litros y saber entrega en Finochietto 990 caba').matched, true);
+  assert.equal(mentionsLocalityOrAddress('hacen envíos al partido de la costa').matched, true);
+});
+
+test('classifyLead enforces debounce, locality handoff, capacity specificity, gas override and customer protection', () => {
+  const now = Date.parse('2026-12-29T14:00:00Z');
+  const older = '2026-12-29T13:58:00Z';
+  const fresh = '2026-12-29T13:59:50Z';
+
+  // 1. Debounce (< 30s)
+  const deb = classifyLead({
+    ticket: mkTicket(),
+    messages: [{ id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: fresh }],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(deb.action, 'wait_debounce');
+
+  // 2. Pure WILL trigger -> welcome
+  const pure = classifyLead({
+    ticket: mkTicket(),
+    messages: [{ id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older }],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(pure.action, 'welcome');
+  assert.equal(pure.rule.id, 'will_electrico_8386');
+  assert.equal(pure.matchedSize, null);
+
+  // 3. WILL + 50L -> welcome with matchedSize=50
+  const sized = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: false, body: 'Precio del de 50 litros por favor', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(sized.action, 'welcome');
+  assert.equal(sized.matchedSize, '50');
+
+  // 4. WILL + 120L (unsupported capacity) -> handoff
+  const unsup = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: false, body: 'Tenés de 120 litros?', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(unsup.action, 'handoff');
+  assert.equal(unsup.reason, 'unsupported_capacity');
+
+  // 5. WILL ad + "a gas 80 litros" -> matches Universal BIGAS instead of WILL electric!
+  const gas = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: false, body: 'cuanto estan los termotanques a gas de 80 litros', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(gas.action, 'welcome');
+  assert.equal(gas.rule.id, 'universal_bigas_8386');
+  assert.equal(gas.matchedSize, '80');
+
+  // 6. Mentions locality -> handoff (do NOT auto-reply shipping)
+  const loc = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: false, body: 'Soy de Tigre', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(loc.action, 'handoff');
+  assert.equal(loc.reason, 'mentions_locality');
+
+  // 6b. Store location question ("De donde son") -> handoff
+  const storeLoc = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: false, body: 'De donde son', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(storeLoc.action, 'handoff');
+  assert.equal(storeLoc.reason, 'manual_query');
+
+  // 7. Existing Cliente tag -> handoff
+  const cust = classifyLead({
+    ticket: mkTicket({ tags: [{ name: 'Cliente' }] }),
+    messages: [{ id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older }],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(cust.action, 'handoff');
+  assert.equal(cust.reason, 'existing_customer_or_claim');
+
+  // 8. Already has outgoing message -> skip
+  const already = classifyLead({
+    ticket: mkTicket(),
+    messages: [
+      { id: '1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: older },
+      { id: '2', fromMe: true, body: 'Hola!', createdAt: older },
+    ],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(already.action, 'skip');
+});
+
+test('buildWelcomeMessages builds 2-message format using live quick messages when available and personal shift signature', () => {
+  const built = buildWelcomeMessages({
+    rule: RULES[1],
+    matchedSize: '80',
+    shift: { mode: 'ludmila', sellerName: 'Ludmila', userId: 4, isPersonal: true },
+    quickMessages: [
+      { shortcut: '/will', message: 'FICHA LIVE DESDE ZTICKET', mediaPath: 'live-will.jpeg', mediaName: 'live-will.jpeg' },
+      { shortcut: '/Envios1', message: 'Envíos live desde ZTicket ¿de qué localidad sos?' },
+    ],
+  });
+  assert.equal(built.source, 'quick_message://will'.replace('//', '/'));
+  assert.match(built.message1.body, /80 Litros.*\$284\.900/);
+  assert.match(built.message1.body, /FICHA LIVE DESDE ZTICKET/);
+  assert.equal(built.message1.mediaPath, 'live-will.jpeg');
+  assert.match(built.message2.body, /\*Ludmila\* de Zono Construcción/);
+  assert.match(built.message2.body, /Envíos live desde ZTicket/);
+
+  // Also uses live /saludoenvio when present in ZTicket quickMessages
+  const builtCustomM2 = buildWelcomeMessages({
+    rule: RULES[1],
+    matchedSize: null,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [
+      { shortcut: '/termotanquewill', message: 'FICHA' },
+      { shortcut: 'saludoenvio', message: 'Mi nombre es *{{userName}}* de Zono! ¿De qué localidad sos?' },
+    ],
+  });
+  assert.equal(builtCustomM2.msg2Source, 'quick_message:/saludoenvio');
+  assert.equal(builtCustomM2.message2.body, 'Mi nombre es *Jazmín* de Zono! ¿De qué localidad sos?');
+
+  // Insistencia 1 (with live spintax from ZTicket) & Insistencia 2 value-add
+  const i1 = buildInsist1Message({
+    numericId: 33000,
+    shift: { isPersonal: true, sellerName: 'Jazmín' },
+    quickMessages: [{ shortcut: 'Insistencia1', message: '{Hola!|Buenas!} {¿Pudiste ver?|¿Llegaste a ver?}' }],
+  });
+  assert.equal(i1.includes('{'), false);
+  assert.match(i1, /^(Hola!|Buenas!) (¿Pudiste ver\?|¿Llegaste a ver\?)$/);
+  const i2 = buildInsist2Message({ rule: RULES[1] });
+  assert.equal(i2.mediaPath, '1797951963058.jpeg');
+  assert.match(i2.body, /Medidas WILL/);
+});
+
+test('inspectTrackedConversation detects client reply or human intervention before follow-up', () => {
+  const since = Date.parse('2026-12-29T14:00:00Z');
+  assert.equal(inspectTrackedConversation({
+    messages: [{ id: 'b1', fromMe: true, createdAt: '2026-12-29T14:00:00Z' }],
+    botMessageIds: ['b1'],
+    sinceMs: since,
+  }).status, 'silent');
+
+  assert.equal(inspectTrackedConversation({
+    messages: [
+      { id: 'b1', fromMe: true, createdAt: '2026-12-29T14:00:00Z' },
+      { id: 'c2', fromMe: false, createdAt: '2026-12-29T14:05:00Z', body: 'Soy de Morón' },
+    ],
+    botMessageIds: ['b1'],
+    sinceMs: since,
+  }).status, 'client_replied');
+
+  assert.equal(inspectTrackedConversation({
+    messages: [
+      { id: 'b1', fromMe: true, createdAt: '2026-12-29T14:00:00Z' },
+      { id: 'h1', fromMe: true, createdAt: '2026-12-29T14:10:00Z', body: 'Audio de Jazmin' },
+    ],
+    botMessageIds: ['b1'],
+    sinceMs: since,
+  }).status, 'human_intervened');
+});
+
+test('runCycle in dry-run NEVER issues POST/PATCH requests to ZTicket', async (t) => {
+  const mutations = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    if (method !== 'GET') mutations.push({ method, path: u.pathname });
+    if (u.pathname.endsWith('/quick-messages')) return new Response(null, { status: 404 });
+    if (u.pathname.endsWith('/tickets')) {
+      return Response.json({ tickets: [mkTicket()], hasMore: false });
+    }
+    if (u.pathname.endsWith('/messages')) {
+      return Response.json({
+        messages: [{ id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: new Date(Date.now() - 120000).toISOString() }],
+      });
+    }
+    return Response.json({});
+  });
+
+  const env = {
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _inlineRules: RULES,
+  };
+  const summary = await runCycle(env, { dryRunOverride: true, persistInDryRun: false });
+  assert.equal(summary.dryRun, true);
+  assert.equal(summary.welcomed, 1);
+  assert.equal(mutations.length, 0);
+});
+
+test('runCycle invokes Gemini AI fallback on free text, classifies product + tag, and hands off if AI detects locality', async (t) => {
+  let aiCalls = 0;
+  const tickets = [
+    mkTicket({ id: '22222222-2222-2222-2222-222222222222', numericId: 33002 }),
+    mkTicket({ id: '33333333-3333-3333-3333-333333333333', numericId: 33003 }),
+  ];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url);
+    if (u.hostname === 'generativelanguage.googleapis.com') {
+      aiCalls++;
+      const payload = aiCalls === 1
+        ? { rule_id: 'will_electrico_8386', requested_size: '25', mentions_locality: false, needs_human: false, confidence: 0.94, reason: 'Pide el más chico (25L)' }
+        : { rule_id: 'will_electrico_8386', requested_size: '50', mentions_locality: true, needs_human: true, confidence: 0.96, reason: 'Menciona localidad con typo' };
+      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] });
+    }
+    if (u.pathname.endsWith('/quick-messages')) return new Response(null, { status: 404 });
+    if (u.pathname.endsWith('/tickets')) return Response.json({ tickets, hasMore: false });
+    if (u.pathname.includes('22222222')) {
+      return Response.json({
+        messages: [{ id: 'c1', fromMe: false, body: 'Hola necesito un termo electrico bien chiquito para 1 persona', createdAt: new Date(Date.now() - 120000).toISOString() }],
+      });
+    }
+    return Response.json({
+      messages: [{ id: 'c2', fromMe: false, body: 'Hola quiero el de 50l estoy cerca de la estasion de ramos', createdAt: new Date(Date.now() - 120000).toISOString() }],
+    });
+  });
+
+  const env = {
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    GEMINI_API_KEY: 'test-gemini-key',
+    _inlineRules: RULES,
+  };
+  const summary = await runCycle(env, { dryRunOverride: true, persistInDryRun: false });
+  assert.equal(aiCalls, 2);
+  assert.equal(summary.welcomed, 1);
+  assert.equal(summary.handedOff, 1);
+  assert.equal(summary.handedOffLocality, 1);
+  assert.equal(summary.decisions[0].tag, 'Linea Termotanque');
+  assert.equal(summary.decisions[0].matchedSize, '25');
+  assert.equal(summary.decisions[1].action, 'handoff');
+  assert.equal(summary.decisions[1].reason, 'ai_mentions_locality');
+  assert.equal(summary.decisions[1].tag, 'Linea Termotanque');
+});
+

@@ -1,0 +1,233 @@
+-- ZTicket automated first-contact lead responder, follow-ups (Insistencia 1 & 2) and silent auto-close.
+-- Starts disabled and in dry_run mode (pilot line: Linea 8386, whatsappId = 4).
+begin;
+
+create table if not exists public.zticket_lead_config (
+  id boolean primary key default true check (id = true),
+  enabled boolean not null default false,
+  dry_run boolean not null default true,
+  enabled_whatsapp_ids integer[] not null default array[4]::integer[],
+  debounce_seconds integer not null default 30 check (debounce_seconds between 5 and 300),
+  insist1_delay_hours numeric(5,2) not null default 4.0 check (insist1_delay_hours >= 1),
+  insist2_delay_hours numeric(5,2) not null default 28.0 check (insist2_delay_hours >= 4),
+  auto_close_delay_hours numeric(5,2) not null default 24.0 check (auto_close_delay_hours >= 4),
+  jazmin_user_id integer not null default 3,
+  ludmila_user_id integer not null default 4,
+  shift_cutoff_minute integer not null default 1050 check (shift_cutoff_minute between 0 and 1439), -- 17:30 AR
+  night_start_minute integer not null default 1320 check (night_start_minute between 0 and 1439),   -- 22:00 AR
+  day_start_minute integer not null default 480 check (day_start_minute between 0 and 1439),        -- 08:00 AR
+  insist_start_minute integer not null default 510 check (insist_start_minute between 0 and 1439),  -- 08:30 AR
+  insist_end_minute integer not null default 1230 check (insist_end_minute between 0 and 1439),     -- 20:30 AR
+  auto_close_tag text not null default 'Sin respuesta auto',
+  ai_enabled boolean not null default true,
+  ai_model text not null default 'gemini-3.5-flash-lite',
+  ai_min_confidence numeric(3,2) not null default 0.85 check (ai_min_confidence between 0.50 and 1.00),
+  detect_from timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.zticket_lead_config
+  add column if not exists ai_enabled boolean not null default true,
+  add column if not exists ai_model text not null default 'gemini-3.5-flash-lite',
+  add column if not exists ai_min_confidence numeric(3,2) not null default 0.85;
+
+update public.zticket_lead_config
+   set ai_model = 'gemini-3.5-flash-lite',
+       updated_at = now()
+ where id = true and ai_model = 'gpt-4.1-mini';
+
+insert into public.zticket_lead_config (id)
+values (true)
+on conflict (id) do nothing;
+
+create table if not exists public.zticket_lead_rules (
+  id text primary key,
+  enabled boolean not null default true,
+  priority integer not null default 100,
+  whatsapp_ids integer[] null,
+  product_key text not null,
+  quick_message_shortcut text null,
+  ad_source_ids text[] not null default array[]::text[],
+  trigger_patterns text[] not null default array[]::text[],
+  tag_name text not null,
+  fallback_media_path text null,
+  fallback_file_name text null,
+  fallback_body text null,
+  insist2_quick_message_shortcut text null,
+  insist2_media_path text null,
+  insist2_file_name text null,
+  insist2_body text null,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.zticket_lead_rules (
+  id, enabled, priority, whatsapp_ids, product_key, quick_message_shortcut,
+  trigger_patterns, tag_name,
+  fallback_media_path, fallback_file_name, fallback_body,
+  insist2_quick_message_shortcut, insist2_media_path, insist2_file_name, insist2_body
+) values
+(
+  'will_electrico_8386',
+  true,
+  10,
+  array[4]::integer[],
+  'will_cooper',
+  'termotanquewill',
+  array[
+    'termotanques?\s+el[eé]ctricos?\s+will',
+    'termotanque\s+cooper',
+    'termotanques?\s+cooper'
+  ],
+  'Linea Termotanque',
+  'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
+  '01_zticket_lista_precios_will_1x1.jpg',
+  E'💧 *AGUA CALIENTE, SIEMPRE Y CON SEGURIDAD TOTAL* 💧\n\n🚀 *Olvidate de las instalaciones de gas complicadas:* ¡Enchufás y listo! 🔌\n\n✅ *Instalación Súper Práctica:* Apto para colgar o apoyar. Doble conexión (superior o inferior) en los cuatro modelos.\n✅ *Máxima Seguridad:* Incluye limitador de temperatura y válvula de presión para tu tranquilidad.\n✅ *Garantía:* 🛡️ 12 meses en el tanque interno (3 meses en componentes eléctricos).\n\n💰 *SUPER PRECIOS DE OFERTA* (De contado contra entrega):\n🔥 *Will - Termotanque ELÉCTRICO* 🔥\n• 🛒 *25 Litros:* ✨ *$229.000*\n• 🛒 *50 Litros:* ✨ *$249.900*\n• 🛒 *80 Litros:* ✨ *$284.900*\n• 🛒 *100 Litros:* ✨ *$309.900*\n\n💳 Podés abonar en *3 o 6 cuotas* con tarjeta de crédito, consultanos los valores.\n🚛 *¡Aboná al recibir en tu domicilio!*',
+  'medidaswill',
+  'quickMessage/07_zticket_medidas_will_1x1.jpg',
+  '07_zticket_medidas_will_1x1.jpg',
+  E'📏 *Medidas Termotanques Eléctricos Will:*\n\n• *25 L (C-25L):* 45 cm alto × 37 cm diámetro _(1 a 2 personas)_\n• *50 L (C-50L):* 73 cm alto × 37 cm diámetro _(2 a 3 personas)_\n• *80 L (C-80L):* 105 cm alto × 37 cm diámetro _(3 a 4 personas)_\n• *100 L (C-100L):* 120 cm alto × 37 cm diámetro _(4 a 5 personas)_\n\n⚡ Potencia: *1500 W* | Tensión: *220 V* | Apto para colgar o apoyar (doble conexión: superior o inferior).\n🛡️ Garantía: *12 meses* en el tanque interno · *3 meses* en componentes eléctricos.'
+),
+(
+  'universal_bigas_8386',
+  true,
+  5,
+  array[4]::integer[],
+  'universal_bigas',
+  'termotanquegas',
+  array[
+    '\ba\s*gas\b',
+    '\bgas\s+natural\b',
+    '\bbigas\b'
+  ],
+  'Linea Termotanque',
+  'quickMessage/termotanquegas.jpg',
+  'termotanquegas.jpg',
+  E'🔥 *AGUA CALIENTE SIEMPRE Y CON SEGURIDAD TOTAL* 🔥\nInstalá un *Termotanque a Gas Universal BIGAS (Classic Line)* y olvidate de las preocupaciones.\n\n✅ *Sistema Bigas:* Adaptable para gas natural o envasado.\n✅ *Triple Seguridad:* Válvula de corte de gas, sensor de tiraje y válvula de presión.\n✅ *Mayor Duración:* Tanque de acero enlozado extravitrificado con barra anticorrosiva (ánodo de magnesio).\n✅ *Instalación Flexible:* Apto para colgar o apoyar (Salida Superior), funciona con baja presión de agua.\n✅ *Garantía Total:* 🛡️ 12 meses de garantía oficial Universal.\n\n🏷️ *PROMO INGRESO — 5% OFF YA APLICADO* (De contado contra entrega):\n\n🔥 *Universal - Termotanque BIGAS (S. Superior)* 🔥\n* 🛒 *55 Litros (TU55):* ✨ *$319.000* _(5% OFF incluido)_\n* 🛒 *80 Litros (TU80):* ✨ *$345.000* _(5% OFF incluido)_\n\n💳 Podés abonar en *3 o 6 cuotas* con tarjeta de crédito, consultanos los valores.\n🚛 *¡Aboná al recibir en tu domicilio!*',
+  'medidatermogas',
+  'quickMessage/medidatermogas_v2_dic2026.jpg',
+  'medidatermogas_v2_dic2026.jpg',
+  E'📏 *MEDIDAS — TERMOTANQUES A GAS UNIVERSAL (SISTEMA BIGAS)*\n_(Gas Natural o Envasado · Aptos para apoyar y colgar)_\n\n▪️ *55 Litros (TU-55):* Alto *82 cm* × Diámetro *43 cm* · 4.650 / 4.350 kcal/h\n▪️ *80 Litros (TU-80):* Alto *110 cm* × Diámetro *43 cm* · 6.000 kcal/h'
+)
+on conflict (id) do nothing;
+
+-- Sync initial placeholder shortcuts to verified live ZTicket shortcuts if still untouched
+update public.zticket_lead_rules
+   set quick_message_shortcut = 'termotanquewill',
+       fallback_media_path = 'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
+       fallback_file_name = '01_zticket_lista_precios_will_1x1.jpg',
+       insist2_quick_message_shortcut = 'medidaswill',
+       insist2_media_path = 'quickMessage/07_zticket_medidas_will_1x1.jpg',
+       insist2_file_name = '07_zticket_medidas_will_1x1.jpg',
+       ad_source_ids = array['120248247169800258', '120248247162470258'],
+       updated_at = now()
+ where id = 'will_electrico_8386' and quick_message_shortcut = 'will';
+
+update public.zticket_lead_rules
+   set quick_message_shortcut = 'termotanquegas',
+       fallback_media_path = 'quickMessage/termotanquegas.jpg',
+       fallback_file_name = 'termotanquegas.jpg',
+       insist2_quick_message_shortcut = 'medidatermogas',
+       insist2_media_path = 'quickMessage/medidatermogas_v2_dic2026.jpg',
+       insist2_file_name = 'medidatermogas_v2_dic2026.jpg',
+       updated_at = now()
+ where id = 'universal_bigas_8386' and quick_message_shortcut = 'universalbigas';
+
+create table if not exists public.zticket_lead_automation (
+  ticket_id text primary key,
+  numeric_id integer not null,
+  whatsapp_id integer not null,
+  line_name text null,
+  contact_name text null,
+  contact_number text null,
+  state text not null check (state in (
+    'pending_debounce',
+    'dry_run_preview',
+    'welcomed',
+    'insist1_sent',
+    'insist2_sent',
+    'handed_off',
+    'auto_closed',
+    'skipped_manual',
+    'error'
+  )),
+  rule_id text null references public.zticket_lead_rules(id) on delete set null,
+  product_key text null,
+  matched_size text null,
+  ad_source_id text null,
+  signed_seller_name text null,
+  assigned_user_id integer null,
+  handoff_reason text null,
+  first_client_msg_at timestamptz null,
+  last_client_msg_at timestamptz null,
+  welcome_sent_at timestamptz null,
+  insist1_sent_at timestamptz null,
+  insist2_sent_at timestamptz null,
+  closed_at timestamptz null,
+  next_action_at timestamptz null,
+  bot_message_ids text[] not null default array[]::text[],
+  tag_applied text null,
+  dry_run_plan jsonb null,
+  last_error text null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_zticket_lead_automation_state_next
+  on public.zticket_lead_automation (state, next_action_at);
+
+create index if not exists idx_zticket_lead_automation_whatsapp_created
+  on public.zticket_lead_automation (whatsapp_id, created_at desc);
+
+create table if not exists public.zticket_lead_runs (
+  id uuid primary key default gen_random_uuid(),
+  run_key text not null unique,
+  mode text not null check (mode in ('dry_run', 'live')),
+  status text not null default 'running' check (status in ('running', 'completed', 'failed')),
+  started_at timestamptz not null default now(),
+  finished_at timestamptz null,
+  summary jsonb null,
+  last_error text null
+);
+
+create or replace function public.claim_zticket_lead_run(p_key text, p_mode text default 'dry_run')
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  -- Expire stale locks older than 8 minutes
+  update public.zticket_lead_runs
+     set status = 'failed',
+         finished_at = now(),
+         last_error = coalesce(last_error, 'Lock expirado automáticamente')
+   where status = 'running'
+     and started_at < now() - interval '8 minutes';
+
+  if exists (select 1 from public.zticket_lead_runs where status = 'running') then
+    return null;
+  end if;
+
+  insert into public.zticket_lead_runs (run_key, mode, status)
+  values (p_key, p_mode, 'running')
+  on conflict (run_key) do nothing
+  returning id into v_id;
+
+  return v_id;
+end;
+$$;
+
+alter table public.zticket_lead_config enable row level security;
+alter table public.zticket_lead_rules enable row level security;
+alter table public.zticket_lead_automation enable row level security;
+alter table public.zticket_lead_runs enable row level security;
+
+revoke all on public.zticket_lead_config from anon, authenticated;
+revoke all on public.zticket_lead_rules from anon, authenticated;
+revoke all on public.zticket_lead_automation from anon, authenticated;
+revoke all on public.zticket_lead_runs from anon, authenticated;
+revoke all on function public.claim_zticket_lead_run(text, text) from public, anon, authenticated;
+
+commit;
