@@ -420,7 +420,7 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
       ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y chequear si tu localidad entra con envío gratis 🚚👇`
-      : '¡Hola! Somos el equipo de *Zono Construcción* 😊 En este momento estamos fuera de horario de atención, pero dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
+      : '¡Hola! Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
     msg2Source = 'compact_intro';
   } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
@@ -429,8 +429,8 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
     msg2Source = `quick_message:/${String(saludoEnvioQm.shortcut || 'saludoenvio').replace(/^\/+/, '')}`;
   } else {
     const offHoursAsk = matchedSize
-      ? 'En este momento estamos fuera de horario de atención, pero dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
-      : 'En este momento estamos fuera de horario de atención, pero dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
+      ? 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
+      : 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
     msg2Body = shift.isPersonal
       ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
       : `¡Hola! Somos el equipo de *Zono Construcción* 😊\n${offHoursAsk}`;
