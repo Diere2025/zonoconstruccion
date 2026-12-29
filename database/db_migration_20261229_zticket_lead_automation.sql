@@ -99,7 +99,7 @@ insert into public.zticket_lead_rules (
     'termotanque\s+cooper',
     'termotanques?\s+cooper'
   ],
-  'Linea Termotanque',
+  'Termotanque',
   'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
   '01_zticket_lista_precios_will_1x1.jpg',
   E'💧 *Termotanques Eléctricos WILL* (220V · Enchufás y listo)\n\n• *25 L* _(1–2 pers.)_: *$229.000*\n• *50 L* _(2–3 pers.)_: *$249.900* ⭐\n• *80 L* _(3–4 pers.)_: *$284.900* ⭐\n• *100 L* _(4–5 pers.)_: *$309.900*\n\n✅ Doble conexión (sup. o inf.) · Colgar o apoyar\n🛡️ *12 meses de garantía oficial* · 1500 W\n🚚 *Envío gratis* (CABA/GBA) · *Pagás al recibir*',
@@ -120,7 +120,7 @@ insert into public.zticket_lead_rules (
     '\bgas\s+natural\b',
     '\bbigas\b'
   ],
-  'Linea Termotanque',
+  'Termotanque',
   'quickMessage/termotanquegas.jpg',
   'termotanquegas.jpg',
   E'🔥 *AGUA CALIENTE SIEMPRE Y CON SEGURIDAD TOTAL* 🔥\nInstalá un *Termotanque a Gas Universal BIGAS (Classic Line)* y olvidate de las preocupaciones.\n\n✅ *Sistema Bigas:* Adaptable para gas natural o envasado.\n✅ *Triple Seguridad:* Válvula de corte de gas, sensor de tiraje y válvula de presión.\n✅ *Mayor Duración:* Tanque de acero enlozado extravitrificado con barra anticorrosiva (ánodo de magnesio).\n✅ *Instalación Flexible:* Apto para colgar o apoyar (Salida Superior), funciona con baja presión de agua.\n✅ *Garantía Total:* 🛡️ 12 meses de garantía oficial Universal.\n\n🏷️ *PROMO INGRESO — 5% OFF YA APLICADO* (De contado contra entrega):\n\n🔥 *Universal - Termotanque BIGAS (S. Superior)* 🔥\n* 🛒 *55 Litros (TU55):* ✨ *$319.000* _(5% OFF incluido)_\n* 🛒 *80 Litros (TU80):* ✨ *$345.000* _(5% OFF incluido)_\n\n💳 Podés abonar en *3 o 6 cuotas* con tarjeta de crédito, consultanos los valores.\n🚛 *¡Aboná al recibir en tu domicilio!*',
@@ -131,9 +131,10 @@ insert into public.zticket_lead_rules (
 )
 on conflict (id) do nothing;
 
--- Sync WILL rule fallback copy, enabled lines (8386 + 0399), and Meta ad_source_ids
+-- Sync WILL rule fallback copy, enabled lines (8386 + 0399), tag name ("Termotanque"), and Meta ad_source_ids
 update public.zticket_lead_rules
    set whatsapp_ids = array[4, 1]::integer[],
+       tag_name = 'Termotanque',
        quick_message_shortcut = 'termotanquewill',
        fallback_media_path = 'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
        fallback_file_name = '01_zticket_lista_precios_will_1x1.jpg',
@@ -154,6 +155,7 @@ update public.zticket_lead_rules
 
 update public.zticket_lead_rules
    set whatsapp_ids = array[4, 1]::integer[],
+       tag_name = 'Termotanque',
        quick_message_shortcut = 'termotanquegas',
        fallback_media_path = 'quickMessage/termotanquegas.jpg',
        fallback_file_name = 'termotanquegas.jpg',

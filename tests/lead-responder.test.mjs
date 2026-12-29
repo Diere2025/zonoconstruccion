@@ -24,7 +24,7 @@ const RULES = [
     quick_message_shortcut: 'universalbigas',
     ad_source_ids: [],
     trigger_patterns: ['\\ba\\s*gas\\b', '\\bgas\\s+natural\\b', '\\bbigas\\b'],
-    tag_name: 'Linea Termotanque',
+    tag_name: 'Termotanque',
     fallback_media_path: '1797878373483.jpeg',
     fallback_file_name: 'termotanque-universal-bigas.jpeg',
     fallback_body: 'Ficha Universal BIGAS 55L $319.000 / 80L $345.000',
@@ -39,7 +39,7 @@ const RULES = [
     quick_message_shortcut: 'will',
     ad_source_ids: ['120247950599640258'],
     trigger_patterns: ['termotanques?\\s+el[eé]ctricos?\\s+will', 'termotanque\\s+cooper'],
-    tag_name: 'Linea Termotanque',
+    tag_name: 'Termotanque',
     fallback_media_path: '1797954577592.jpeg',
     fallback_file_name: 'termotanque-will.jpeg',
     fallback_body: 'Ficha WILL 25L $229.000 / 50L $249.900 / 80L $284.900 / 100L $309.900',
@@ -269,7 +269,7 @@ test('classifyLead enforces debounce, locality handoff, capacity specificity, ga
   });
   assert.equal(base64Img.action, 'handoff');
   assert.equal(base64Img.reason, 'contains_client_image');
-  assert.equal(base64Img.rule?.tag_name, 'Linea Termotanque');
+  assert.equal(base64Img.rule?.tag_name, 'Termotanque');
 
   // 10. Returning contact reopened inside Automatizaciones (queueId=9, pending) with prior outgoing history -> handoff to Ventas (never trapped!)
   const returning = classifyLead({
@@ -466,11 +466,11 @@ test('runCycle invokes Gemini AI fallback on free text, classifies product + tag
   assert.equal(summary.welcomed, 1);
   assert.equal(summary.handedOff, 1);
   assert.equal(summary.handedOffLocality, 1);
-  assert.equal(summary.decisions[0].tag, 'Linea Termotanque');
+  assert.equal(summary.decisions[0].tag, 'Termotanque');
   assert.equal(summary.decisions[0].matchedSize, '25');
   assert.equal(summary.decisions[1].action, 'handoff');
   assert.equal(summary.decisions[1].reason, 'ai_mentions_locality');
-  assert.equal(summary.decisions[1].tag, 'Linea Termotanque');
+  assert.equal(summary.decisions[1].tag, 'Termotanque');
 });
 
 test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador in Automatizaciones (queue 9), and hands off locality to Ventas (queue 6 + autoAssign)', async (t) => {
@@ -524,7 +524,7 @@ test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador
       return Response.json({ ok: true, id: 'm-' + calls.length, ack: 1 });
     }
     if (u.pathname.endsWith('/tags') && method === 'POST') {
-      return Response.json({ ok: true, tags: [{ id: 29, name: 'Linea Termotanque' }] });
+      return Response.json({ ok: true, tags: [{ id: 29, name: 'Termotanque' }] });
     }
     if (method === 'PATCH') {
       return Response.json({
@@ -561,12 +561,12 @@ test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador
   assert.equal(calls[1].method, 'POST');
   assert.equal(calls[1].body.body, 'Mi nombre es *Jazmín* de Zono!');
   assert.equal(calls[2].path.endsWith('/tags'), true);
-  assert.deepEqual(calls[2].body, { tagNames: ['Linea Termotanque'] });
+  assert.deepEqual(calls[2].body, { tagNames: ['Termotanque'] });
   assert.equal(calls[3].method, 'PATCH');
   assert.deepEqual(calls[3].body, { status: 'open', userId: 6, queueId: 9 });
   // Locality handoff flow
   assert.equal(calls[4].path.endsWith('/tags'), true);
-  assert.deepEqual(calls[4].body, { tagNames: ['Linea Termotanque'] });
+  assert.deepEqual(calls[4].body, { tagNames: ['Termotanque'] });
   assert.equal(calls[5].method, 'PATCH');
   assert.deepEqual(calls[5].body, { queueId: 6, autoAssign: true });
 });
