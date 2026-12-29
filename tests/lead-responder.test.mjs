@@ -294,7 +294,33 @@ test('buildWelcomeMessages builds 2-message format using live quick messages whe
   assert.equal(builtCustomM2.msg2Source, 'quick_message:/saludoenvio');
   assert.equal(builtCustomM2.message2.body, 'Mi nombre es *Jazmín* de Zono! ¿De qué localidad sos?');
 
-  // Insistencia 1 (with live spintax from ZTicket) & Insistencia 2 value-add
+  // When /termotanquewill uses the compact format (already includes envío gratis + localidad), Message 2 stays ultra-short without repeating payment/shipping
+  const builtCompact = buildWelcomeMessages({
+    rule: { ...RULES[1], quick_message_shortcut: 'termotanquewill' },
+    matchedSize: null,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [
+      { shortcut: 'termotanquewill', message: '💧 *Termotanques Eléctricos WILL*\n🚚 *Envío gratis* (CABA/GBA)\n👇 Decime tu *localidad*.' },
+      { shortcut: 'saludoenvio', message: '¡Mi nombre es *{{userName}}*! Medios de pago... envío gratis... localidad' },
+    ],
+  });
+  assert.equal(builtCompact.msg2Source, 'compact_intro');
+  assert.match(builtCompact.message2.body, /\*Jazmín\* de Zono Construcción/);
+  assert.equal(/Medios de pago/i.test(builtCompact.message2.body), false);
+
+  // Defensively strips legacy "3 meses en componentes eléctricos" if still present in ZTicket quick message
+  const scrubbed = buildWelcomeMessages({
+    rule: { ...RULES[1], quick_message_shortcut: 'termotanquewill' },
+    matchedSize: null,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [
+      { shortcut: 'termotanquewill', message: '✅ *Garantía:* 🛡️ 12 meses en el tanque interno (3 meses en componentes eléctricos).' },
+    ],
+  });
+  assert.equal(/3 meses/i.test(scrubbed.message1.body), false);
+  assert.match(scrubbed.message1.body, /12 meses de garantía oficial/);
+
+  // Insistencia 1 (with live spintax from ZTicket) & Insistencia 2 value-add (also strips legacy 3-month clause)
   const i1 = buildInsist1Message({
     numericId: 33000,
     shift: { isPersonal: true, sellerName: 'Jazmín' },
@@ -302,9 +328,15 @@ test('buildWelcomeMessages builds 2-message format using live quick messages whe
   });
   assert.equal(i1.includes('{'), false);
   assert.match(i1, /^(Hola!|Buenas!) (¿Pudiste ver\?|¿Llegaste a ver\?)$/);
-  const i2 = buildInsist2Message({ rule: RULES[1] });
+  const i2 = buildInsist2Message({
+    rule: { ...RULES[1], insist2_quick_message_shortcut: 'medidaswill' },
+    quickMessages: [
+      { shortcut: 'medidaswill', message: 'Medidas WILL\n🛡️ Garantía: *12 meses* en el tanque interno · *3 meses* en componentes eléctricos.', mediaPath: '1797951963058.jpeg' },
+    ],
+  });
   assert.equal(i2.mediaPath, '1797951963058.jpeg');
   assert.match(i2.body, /Medidas WILL/);
+  assert.equal(/3 meses/i.test(i2.body), false);
 });
 
 test('inspectTrackedConversation detects client reply or human intervention before follow-up', () => {

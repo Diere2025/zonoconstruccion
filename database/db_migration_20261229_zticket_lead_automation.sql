@@ -94,11 +94,11 @@ insert into public.zticket_lead_rules (
   'Linea Termotanque',
   'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
   '01_zticket_lista_precios_will_1x1.jpg',
-  E'💧 *AGUA CALIENTE, SIEMPRE Y CON SEGURIDAD TOTAL* 💧\n\n🚀 *Olvidate de las instalaciones de gas complicadas:* ¡Enchufás y listo! 🔌\n\n✅ *Instalación Súper Práctica:* Apto para colgar o apoyar. Doble conexión (superior o inferior) en los cuatro modelos.\n✅ *Máxima Seguridad:* Incluye limitador de temperatura y válvula de presión para tu tranquilidad.\n✅ *Garantía:* 🛡️ 12 meses en el tanque interno (3 meses en componentes eléctricos).\n\n💰 *SUPER PRECIOS DE OFERTA* (De contado contra entrega):\n🔥 *Will - Termotanque ELÉCTRICO* 🔥\n• 🛒 *25 Litros:* ✨ *$229.000*\n• 🛒 *50 Litros:* ✨ *$249.900*\n• 🛒 *80 Litros:* ✨ *$284.900*\n• 🛒 *100 Litros:* ✨ *$309.900*\n\n💳 Podés abonar en *3 o 6 cuotas* con tarjeta de crédito, consultanos los valores.\n🚛 *¡Aboná al recibir en tu domicilio!*',
+  E'💧 *Termotanques Eléctricos WILL* (220V · Enchufás y listo)\n\n• *25 L* _(1–2 pers.)_: *$229.000*\n• *50 L* _(2–3 pers.)_: *$249.900* ⭐\n• *80 L* _(3–4 pers.)_: *$284.900* ⭐\n• *100 L* _(4–5 pers.)_: *$309.900*\n\n✅ Doble conexión (sup. o inf.) · Colgar o apoyar\n🛡️ *12 meses de garantía oficial* · 1500 W\n🚚 *Envío gratis* (CABA/GBA) · *Pagás al recibir*\n💳 Contado/transf. _(también 3 y 6 cuotas con tarjeta)_\n\n👇 Decime tu *localidad* y *cuántos litros* buscás para confirmarte día de entrega.',
   'medidaswill',
   'quickMessage/07_zticket_medidas_will_1x1.jpg',
   '07_zticket_medidas_will_1x1.jpg',
-  E'📏 *Medidas Termotanques Eléctricos Will:*\n\n• *25 L (C-25L):* 45 cm alto × 37 cm diámetro _(1 a 2 personas)_\n• *50 L (C-50L):* 73 cm alto × 37 cm diámetro _(2 a 3 personas)_\n• *80 L (C-80L):* 105 cm alto × 37 cm diámetro _(3 a 4 personas)_\n• *100 L (C-100L):* 120 cm alto × 37 cm diámetro _(4 a 5 personas)_\n\n⚡ Potencia: *1500 W* | Tensión: *220 V* | Apto para colgar o apoyar (doble conexión: superior o inferior).\n🛡️ Garantía: *12 meses* en el tanque interno · *3 meses* en componentes eléctricos.'
+  E'📏 *Medidas Termotanques Eléctricos WILL*\n_(alto × diámetro)_\n\n• *25 L:* 45 × 37 cm _(1–2 pers.)_\n• *50 L:* 73 × 37 cm _(2–3 pers.)_\n• *80 L:* 105 × 37 cm _(3–4 pers.)_\n• *100 L:* 120 × 37 cm _(4–5 pers.)_\n\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.'
 ),
 (
   'universal_bigas_8386',
@@ -123,17 +123,19 @@ insert into public.zticket_lead_rules (
 )
 on conflict (id) do nothing;
 
--- Sync initial placeholder shortcuts to verified live ZTicket shortcuts if still untouched
+-- Sync WILL rule fallback copy to compact copy without "3 meses en componentes eléctricos"
 update public.zticket_lead_rules
    set quick_message_shortcut = 'termotanquewill',
        fallback_media_path = 'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
        fallback_file_name = '01_zticket_lista_precios_will_1x1.jpg',
+       fallback_body = E'💧 *Termotanques Eléctricos WILL* (220V · Enchufás y listo)\n\n• *25 L* _(1–2 pers.)_: *$229.000*\n• *50 L* _(2–3 pers.)_: *$249.900* ⭐\n• *80 L* _(3–4 pers.)_: *$284.900* ⭐\n• *100 L* _(4–5 pers.)_: *$309.900*\n\n✅ Doble conexión (sup. o inf.) · Colgar o apoyar\n🛡️ *12 meses de garantía oficial* · 1500 W\n🚚 *Envío gratis* (CABA/GBA) · *Pagás al recibir*\n💳 Contado/transf. _(también 3 y 6 cuotas con tarjeta)_\n\n👇 Decime tu *localidad* y *cuántos litros* buscás para confirmarte día de entrega.',
        insist2_quick_message_shortcut = 'medidaswill',
        insist2_media_path = 'quickMessage/07_zticket_medidas_will_1x1.jpg',
        insist2_file_name = '07_zticket_medidas_will_1x1.jpg',
+       insist2_body = E'📏 *Medidas Termotanques Eléctricos WILL*\n_(alto × diámetro)_\n\n• *25 L:* 45 × 37 cm _(1–2 pers.)_\n• *50 L:* 73 × 37 cm _(2–3 pers.)_\n• *80 L:* 105 × 37 cm _(3–4 pers.)_\n• *100 L:* 120 × 37 cm _(4–5 pers.)_\n\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.',
        ad_source_ids = array['120248247169800258', '120248247162470258'],
        updated_at = now()
- where id = 'will_electrico_8386' and quick_message_shortcut = 'will';
+ where id = 'will_electrico_8386';
 
 update public.zticket_lead_rules
    set quick_message_shortcut = 'termotanquegas',

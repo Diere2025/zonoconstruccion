@@ -344,18 +344,18 @@ function findQuickMessage(quickMessages, shortcut) {
 }
 
 function buildDirectCapacityLeadIn(productKey, matchedSize) {
-  if (!matchedSize) return '¡Hola! 👋 Te paso toda la info y los precios vigentes:';
+  if (!matchedSize) return '¡Hola! 👋 Te paso precios e info:';
   const sizes = matchedSize.split('/').filter(Boolean);
 
   if (productKey === 'will_cooper') {
     if (sizes.length === 1 && WILL_PRICES[sizes[0]]) {
       const s = sizes[0];
       const info = WILL_PRICES[s];
-      return `¡Hola! 👋 El *Termotanque Eléctrico Will (antes Cooper) de ${s} Litros* está *${info.price}* de contado contra entrega (${info.extra}). Te paso la ficha completa:`;
+      return `¡Hola! 👋 El *Termotanque Eléctrico WILL de ${s} Litros* está *${info.price}* de contado contra entrega (${info.extra}). Te dejo la lista completa:`;
     }
     const parts = sizes.filter(s => WILL_PRICES[s]).map(s => `*${s}L: ${WILL_PRICES[s].price}*`);
     if (parts.length) {
-      return `¡Hola! 👋 En *Termotanque Eléctrico Will (antes Cooper)* los valores de contado contra entrega son ${parts.join(' y ')}. Te paso la ficha completa:`;
+      return `¡Hola! 👋 En *Termotanque Eléctrico WILL* los valores de contado contra entrega son ${parts.join(' y ')}. Te dejo la lista completa:`;
     }
   }
 
@@ -363,15 +363,22 @@ function buildDirectCapacityLeadIn(productKey, matchedSize) {
     if (sizes.length === 1 && BIGAS_PRICES[sizes[0]]) {
       const s = sizes[0];
       const info = BIGAS_PRICES[s];
-      return `¡Hola! 👋 El *Termotanque a Gas Universal BIGAS de ${s} Litros (${info.model})* está *${info.price}* _(5% OFF incluido, de contado contra entrega, apto gas natural o envasado)_. Te paso la ficha completa:`;
+      return `¡Hola! 👋 El *Termotanque a Gas Universal BIGAS de ${s} Litros (${info.model})* está *${info.price}* _(5% OFF incluido, de contado contra entrega, apto gas natural o envasado)_. Te dejo la lista completa:`;
     }
     const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s}L: ${BIGAS_PRICES[s].price}*`);
     if (parts.length) {
-      return `¡Hola! 👋 En *Termotanque a Gas Universal BIGAS* los valores de contado son ${parts.join(' y ')} _(5% OFF incluido)_. Te paso la ficha completa:`;
+      return `¡Hola! 👋 En *Termotanque a Gas Universal BIGAS* los valores de contado son ${parts.join(' y ')} _(5% OFF incluido)_. Te dejo la lista completa:`;
     }
   }
 
-  return '¡Hola! 👋 Te paso toda la info y los precios vigentes:';
+  return '¡Hola! 👋 Te paso precios e info:';
+}
+
+function sanitizeLegacyWarrantyText(text) {
+  return String(text || '')
+    .replace(/12 meses en el tanque interno\s*\(3 meses en componentes el[eé]ctricos\)\.?/gi, '12 meses de garantía oficial.')
+    .replace(/\n?🛡️\s*Garant[ií]a:\s*\*?12 meses\*?\s*en el tanque interno\s*[·•|-]\s*\*?3 meses\*?\s*en componentes el[eé]ctricos\.?/gi, '')
+    .trim();
 }
 
 export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages = [] }) {
@@ -379,16 +386,25 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
   const enviosQm = findQuickMessage(quickMessages, 'Envios1');
 
-  const productBody = (productQm?.message || rule.fallback_body || '').trim();
+  const productBody = sanitizeLegacyWarrantyText(productQm?.message || rule.fallback_body || '');
   const productMediaPath = productQm?.mediaPath || rule.fallback_media_path || null;
   const productFileName = productQm?.mediaName || rule.fallback_file_name || null;
 
   const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize);
   const msg1Body = `${leadIn}\n\n${productBody}`.trim();
 
+  // If the product quick message already includes shipping + payment + locality CTA (new compact format),
+  // keep Message 2 super short (just the personal seller intro) to avoid repeating payment/shipping twice.
+  const productAlreadyHasShippingAndLocality = /env[ií]o\s+gratis/i.test(productBody) && /localidad/i.test(productBody);
+
   let msg2Body;
   let msg2Source;
-  if (saludoEnvioQm?.message && shift.isPersonal) {
+  if (productAlreadyHasShippingAndLocality) {
+    msg2Body = shift.isPersonal
+      ? `¡Mi nombre es *${shift.sellerName}* de Zono Construcción! 😊 Estoy acá para asesorarte y confirmarte el día de entrega apenas me pases tu localidad 👇`
+      : '¡Somos el equipo de *Zono Construcción*! 😊 Dejanos tu localidad y cuántos litros buscás, y te confirmamos el día de entrega 👇';
+    msg2Source = 'compact_intro';
+  } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
       .replace(/\{\{\s*userName\s*\}\}/gi, shift.sellerName)
       .trim();
@@ -453,7 +469,9 @@ export function buildInsist1Message({ numericId, shift, quickMessages = [] }) {
 
 export function buildInsist2Message({ rule, quickMessages = [] }) {
   const qm = findQuickMessage(quickMessages, rule?.insist2_quick_message_shortcut);
-  const rawBody = (qm?.message || rule?.insist2_body || '¡Hola de nuevo! 😊 Cualquier duda con medidas, instalación o entrega, acá estamos para ayudarte. Recordá que abonás al recibir (sin seña).').trim();
+  const rawBody = sanitizeLegacyWarrantyText(
+    qm?.message || rule?.insist2_body || '¡Hola de nuevo! 😊 Cualquier duda con medidas, instalación o entrega, acá estamos para ayudarte. Recordá que abonás al recibir (sin seña).'
+  );
   const body = qm?.message
     ? `¡Hola de nuevo! 😊 Te dejo a mano las medidas por si estabas midiendo el lugar:\n\n${rawBody}\n\nRecordá que *abonás recién al recibir en tu domicilio (sin señas)* 🚚 Cualquier duda acá estoy 👇`
     : rawBody;
