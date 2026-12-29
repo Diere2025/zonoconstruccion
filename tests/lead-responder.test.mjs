@@ -293,15 +293,15 @@ test('buildWelcomeMessages builds 2-message format using live quick messages whe
     shift: { mode: 'ludmila', sellerName: 'Ludmila', userId: 4, isPersonal: true },
     quickMessages: [
       { shortcut: '/will', message: 'FICHA LIVE DESDE ZTICKET', mediaPath: 'live-will.jpeg', mediaName: 'live-will.jpeg' },
-      { shortcut: '/Envios1', message: 'Envíos live desde ZTicket ¿de qué localidad sos?' },
     ],
   });
   assert.equal(built.source, 'quick_message://will'.replace('//', '/'));
   assert.match(built.message1.body, /80 Litros.*\$284\.900/);
   assert.match(built.message1.body, /FICHA LIVE DESDE ZTICKET/);
   assert.equal(built.message1.mediaPath, 'live-will.jpeg');
-  assert.match(built.message2.body, /\*Ludmila\* de Zono Construcción/);
-  assert.match(built.message2.body, /Envíos live desde ZTicket/);
+  assert.match(built.message2.body, /Soy \*Ludmila\* de Zono Construcción/);
+  assert.match(built.message2.body, /localidad/i);
+  assert.equal(/Medios de Pago/i.test(built.message2.body), false);
 
   // Also uses live /saludoenvio when present in ZTicket quickMessages
   const builtCustomM2 = buildWelcomeMessages({

@@ -401,7 +401,6 @@ function sanitizeLegacyWarrantyText(text) {
 export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages = [] }) {
   const productQm = findQuickMessage(quickMessages, rule.quick_message_shortcut);
   const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
-  const enviosQm = findQuickMessage(quickMessages, 'Envios1');
 
   const productBody = sanitizeLegacyWarrantyText(productQm?.message || rule.fallback_body || '');
   const productMediaPath = productQm?.mediaPath || rule.fallback_media_path || null;
@@ -410,16 +409,15 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize);
   const msg1Body = `${leadIn}\n\n${productBody}`.trim();
 
-  // If the product quick message already includes shipping + payment + locality CTA (new compact format),
-  // keep Message 2 super short (just the personal seller intro) to avoid repeating payment/shipping twice.
-  const productAlreadyHasShippingAndLocality = /env[ií]o\s+gratis/i.test(productBody) && /localidad/i.test(productBody);
+  // If the product quick message already asks for locality directly, keep Message 2 ultra-short.
+  const productAlreadyAsksLocality = /env[ií]o\s+gratis/i.test(productBody) && /localidad/i.test(productBody);
 
   let msg2Body;
   let msg2Source;
-  if (productAlreadyHasShippingAndLocality) {
+  if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
-      ? `¡Mi nombre es *${shift.sellerName}* de Zono Construcción! 😊 Estoy acá para asesorarte y confirmarte el día de entrega apenas me pases tu localidad 👇`
-      : '¡Somos el equipo de *Zono Construcción*! 😊 Dejanos tu localidad y cuántos litros buscás, y te confirmamos el día de entrega 👇';
+      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y confirmarte día de entrega apenas me pases tu localidad 👇`
+      : '¡Hola! Somos el equipo de *Zono Construcción* 😊\nDejanos tu localidad y cuántos litros buscás, así te confirmamos día de entrega 👇';
     msg2Source = 'compact_intro';
   } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
@@ -427,16 +425,13 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
       .trim();
     msg2Source = `quick_message:/${String(saludoEnvioQm.shortcut || 'saludoenvio').replace(/^\/+/, '')}`;
   } else {
-    const introLine = shift.isPersonal
-      ? `¡Mi nombre es *${shift.sellerName}* de Zono Construcción! 😊\n_Estoy acá para asesorarte en lo que necesites._`
-      : '¡Somos el equipo de *Zono Construcción*! 😊\n_Estamos para asesorarte en lo que necesites._';
-
-    const paymentLine = '💳 *Medios de Pago:* Aceptamos Efectivo, Transferencia y Tarjetas Bancarias (3 o 6 cuotas).';
-    const enviosBlock = (enviosQm?.message || '').trim() ||
-      'Tenemos *envío gratis* en casi todas las localidades 🚚\n\nComentame de qué localidad sos, así chequeo qué días vamos y te confirmo si entra sin cargo👇';
-
-    msg2Body = [introLine, paymentLine, enviosBlock].join('\n\n');
-    msg2Source = enviosQm ? 'template+quick_message:/Envios1' : 'template_fallback';
+    const askLine = matchedSize
+      ? '¿De qué localidad sos? Así te confirmamos día de entrega y si entra con envío gratis 🚚👇'
+      : 'Dejanos tu localidad y cuántos litros buscás, así te confirmamos día de entrega y si entra con envío gratis 🚚👇';
+    msg2Body = shift.isPersonal
+      ? `¡Hola! Soy *${shift.sellerName}* de Zono Construcción 😊\n${matchedSize ? '¿De qué localidad sos? Así te confirmo día de entrega y si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así te confirmo día de entrega y si entra con envío gratis 🚚👇'}`
+      : `¡Hola! Somos el equipo de *Zono Construcción* 😊\n${askLine}`;
+    msg2Source = 'short_saludo_template';
   }
 
   return {
