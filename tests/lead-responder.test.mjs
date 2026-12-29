@@ -287,36 +287,59 @@ test('classifyLead enforces debounce, locality handoff, capacity specificity, ga
   assert.equal(returning.reason, 'returning_contact_history');
 });
 
-test('buildWelcomeMessages builds 2-message format using live quick messages when available and personal shift signature', () => {
+test('buildWelcomeMessages builds 3-message quoted reply when capacity is requested and 2-message format otherwise', () => {
+  // 1. Specific capacity requested (80L, Ludmila shift) -> 3 messages:
+  //    M1 = clean card + full list, M2 = quoted reply with seller intro + exact price/dimensions, M3 = 1-line locality CTA
   const built = buildWelcomeMessages({
     rule: RULES[1],
     matchedSize: '80',
+    quotedMsgId: 'cli-q-80',
     shift: { mode: 'ludmila', sellerName: 'Ludmila', userId: 4, isPersonal: true },
     quickMessages: [
       { shortcut: '/will', message: 'FICHA LIVE DESDE ZTICKET', mediaPath: 'live-will.jpeg', mediaName: 'live-will.jpeg' },
     ],
   });
-  assert.equal(built.source, 'quick_message://will'.replace('//', '/'));
-  assert.match(built.message1.body, /80 Litros.*\$284\.900/);
+  assert.equal(built.source, 'quick_message:/will');
+  assert.equal(built.msg2Source, 'quoted_spec_with_intro');
+  assert.equal(built.messages.length, 3);
+  assert.equal(/80 Litros/i.test(built.message1.body), false);
   assert.match(built.message1.body, /FICHA LIVE DESDE ZTICKET/);
   assert.match(built.message1.body, /Medios de Pago:.*Efectivo, Transferencia y Tarjetas Bancarias \(3 o 6 cuotas\)/);
   assert.equal(built.message1.mediaPath, 'live-will.jpeg');
-  assert.match(built.message2.body, /Soy \*Ludmila\* de Zono Construcción/);
-  assert.match(built.message2.body, /localidad/i);
-  assert.equal(/Medios de Pago/i.test(built.message2.body), false);
+  assert.equal(built.message2.quotedMsgId, 'cli-q-80');
+  assert.match(built.message2.body, /^Soy \*Ludmila\* de Zono Construcción 😊 El \*Termotanque Eléctrico WILL de 80 Litros\* está \*\$284\.900\*/);
+  assert.match(built.message2.body, /105 × 37 cm/);
+  assert.equal(built.message3.body, '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇');
+  assert.equal(/Ludmila/i.test(built.message3.body), false);
 
-  // Also uses live /saludoenvio when present in ZTicket quickMessages, stripping duplicate "¡Hola!" and redundant "y cuántos litros buscás" when capacity is already matched
-  const builtCustomM2 = buildWelcomeMessages({
+  // 1b. Specific capacity requested off-hours -> neutral team intro on M2 + off-hours locality ask on M3
+  const builtOffHoursSpec = buildWelcomeMessages({
     rule: RULES[1],
     matchedSize: '50',
+    quotedMsgId: 'cli-q-50',
+    shift: { mode: 'team', sellerName: null, userId: null, isPersonal: false },
+    quickMessages: [{ shortcut: '/will', message: 'FICHA WILL' }],
+  });
+  assert.equal(builtOffHoursSpec.messages.length, 3);
+  assert.equal(builtOffHoursSpec.message2.quotedMsgId, 'cli-q-50');
+  assert.match(builtOffHoursSpec.message2.body, /^Somos el equipo de \*Zono Construcción\* 😊 El \*Termotanque Eléctrico WILL de 50 Litros\* está \*\$249\.900\*/);
+  assert.match(builtOffHoursSpec.message2.body, /73 × 37 cm/);
+  assert.match(builtOffHoursSpec.message3.body, /fuera de horario de atención/i);
+  assert.equal(/Zono Construcción/i.test(builtOffHoursSpec.message3.body), false);
+
+  // 2. General inquiry (no capacity) -> 2 messages using live /saludoenvio, stripping duplicate "¡Hola!"
+  const builtCustomM2 = buildWelcomeMessages({
+    rule: RULES[1],
+    matchedSize: null,
     shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
     quickMessages: [
       { shortcut: '/termotanquewill', message: 'FICHA' },
       { shortcut: 'saludoenvio', message: '¡Hola! Soy *{{userName}}* de Zono Construcción 😊\n¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇' },
     ],
   });
+  assert.equal(builtCustomM2.messages.length, 2);
   assert.equal(builtCustomM2.msg2Source, 'quick_message:/saludoenvio');
-  assert.equal(builtCustomM2.message2.body, 'Soy *Jazmín* de Zono Construcción 😊\n¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇');
+  assert.equal(builtCustomM2.message2.body, 'Soy *Jazmín* de Zono Construcción 😊\n¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇');
 
   // When /termotanquewill uses the compact format (already includes envío gratis + localidad), Message 2 stays ultra-short without repeating payment/shipping
   const builtCompact = buildWelcomeMessages({
@@ -1030,5 +1053,60 @@ test('deferred "Resolver con insistencia" (tag En seguimiento) schedules Insiste
   assert.equal(res.handedOffReplied, 1);
   assert.equal(postMsgs.some(m => m.path.includes('t-deferred-replied')), false);
 });
+
+test('runCycle sends 3 messages with quotedMsgId on message 2 when a lead asks for a specific capacity', async (t) => {
+  const postMsgs = [];
+  const nowMs = Date.parse('2026-12-29T16:00:00Z'); // 13:00 AR -> Jazmín
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) {
+      return Response.json({
+        quickMessages: [
+          { shortcut: 'will', message: '💧 *Termotanques Eléctricos WILL*', mediaPath: 'will.jpeg', mediaName: 'will.jpeg' },
+        ],
+      });
+    }
+    if (u.pathname.endsWith('/tickets')) {
+      const st = u.searchParams.get('status');
+      if (st === 'pending') return Response.json({ tickets: [mkTicket({ id: 't-quote-50', numericId: 33700 })], hasMore: false });
+      return Response.json({ tickets: [], hasMore: false });
+    }
+    if (u.pathname.includes('t-quote-50') && u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [
+          { id: 'wa-ad-1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: '2026-12-29T15:55:00Z' },
+          { id: 'wa-q-50', fromMe: false, body: 'Cuánto sale el de 50 litros?', createdAt: '2026-12-29T15:56:00Z' },
+        ],
+      });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      postMsgs.push({ path: u.pathname, body });
+      return Response.json({ ok: true, id: `bot-w-${postMsgs.length}`, ack: 1 });
+    }
+    return Response.json({ ok: true });
+  });
+
+  const res = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: nowMs,
+    _inlineConfig: { enabled: true, dry_run: false, manual_insist2_enabled: false },
+    _inlineRules: RULES,
+    _inlineTrackedRows: [],
+  });
+
+  assert.equal(res.welcomed, 1);
+  assert.equal(postMsgs.length, 3);
+  assert.equal(postMsgs[0].body.mediaPath, 'will.jpeg');
+  assert.equal(postMsgs[0].body.quotedMsgId, undefined);
+  assert.equal(postMsgs[1].body.quotedMsgId, 'wa-q-50');
+  assert.match(postMsgs[1].body.body, /^Soy \*Jazmín\* de Zono Construcción 😊 El \*Termotanque Eléctrico WILL de 50 Litros\* está \*\$249\.900\*/);
+  assert.equal(postMsgs[2].body.quotedMsgId, undefined);
+  assert.equal(postMsgs[2].body.body, '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇');
+});
+
 
 

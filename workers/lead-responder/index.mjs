@@ -327,6 +327,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                   rule: aiRule,
                   matchedSize: aiMeta.requestedSize || decision.matchedSize || null,
                   adSourceId: adReferral?.sourceId || decision.adSourceId || null,
+                  questionMsgId: decision.questionMsgId || visibleCli[visibleCli.length - 1]?.id || null,
                   aiMeta,
                 };
               }
@@ -430,10 +431,12 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           const built = buildWelcomeMessages({
             rule: decision.rule,
             matchedSize: decision.matchedSize,
+            quotedMsgId: decision.questionMsgId || visibleCli[visibleCli.length - 1]?.id || null,
             shift,
             quickMessages: qm.items,
           });
           const insist1At = nextInsistWindow(nowMs + Number(config.insist1_delay_hours) * 3600000, config, ticket.numericId);
+          const welcomeMsgs = built.messages || [built.message1, built.message2].filter(Boolean);
           const plan = {
             numericId: ticket.numericId,
             contact: ticket.contact?.name,
@@ -441,6 +444,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             action: dryRun ? 'dry_run_welcome' : 'welcomed',
             ruleId: decision.rule.id,
             matchedSize: decision.matchedSize,
+            messageCount: welcomeMsgs.length,
             shift: shift.mode,
             signedAs: shift.sellerName || 'Equipo Zono',
             botUserId: config.bot_user_id || null,
@@ -451,6 +455,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             msg1Preview: built.message1.body.slice(0, 140),
             msg1MediaPath: built.message1.mediaPath,
             msg2Preview: built.message2.body.slice(0, 140),
+            msg3Preview: built.message3 ? built.message3.body.slice(0, 140) : null,
             insist1PlannedAt: new Date(insist1At).toISOString(),
             cliText: visibleCli.map(m => m.body || '').join(' | ').slice(0, 140),
           };
@@ -458,17 +463,19 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           summary.welcomed++;
 
           if (!dryRun) {
-            const m1Payload = {
-              body: built.message1.body,
-              clientRequestId: `lead-auto-${ticket.numericId}-w1`,
-              ...(built.message1.mediaPath ? { mediaPath: built.message1.mediaPath, fileName: built.message1.fileName } : {}),
-            };
-            const sent1 = await sendMessageWithAck(env, ticket.id, m1Payload);
-            await sleep(2500);
-            const sent2 = await sendMessageWithAck(env, ticket.id, {
-              body: built.message2.body,
-              clientRequestId: `lead-auto-${ticket.numericId}-w2`,
-            });
+            const botIds = [];
+            for (let idx = 0; idx < welcomeMsgs.length; idx++) {
+              const m = welcomeMsgs[idx];
+              if (idx > 0) await sleep(2000);
+              const payload = {
+                body: m.body,
+                clientRequestId: `lead-auto-${ticket.numericId}-w${idx + 1}`,
+                ...(m.mediaPath ? { mediaPath: m.mediaPath, fileName: m.fileName } : {}),
+                ...(m.quotedMsgId ? { quotedMsgId: m.quotedMsgId } : {}),
+              };
+              const sent = await sendMessageWithAck(env, ticket.id, payload);
+              if (sent.id) botIds.push(sent.id);
+            }
             if (decision.rule.tag_name) {
               await zticket(env, `/tickets/${ticket.id}/tags`, {
                 method: 'POST',
@@ -481,7 +488,6 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
               if (config.bot_queue_id) botPatch.queueId = Number(config.bot_queue_id);
               await patchTicketSafe(env, ticket.id, botPatch).catch(() => null);
             }
-            const botIds = [sent1.id, sent2.id].filter(Boolean);
             if (db) {
               await db('zticket_lead_automation', {
                 method: 'POST',

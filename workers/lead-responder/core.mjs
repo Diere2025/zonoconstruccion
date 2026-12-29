@@ -174,31 +174,31 @@ export function mentionsLocalityOrAddress(rawText) {
 const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+(?:100|1000)|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor|tanque\s+chato|patag[oó]nico|slim|bicapa|cuatricapa|enterrar|es\s+lo\s+mismo\s+que)\b/i;
 
 const WILL_PRICES = {
-  '25': { price: '$229.000', extra: 'ideal para 1 a 2 personas, mide 45 × 37 cm' },
-  '50': { price: '$249.900', extra: 'ideal para 2 a 3 personas, doble conexión superior o inferior' },
-  '80': { price: '$284.900', extra: 'ideal para 3 a 4 personas, doble conexión superior o inferior' },
-  '100': { price: '$309.900', extra: 'ideal para 4 a 5 personas, doble conexión superior o inferior' },
+  '25': { price: '$229.000', extra: 'ideal para 1 a 2 personas · mide 45 × 37 cm · doble conexión superior o inferior' },
+  '50': { price: '$249.900', extra: 'ideal para 2 a 3 personas · mide 73 × 37 cm · doble conexión superior o inferior' },
+  '80': { price: '$284.900', extra: 'ideal para 3 a 4 personas · mide 105 × 37 cm · doble conexión superior o inferior' },
+  '100': { price: '$309.900', extra: 'ideal para 4 a 5 personas · mide 120 × 37 cm · doble conexión superior o inferior' },
 };
 
 const BIGAS_PRICES = {
-  '55': { price: '$319.000', model: 'TU55' },
-  '80': { price: '$345.000', model: 'TU80' },
+  '55': { price: '$319.000', model: 'TU55', extra: 'mide 82 cm alto × 43 cm diámetro · apto gas natural o envasado' },
+  '80': { price: '$345.000', model: 'TU80', extra: 'mide 110 cm alto × 43 cm diámetro · apto gas natural o envasado' },
 };
 
 const AQUAFORT_BEIGE_PRICES = {
-  '300': { price: '$121.900' },
-  '500': { price: '$133.900' },
-  '600': { price: '$147.900' },
-  '750': { price: '$174.900' },
-  '1000': { price: '$229.900' },
+  '300': { price: '$121.900', extra: 'mide 68 cm diámetro × 85 cm alto · con flotante incluido' },
+  '500': { price: '$133.900', extra: 'mide 82 cm diámetro × 100 cm alto · con flotante incluido' },
+  '600': { price: '$147.900', extra: 'mide 84 cm diámetro × 120 cm alto · con flotante incluido' },
+  '750': { price: '$174.900', extra: 'mide 105 cm diámetro × 100 cm alto · con flotante incluido' },
+  '1000': { price: '$229.900', extra: 'mide 105 cm diámetro × 147 cm alto · con flotante incluido' },
 };
 
 const AQUAFORT_GRIS_PRICES = {
-  '300': { price: '$121.900' },
-  '500': { price: '$133.900' },
-  '600': { price: '$147.900' },
-  '750': { price: '$174.900' },
-  '1000': { price: '$214.900' },
+  '300': { price: '$121.900', extra: 'mide 68 cm diámetro × 85 cm alto · con flotante incluido' },
+  '500': { price: '$133.900', extra: 'mide 82 cm diámetro × 100 cm alto · con flotante incluido' },
+  '600': { price: '$147.900', extra: 'mide 84 cm diámetro × 120 cm alto · con flotante incluido' },
+  '750': { price: '$174.900', extra: 'mide 105 cm diámetro × 100 cm alto · con flotante incluido' },
+  '1000': { price: '$214.900', extra: 'mide 105 cm diámetro × 147 cm alto · con flotante incluido' },
 };
 
 const FIXED_SIZE_PRODUCT_KEYS = new Set(['cisterna_anticortes', 'promo_1000_beige', 'promo_750_beige']);
@@ -421,11 +421,14 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     return { action: 'handoff', reason: 'unsupported_capacity', detail: cap.requested, rule: matchedRule };
   }
 
+  const questionMsg = [...fromCli].reverse().find(m => stripAdBoilerplate(m.body || '').length > 0) || fromCli[fromCli.length - 1];
+
   return {
     action: 'welcome',
     rule: matchedRule,
     matchedSize: cap.capacity,
     adSourceId: adReferral?.sourceId || null,
+    questionMsgId: questionMsg?.id || null,
     hasExtraText: Boolean(extraText),
     extraText,
   };
@@ -437,21 +440,20 @@ function findQuickMessage(quickMessages, shortcut) {
   return quickMessages.find(q => String(q.shortcut || '').replace(/^\/+/, '').trim().toLowerCase() === norm) || null;
 }
 
-function buildDirectCapacityLeadIn(productKey, matchedSize, productBody = '') {
-  const alreadyOpensWithIntro = /^(?:💧\s*)?te\s+(?:paso|comparto)/i.test(String(productBody || '').trim());
-  const defaultGreeting = alreadyOpensWithIntro ? '¡Hola! 👋' : '¡Hola! 👋 Te paso precios e info:';
-  if (!matchedSize) return defaultGreeting;
-  const sizes = matchedSize.split('/').filter(Boolean);
+function buildCapacitySpecText(productKey, matchedSize) {
+  if (!matchedSize) return null;
+  const sizes = String(matchedSize).split('/').filter(Boolean);
+  if (!sizes.length) return null;
 
   if (productKey === 'will_cooper') {
     if (sizes.length === 1 && WILL_PRICES[sizes[0]]) {
       const s = sizes[0];
       const info = WILL_PRICES[s];
-      return `¡Hola! 👋 El *Termotanque Eléctrico WILL de ${s} Litros* está *${info.price}* de contado contra entrega (${info.extra}). Te dejo la lista completa:`;
+      return `El *Termotanque Eléctrico WILL de ${s} Litros* está *${info.price}* de contado contra entrega _(${info.extra})_ 💧`;
     }
-    const parts = sizes.filter(s => WILL_PRICES[s]).map(s => `*${s}L: ${WILL_PRICES[s].price}*`);
+    const parts = sizes.filter(s => WILL_PRICES[s]).map(s => `*${s} L:* *${WILL_PRICES[s].price}* _(${WILL_PRICES[s].extra})_`);
     if (parts.length) {
-      return `¡Hola! 👋 En *Termotanque Eléctrico WILL* los valores de contado contra entrega son ${parts.join(' y ')}. Te dejo la lista completa:`;
+      return `En *Termotanque Eléctrico WILL* (contado contra entrega):\n• ${parts.join('\n• ')}`;
     }
   }
 
@@ -459,11 +461,11 @@ function buildDirectCapacityLeadIn(productKey, matchedSize, productBody = '') {
     if (sizes.length === 1 && BIGAS_PRICES[sizes[0]]) {
       const s = sizes[0];
       const info = BIGAS_PRICES[s];
-      return `¡Hola! 👋 El *Termotanque a Gas Universal BIGAS de ${s} Litros (${info.model})* está *${info.price}* _(5% OFF incluido, de contado contra entrega, apto gas natural o envasado)_. Te dejo la lista completa:`;
+      return `El *Termotanque a Gas Universal BIGAS de ${s} Litros (${info.model})* está *${info.price}* de contado contra entrega _(${info.extra} · 5% OFF incluido)_ 🔥`;
     }
-    const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s}L: ${BIGAS_PRICES[s].price}*`);
+    const parts = sizes.filter(s => BIGAS_PRICES[s]).map(s => `*${s} L (${BIGAS_PRICES[s].model}):* *${BIGAS_PRICES[s].price}* _(${BIGAS_PRICES[s].extra})_`);
     if (parts.length) {
-      return `¡Hola! 👋 En *Termotanque a Gas Universal BIGAS* los valores de contado son ${parts.join(' y ')} _(5% OFF incluido)_. Te dejo la lista completa:`;
+      return `En *Termotanque a Gas Universal BIGAS* (contado contra entrega, 5% OFF incluido):\n• ${parts.join('\n• ')}`;
     }
   }
 
@@ -472,15 +474,16 @@ function buildDirectCapacityLeadIn(productKey, matchedSize, productBody = '') {
     const label = productKey === 'tanque_aquafort_gris' ? 'AquaFort Tricapa Gris' : 'AquaFort Tricapa Beige';
     if (sizes.length === 1 && table[sizes[0]]) {
       const s = sizes[0];
-      return `¡Hola! 👋 El *Tanque ${label} de ${s} Litros* (con flotante incluido) está *${table[s].price}* de contado contra entrega. Te dejo la lista completa:`;
+      const info = table[s];
+      return `El *Tanque ${label} de ${s} Litros* está *${info.price}* de contado contra entrega _(${info.extra})_ 💧`;
     }
-    const parts = sizes.filter(s => table[s]).map(s => `*${s}L: ${table[s].price}*`);
+    const parts = sizes.filter(s => table[s]).map(s => `*${s} L:* *${table[s].price}* _(${table[s].extra})_`);
     if (parts.length) {
-      return `¡Hola! 👋 En *Tanques ${label}* (con flotante) los valores de contado son ${parts.join(' y ')}. Te dejo la lista completa:`;
+      return `En *Tanques ${label}* (contado contra entrega):\n• ${parts.join('\n• ')}`;
     }
   }
 
-  return defaultGreeting;
+  return null;
 }
 
 function sanitizeLegacyWarrantyText(text) {
@@ -505,7 +508,7 @@ function polishMessage2(text, matchedSize) {
   return out.trim();
 }
 
-export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages = [] }) {
+export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, shift, quickMessages = [] }) {
   const productQm = findQuickMessage(quickMessages, rule.quick_message_shortcut);
   const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
 
@@ -513,9 +516,43 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   const productMediaPath = productQm?.mediaPath || rule.fallback_media_path || null;
   const productFileName = productQm?.mediaName || rule.fallback_file_name || null;
 
-  const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize, productBody);
+  const alreadyOpensWithIntro = /^(?:💧\s*)?te\s+(?:paso|comparto)/i.test(productBody);
+  const leadIn = alreadyOpensWithIntro ? '¡Hola! 👋' : '¡Hola! 👋 Te paso precios e info:';
   const needsPaymentLine = !/medios\s+de\s+pago/i.test(productBody) && !/3\s*(?:o|y)\s*6\s*cuotas/i.test(productBody);
   const msg1Body = [leadIn, productBody, needsPaymentLine ? PAYMENT_FOOTER_LINE : ''].filter(Boolean).join('\n\n').trim();
+  const message1 = {
+    body: msg1Body,
+    mediaPath: productMediaPath,
+    fileName: productFileName,
+  };
+
+  // If the lead requested a specific capacity supported by the catalog, send 3 crisp messages:
+  //   1) Clean card + full list
+  //   2) Quoted reply with seller intro ("Soy Jazmín...") + exact spec & dimensions of requested size
+  //   3) Short 1-line locality CTA (no repeated seller intro!)
+  const specText = buildCapacitySpecText(rule.product_key, matchedSize);
+  if (specText) {
+    const intro = shift.isPersonal
+      ? `Soy *${shift.sellerName}* de Zono Construcción 😊`
+      : 'Somos el equipo de *Zono Construcción* 😊';
+    const message2 = {
+      body: `${intro} ${specText}`.trim(),
+      ...(quotedMsgId ? { quotedMsgId } : {}),
+    };
+    const message3 = {
+      body: shift.isPersonal
+        ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇'
+        : 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando la info. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇',
+    };
+    return {
+      source: productQm ? `quick_message:/${String(productQm.shortcut || '').replace(/^\/+/, '')}` : 'rule_fallback',
+      msg2Source: 'quoted_spec_with_intro',
+      message1,
+      message2,
+      message3,
+      messages: [message1, message2, message3],
+    };
+  }
 
   // Fixed-size promo rules (e.g. Cisterna 500L, Promo 1000L Beige, Promo 750L Beige) already know the capacity,
   // so Message 2 doesn't ask "y cuántos litros buscás?" redundantly.
@@ -546,18 +583,14 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
     msg2Source = 'short_saludo_template';
   }
   msg2Body = polishMessage2(msg2Body, hasKnownSize);
+  const message2 = { body: msg2Body };
 
   return {
     source: productQm ? `quick_message:/${String(productQm.shortcut || '').replace(/^\/+/, '')}` : 'rule_fallback',
     msg2Source,
-    message1: {
-      body: msg1Body,
-      mediaPath: productMediaPath,
-      fileName: productFileName,
-    },
-    message2: {
-      body: msg2Body,
-    },
+    message1,
+    message2,
+    messages: [message1, message2],
   };
 }
 
