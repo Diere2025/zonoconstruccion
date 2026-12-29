@@ -45,7 +45,7 @@ update public.zticket_lead_config
    set bot_user_id = coalesce(bot_user_id, 6),
        bot_queue_id = coalesce(bot_queue_id, 9),
        sales_queue_id = coalesce(sales_queue_id, 6),
-       enabled_whatsapp_ids = case when enabled_whatsapp_ids = array[4]::integer[] then array[4, 1]::integer[] else enabled_whatsapp_ids end,
+       enabled_whatsapp_ids = case when enabled_whatsapp_ids in (array[4]::integer[], array[4, 1]::integer[]) then array[4, 1, 5]::integer[] else enabled_whatsapp_ids end,
        insist_start_minute = case when insist_start_minute = 510 then 540 else insist_start_minute end,
        day_start_minute = case when day_start_minute = 480 then 540 else day_start_minute end,
        insist2_delay_hours = case when insist2_delay_hours = 28.0 then 8.0 else insist2_delay_hours end,
