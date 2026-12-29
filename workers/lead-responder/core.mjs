@@ -750,14 +750,18 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
   // so Message 2 doesn't ask "y cuántos litros buscás?" redundantly.
   const hasKnownSize = Boolean(matchedSize || FIXED_SIZE_PRODUCT_KEYS.has(rule.product_key));
 
-  // If the product quick message already asks for locality directly, keep Message 2 ultra-short.
+  // If the product quick message already asks for locality directly, keep Message 2 crisp and ALWAYS in question format.
   const productAlreadyAsksLocality = /env[ií]o\s+gratis/i.test(productBody) && /localidad/i.test(productBody);
+  const isMiamiCombo = rule.product_key === 'miami_combo';
 
   let msg2Body;
   let msg2Source;
-  if (productAlreadyAsksLocality) {
+  if (isMiamiCombo && shift.isPersonal) {
+    msg2Body = `Soy *${shift.sellerName}* de Zono Construcción 😊\n¿Qué color preferís (negro o blanco) y de qué localidad sos? Así chequeo si entra con envío gratis 🚚👇`;
+    msg2Source = 'short_saludo_template';
+  } else if (productAlreadyAsksLocality) {
     msg2Body = shift.isPersonal
-      ? `Soy *${shift.sellerName}* de Zono Construcción 😊\nEstoy acá para asesorarte y chequear si tu localidad entra con envío gratis 🚚👇`
+      ? `Soy *${shift.sellerName}* de Zono Construcción 😊\n${hasKnownSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
       : hasKnownSize
         ? 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
         : 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';

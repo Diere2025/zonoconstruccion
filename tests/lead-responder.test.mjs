@@ -353,6 +353,7 @@ test('buildWelcomeMessages builds 3-message quoted reply when capacity is reques
   });
   assert.equal(builtCompact.msg2Source, 'compact_intro');
   assert.match(builtCompact.message2.body, /\*Jazmín\* de Zono Construcción/);
+  assert.match(builtCompact.message2.body, /¿De qué localidad sos/);
   assert.equal(/Medios de pago/i.test(builtCompact.message2.body), false);
 
   // Defensively strips legacy "3 meses en componentes eléctricos" if still present in ZTicket quick message
