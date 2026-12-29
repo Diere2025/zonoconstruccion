@@ -398,6 +398,8 @@ function sanitizeLegacyWarrantyText(text) {
     .trim();
 }
 
+const PAYMENT_FOOTER_LINE = '💳 *Medios de Pago:* Aceptamos Efectivo, Transferencia y Tarjetas Bancarias (3 o 6 cuotas).';
+
 export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages = [] }) {
   const productQm = findQuickMessage(quickMessages, rule.quick_message_shortcut);
   const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
@@ -407,7 +409,8 @@ export function buildWelcomeMessages({ rule, matchedSize, shift, quickMessages =
   const productFileName = productQm?.mediaName || rule.fallback_file_name || null;
 
   const leadIn = buildDirectCapacityLeadIn(rule.product_key, matchedSize);
-  const msg1Body = `${leadIn}\n\n${productBody}`.trim();
+  const needsPaymentLine = !/medios\s+de\s+pago/i.test(productBody) && !/3\s*(?:o|y)\s*6\s*cuotas/i.test(productBody);
+  const msg1Body = [leadIn, productBody, needsPaymentLine ? PAYMENT_FOOTER_LINE : ''].filter(Boolean).join('\n\n').trim();
 
   // If the product quick message already asks for locality directly, keep Message 2 ultra-short.
   const productAlreadyAsksLocality = /env[ií]o\s+gratis/i.test(productBody) && /localidad/i.test(productBody);

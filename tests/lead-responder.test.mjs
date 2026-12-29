@@ -298,6 +298,7 @@ test('buildWelcomeMessages builds 2-message format using live quick messages whe
   assert.equal(built.source, 'quick_message://will'.replace('//', '/'));
   assert.match(built.message1.body, /80 Litros.*\$284\.900/);
   assert.match(built.message1.body, /FICHA LIVE DESDE ZTICKET/);
+  assert.match(built.message1.body, /Medios de Pago:.*Efectivo, Transferencia y Tarjetas Bancarias \(3 o 6 cuotas\)/);
   assert.equal(built.message1.mediaPath, 'live-will.jpeg');
   assert.match(built.message2.body, /Soy \*Ludmila\* de Zono Construcción/);
   assert.match(built.message2.body, /localidad/i);
