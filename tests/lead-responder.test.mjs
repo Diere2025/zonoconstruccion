@@ -1108,5 +1108,160 @@ test('runCycle sends 3 messages with quotedMsgId on message 2 when a lead asks f
   assert.equal(postMsgs[2].body.body, '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇');
 });
 
+test('Linea 4181 BioFort rules classify Combo 500L, 1000L override, septica 300L quoted 3-msg, and hand off installation/sizing/PDF', () => {
+  const RULES_4181 = [
+    {
+      id: 'biokit_1000_4181', enabled: true, priority: 4, whatsapp_ids: [7],
+      product_key: 'biokit_1000', quick_message_shortcut: 'biodigestorkit2',
+      ad_source_ids: [], trigger_patterns: ['(?:combo|kit)\\s*(?:biodigestor\\s*)?(?:biofort\\s*)?(?:convencional\\s*)?1\\.?000\\s*l'],
+      tag_name: 'Kit Biodigestor', fallback_body: 'Kit 1000L $612.650', insist2_quick_message_shortcut: 'croquisbio',
+    },
+    {
+      id: 'biokit_700_4181', enabled: true, priority: 5, whatsapp_ids: [7],
+      product_key: 'biokit_700', quick_message_shortcut: 'biokit700',
+      ad_source_ids: [], trigger_patterns: ['autolimpia', 'biofort\\s*700\\s*l'],
+      tag_name: 'Kit Biodigestor', fallback_body: 'Kit Autolimpiable 700L $525.980', insist2_quick_message_shortcut: 'croquisautolimpiante',
+    },
+    {
+      id: 'biokit_500_4181', enabled: true, priority: 10, whatsapp_ids: [7],
+      product_key: 'biokit_500', quick_message_shortcut: 'biokit500',
+      ad_source_ids: ['120247873017910258', '120247873017920258'],
+      trigger_patterns: ['combo\\s+biofort\\s+500\\s*l', 'kit\\s+(?:biodigestor\\s+)?(?:biofort\\s+)?500\\s*l'],
+      tag_name: 'Kit Biodigestor', fallback_body: 'Kit 500L $391.850', insist2_quick_message_shortcut: 'croquisbio',
+    },
+    {
+      id: 'septica_biofort_4181', enabled: true, priority: 12, whatsapp_ids: [7],
+      product_key: 'septica_biofort', quick_message_shortcut: 'septicabiofort',
+      ad_source_ids: [], trigger_patterns: ['c[aá]mara\\s+s[eé]ptica', '\\bs[eé]ptica\\b'],
+      tag_name: 'Kit Biodigestor', fallback_body: 'Sépticas 300L a 1000L', insist2_quick_message_shortcut: 'medidasseptica',
+    },
+    {
+      id: 'biofort_catalogo_4181', enabled: true, priority: 15, whatsapp_ids: [7],
+      product_key: 'biofort_catalogo', quick_message_shortcut: 'biofort',
+      ad_source_ids: [], trigger_patterns: ['biodigestor(?:es)?', '\\bbiofort\\b'],
+      tag_name: 'Kit Biodigestor', fallback_body: 'Biodigestores 500L a 3000L', insist2_quick_message_shortcut: 'medidasbiodigestores',
+    },
+  ];
+  const cfg4181 = { ...DEFAULT_CONFIG, enabled_whatsapp_ids: [7] };
+  const now = Date.parse('2026-12-29T16:00:00Z');
+  const older = '2026-12-29T15:58:00Z';
+  const mk4181 = (overrides = {}) => mkTicket({
+    whatsappId: 7,
+    whatsapp: { id: 7, name: 'Linea 4181', active: true, status: 'CONNECTED' },
+    ...overrides,
+  });
+
+  // 1. Standard Combo BioFort 500L ad -> welcome (2 messages, no "cuántos litros buscás")
+  const r500 = classifyLead({
+    ticket: mk4181(),
+    messages: [{ id: 'b1', fromMe: false, body: '¡Hola! Quiero consultar por el Combo BioFort 500L de $391.850. 🌱', adReferral: { sourceId: '120247873017910258' }, createdAt: older }],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(r500.action, 'welcome');
+  assert.equal(r500.rule.id, 'biokit_500_4181');
+  const built500 = buildWelcomeMessages({
+    rule: r500.rule, matchedSize: r500.matchedSize, quotedMsgId: r500.questionMsgId,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [{ shortcut: 'biokit500', message: '♻️ *Kit Biodigestor BioFort 500 Lts*', mediaPath: 'quickMessage/biokit500_lote3_dic2026.jpg' }],
+  });
+  assert.equal(built500.messages.length, 2);
+  assert.equal(/litros/i.test(built500.message2.body), false);
+  assert.match(built500.message1.body, /Medios de Pago/);
+
+  // 2. Client edited ad text to "Combo BioFort 1000L" -> picks biokit_1000_4181 (NOT 500L!)
+  const r1000 = classifyLead({
+    ticket: mk4181(),
+    messages: [{ id: 'b2', fromMe: false, body: '¡Hola! Quiero consultar por el Combo BioFort 1000L', adReferral: { sourceId: '120247873017910258' }, createdAt: older }],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(r1000.action, 'welcome');
+  assert.equal(r1000.rule.id, 'biokit_1000_4181');
+
+  // 3. "cámara séptica más chica" -> septica_biofort_4181 + matchedSize='300' -> 3-message quoted reply!
+  const rSept = classifyLead({
+    ticket: mk4181(),
+    messages: [{ id: 'b3', fromMe: false, body: 'Me pasarías el precio de la cámara séptica más chica que tengas', createdAt: older }],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(rSept.action, 'welcome');
+  assert.equal(rSept.rule.id, 'septica_biofort_4181');
+  assert.equal(rSept.matchedSize, '300');
+  const builtSept = buildWelcomeMessages({
+    rule: rSept.rule, matchedSize: rSept.matchedSize, quotedMsgId: rSept.questionMsgId,
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: [{ shortcut: 'septicabiofort', message: '♻️ *CÁMARAS SÉPTICAS REFORZADAS*' }],
+  });
+  assert.equal(builtSept.messages.length, 3);
+  assert.equal(builtSept.message2.quotedMsgId, 'b3');
+  assert.match(builtSept.message2.body, /300 Litros.*\$108\.400/);
+
+  // 4. Installation question, sizing for 2 people, "otros tamaños", or PDF -> handoff (preserving tag when recognizable)
+  const rInst = classifyLead({
+    ticket: mk4181(),
+    messages: [
+      { id: 'b4', fromMe: false, body: '¡Hola! Quiero consultar por el Combo BioFort 500L de $391.850. 🌱', adReferral: { sourceId: '120247873017910258' }, createdAt: older },
+      { id: 'b5', fromMe: false, body: 'Buenos días! Hacen instalación también?!', createdAt: older },
+    ],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(rInst.action, 'handoff');
+  assert.equal(rInst.reason, 'manual_query');
+  assert.equal(rInst.rule?.tag_name, 'Kit Biodigestor');
+
+  const rSizing = classifyLead({
+    ticket: mk4181(),
+    messages: [
+      { id: 'b6', fromMe: false, body: '¡Hola! Quiero consultar por el Combo BioFort 500L de $391.850. 🌱', createdAt: older },
+      { id: 'b7', fromMe: false, body: 'Para una cabaña de dos personas , alcanza ?.. gracias', createdAt: older },
+    ],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(rSizing.action, 'handoff');
+  assert.equal(rSizing.reason, 'manual_query');
+
+  const rPdf = classifyLead({
+    ticket: mk4181(),
+    messages: [{ id: 'b8', fromMe: false, mediaType: 'application', body: 'Catalogo_Thomas_Perrupato_2027.pdf', createdAt: older }],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(rPdf.action, 'handoff');
+  assert.equal(rPdf.reason, 'contains_client_media');
+
+  // 5. Insistencia 2 for croquisbio uses croquis intro instead of "medidas"
+  const i2Croquis = buildInsist2Message({
+    rule: RULES_4181[2],
+    quickMessages: [{ shortcut: 'croquisbio', message: '📐 Croquis de instalación del *Biodigestor Convencional BioFort*.', mediaPath: 'quickMessage/croquisbio.jpg' }],
+  });
+  assert.match(i2Croquis.body, /croquis de instalaci[oó]n/i);
+  assert.equal(i2Croquis.mediaPath, 'quickMessage/croquisbio.jpg');
+
+  // 6. Regression: Combo 500L ad whose adReferral.body mentions "autolimpiable" must STILL match biokit_500_4181 (NOT 700L), and "teniendo poso ?" hands off
+  const r500AdBody = classifyLead({
+    ticket: mk4181(),
+    messages: [{
+      id: 'b9', fromMe: false,
+      body: '¡Hola! Quiero consultar por el Combo BioFort 500L de $391.850. 🌱',
+      adReferral: { sourceId: '120247873017920258', title: 'Combo BioFort 500 L · $391.850', body: 'También tenemos autolimpiante 700L' },
+      createdAt: older,
+    }],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(r500AdBody.action, 'welcome');
+  assert.equal(r500AdBody.rule.id, 'biokit_500_4181');
+
+  const rPozo = classifyLead({
+    ticket: mk4181(),
+    messages: [
+      { id: 'b10', fromMe: false, body: '¡Hola! Quiero consultar por el Combo BioFort 500L de $391.850. 🌱', createdAt: older },
+      { id: 'b11', fromMe: false, body: 'Eso es teniendo poso ?', createdAt: older },
+    ],
+    rules: RULES_4181, nowMs: now, config: cfg4181,
+  });
+  assert.equal(rPozo.action, 'handoff');
+  assert.equal(rPozo.reason, 'manual_query');
+  assert.equal(rPozo.rule?.tag_name, 'Kit Biodigestor');
+});
+
+
 
 

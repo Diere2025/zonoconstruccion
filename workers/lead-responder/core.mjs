@@ -154,7 +154,7 @@ export function stripAdBoilerplate(text) {
 
 const LOCALITY_PHRASE_RE = /\b(?:soy\s+de|vivo\s+en|estoy\s+en|para\s+(?:la\s+)?zona\s+de|zona\s+(?:norte|sur|oeste|este)|llegan\s+a|env[ií]an?\s+a|env[ií]os?\s+a|entregan?\s+en|entrega\s+en|mandan\s+a|despachan\s+a|c[oó]digo\s+postal|cp\s*\d{4}|partido\s+de\s+la\s+costa)\b/i;
 
-const KNOWN_PLACES_RE = /\b(?:caba|capital\s+federal|gba|buenos\s+aires|bs\s*as|mor[oó]n|castelar|haedo|ramos\s+mej[ií]a|ituzaing[oó]|merlo|moreno|paso\s+del\s+rey|san\s+miguel|mu[ñn]iz|bella\s+vista|jos[eé]\s+c\.?\s*paz|malvinas\s+argentinas|los\s+polvorines|polvorines|tortuguitas|grand\s+bourg|pilar|escobar|gar[ií]n|maschwitz|tigre|pacheco|don\s+torcuato|san\s+fernando|san\s+isidro|mart[ií]nez|vicente\s+l[oó]pez|olivos|munro|san\s+mart[ií]n|villa\s+ballester|ballester|caseros|ciudadela|tres\s+de\s+febrero|hurlingham|la\s+matanza|san\s+justo|laferrere|gonz[aá]lez\s+cat[aá]n|cat[aá]n|isidro\s+casanova|virrey\s+del\s+pino|tapiales|aldo\s+bonzi|lomas\s+de\s+zamora|banfield|temperley|lan[uú]s|avellaneda|quilmes|bernal|ezpeleta|berazategui|florencio\s+varela|varela|almirante\s+brown|adrogu[eé]|burzaco|longchamps|claypole|glew|ezeiza|canning|monte\s+grande|esteban\s+echeverr[ií]a|trist[aá]n\s+su[aá]rez|ca[ñn]uelas|san\s+vicente|alejandro\s+korn|guernica|la\s+plata|berisso|ensenada|city\s+bell|villa\s+elisa|los\s+hornos|lisandro\s+olmos|abasto|campana|z[aá]rate|luj[aá]n|general\s+rodr[ií]guez|rodr[ií]guez|mercedes|marcos\s+paz|mar\s+del\s+plata|necochea|bah[ií]a\s+blanca|tandil|olavarr[ií]a|pinamar|villa\s+gesell|c[oó]rdoba|rosario|santa\s+fe|mendoza|tucum[aá]n|salta|jujuy|neuqu[eé]n|bariloche|r[ií]o\s+negro|chubut|tierra\s+del\s+fuego|ushuaia|misiones|corrientes|chaco|entre\s+r[ií]os|san\s+juan|san\s+luis|la\s+pampa|la\s+rioja|catamarca|formosa|santiago\s+del\s+estero|caballito|palermo|belgrano|n[uú][ñn]ez|barracas|recoleta|almagro|villa\s+urquiza|devoto|mataderos|liniers|lugano|pompeya|boedo|chacarita|colegiales|saavedra|flores|floresta)\b/i;
+const KNOWN_PLACES_RE = /(?<![a-záéíóúñ])(?:caba|capital\s+federal|gba|buenos\s+aires|bs\s*as|mor[oó]n|castelar|haedo|ramos\s+mej[ií]a|ituzaing[oó]|merlo|moreno|paso\s+del\s+rey|san\s+miguel|mu[ñn]iz|bella\s+vista|jos[eé]\s+c\.?\s*paz|malvinas\s+argentinas|los\s+polvorines|polvorines|tortuguitas|grand\s+bourg|pilar|escobar|gar[ií]n|maschwitz|tigre|pacheco|don\s+torcuato|san\s+fernando|san\s+isidro|mart[ií]nez|vicente\s+l[oó]pez|olivos|munro|san\s+mart[ií]n|villa\s+ballester|ballester|caseros|ciudadela|tres\s+de\s+febrero|hurlingham|la\s+matanza|san\s+justo|laferrere|gonz[aá]lez\s+cat[aá]n|cat[aá]n|isidro\s+casanova|virrey\s+del\s+pino|tapiales|aldo\s+bonzi|lomas\s+de\s+zamora|banfield|temperley|lan[uú]s|avellaneda|quilmes|bernal|ezpeleta|berazategui|florencio\s+varela|varela|almirante\s+brown|adrogu[eé]|burzaco|longchamps|claypole|glew|ezeiza|canning|monte\s+grande|esteban\s+echeverr[ií]a|trist[aá]n\s+su[aá]rez|ca[ñn]uelas|san\s+vicente|alejandro\s+korn|guernica|la\s+plata|berisso|ensenada|city\s+bell|villa\s+elisa|los\s+hornos|lisandro\s+olmos|abasto|campana|z[aá]rate|luj[aá]n|general\s+rodr[ií]guez|rodr[ií]guez|mercedes|marcos\s+paz|mar\s+del\s+plata|necochea|bah[ií]a\s+blanca|tandil|olavarr[ií]a|pinamar|villa\s+gesell|c[oó]rdoba|rosario|santa\s+fe|mendoza|tucum[aá]n|salta|jujuy|neuqu[eé]n|bariloche|r[ií]o\s+negro|chubut|tierra\s+del\s+fuego|ushuaia|misiones|corrientes|chaco|entre\s+r[ií]os|san\s+juan|san\s+luis|la\s+pampa|la\s+rioja|catamarca|formosa|santiago\s+del\s+estero|caballito|palermo|belgrano|n[uú][ñn]ez|barracas|recoleta|almagro|villa\s+urquiza|devoto|mataderos|liniers|lugano|pompeya|boedo|chacarita|colegiales|saavedra|flores|floresta)(?![a-záéíóúñ])/i;
 
 // Street address like "Finochietto 990" or "Av Rivadavia 4500", excluding prices/liters/models
 const STREET_ADDRESS_RE = /\b(?:av\.?\s+|calle\s+)?(?!de\b|el\b|la\b|los\b|las\b|por\b|para\b|hasta\b|un\b|uno\b|con\b|sin\b|en\b|es\b|son\b|del\b|will\b|cooper\b|universal\b|biofort\b|aquafort\b|tu\b|tue\b|termo\w*\b|litros?\b|lts?\b|cuotas?\b)[a-záéíóúñ]{4,}\s+\d{3,5}\b(?!(?:\s*(?:l\b|lt|litro|pesos|mil|w\b|watt)))/i;
@@ -171,7 +171,7 @@ export function mentionsLocalityOrAddress(rawText) {
   return { matched: false, detail: null };
 }
 
-const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+(?:100|1000)|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor|tanque\s+chato|patag[oó]nico|slim|bicapa|cuatricapa|enterrar|es\s+lo\s+mismo\s+que)\b/i;
+const MANUAL_QUERY_RE = /\b(?:instalan|instalaci[oó]n|colocan|colocaci[oó]n|llave\s+en\s+mano|zanjeo|se\s+vac[ií]a|vaciado|mantenimiento|teniendo\s+po[sz]o|(?:con|sin)\s+po[sz]o|po[sz]o\s+ciego|napas?|caba[ñn]a|alcanza\b|para\s+(?:cu[aá]ntas|\d+|dos|tres|cuatro|cinco|seis|siete|ocho)\s+personas|otros?\s+tama[ñn]os?|otras?\s+medidas?|otros?\s+litros?|c[oó]mo\s+lo\s+reservo|reservar|reunirnos|proyecto|(?:de\s+)?a?d[oó]nde\s+(?:son|sos|est[aá]n|se\s+encuentran|quedan)|ubicaci[oó]n|direcci[oó]n\s+del\s+local|procedencia|origen|m[aá]s\s+grandes?\s+de\s+(?:100|1000)|tiro\s+balanceado|sherman|escorial|rheem|se[ñn]orial|saiar|calef[oó]n|plazo\s+de\s+entrega|tarjeta\s+naranja|cuotas?\s+con|recargo|cambio\s+del\s+termotanque|reclamo|garant[ií]a\s+falla|no\s+calienta|pierde\s+agua|factura\s+a|mayorista|por\s+mayor|tanque\s+chato|patag[oó]nico|slim|bicapa|cuatricapa|enterrar|es\s+lo\s+mismo\s+que)\b/i;
 
 const WILL_PRICES = {
   '25': { price: '$229.000', extra: 'ideal para 1 a 2 personas · mide 45 × 37 cm · doble conexión superior o inferior' },
@@ -201,7 +201,40 @@ const AQUAFORT_GRIS_PRICES = {
   '1000': { price: '$214.900', extra: 'mide 105 cm diámetro × 147 cm alto · con flotante incluido' },
 };
 
-const FIXED_SIZE_PRODUCT_KEYS = new Set(['cisterna_anticortes', 'promo_1000_beige', 'promo_750_beige']);
+const BIOFORT_PRICES = {
+  '500': { price: '$258.600', extra: 'mide 84 cm diámetro × 105 cm alto · 5 años de garantía' },
+  '600': { price: '$274.900', extra: 'mide 84 cm diámetro × 120 cm alto · 5 años de garantía' },
+  '700': { price: '$489.600', extra: 'modelo Autolimpiante · mide 87 cm diámetro × 150 cm alto · 5 años de garantía' },
+  '750': { price: '$303.800', extra: 'mide 105 cm diámetro × 100 cm alto · 5 años de garantía' },
+  '1000': { price: '$336.300', extra: 'mide 99 cm diámetro × 147 cm alto · 5 años de garantía' },
+};
+
+const SEPTICA_BIOFORT_PRICES = {
+  '300': { price: '$108.400', extra: 'mide 71 cm ancho × 86 cm alto · 5 años de garantía' },
+  '500': { price: '$129.900', extra: 'mide 84 cm ancho × 100 cm alto · 5 años de garantía' },
+  '600': { price: '$151.900', extra: 'mide 84 cm ancho × 120 cm alto · 5 años de garantía' },
+  '750': { price: '$166.700', extra: 'mide 105 cm ancho × 100 cm alto · 5 años de garantía' },
+  '1000': { price: '$221.000', extra: 'mide 99 cm ancho × 147 cm alto · 5 años de garantía' },
+};
+
+const FIXED_SIZE_PRODUCT_KEYS = new Set([
+  'cisterna_anticortes',
+  'promo_1000_beige',
+  'promo_750_beige',
+  'biokit_500',
+  'biokit_600',
+  'biokit_700',
+  'biokit_750',
+  'biokit_1000',
+]);
+
+const BIOKIT_FIXED_SIZE_MAP = {
+  biokit_500: '500',
+  biokit_600: '600',
+  biokit_700: '700',
+  biokit_750: '750',
+  biokit_1000: '1000',
+};
 
 export function extractRequestedCapacity(rawText, productKey) {
   const extra = stripAdBoilerplate(rawText);
@@ -211,8 +244,25 @@ export function extractRequestedCapacity(rawText, productKey) {
   if (productKey === 'will_cooper' && /\b229\.?000\b/.test(extra)) {
     return { capacity: '25', unsupported: false };
   }
+  // Special case: "cámara séptica más chica" -> 300L
+  if (productKey === 'septica_biofort' && /\bm[aá]s\s+chic[ao]\b/i.test(extra)) {
+    return { capacity: '300', unsupported: false };
+  }
 
-  const isTankProduct = ['tanque_aquafort_beige', 'tanque_aquafort_gris', 'promo_1000_beige', 'promo_750_beige', 'cisterna_anticortes'].includes(productKey);
+  const isTankProduct = [
+    'tanque_aquafort_beige',
+    'tanque_aquafort_gris',
+    'promo_1000_beige',
+    'promo_750_beige',
+    'cisterna_anticortes',
+    'biokit_500',
+    'biokit_600',
+    'biokit_700',
+    'biokit_750',
+    'biokit_1000',
+    'biofort_catalogo',
+    'septica_biofort',
+  ].includes(productKey);
   const matches = isTankProduct
     ? [...extra.matchAll(/\b(\d{1}\.?\d{3}|\d{3})\s*(?:l\b|lts?\b|litros?\b)?/gi)]
         .map(m => m[1].replace(/\./g, ''))
@@ -270,6 +320,27 @@ export function extractRequestedCapacity(rawText, productKey) {
     return { capacity: '500', unsupported: false };
   }
 
+  if (BIOKIT_FIXED_SIZE_MAP[productKey]) {
+    const expected = BIOKIT_FIXED_SIZE_MAP[productKey];
+    const unsupported = unique.filter(c => c !== expected);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: expected, unsupported: false };
+  }
+
+  if (productKey === 'biofort_catalogo') {
+    const supported = unique.filter(c => BIOFORT_PRICES[c]);
+    const unsupported = unique.filter(c => !BIOFORT_PRICES[c]);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: supported.join('/'), unsupported: false };
+  }
+
+  if (productKey === 'septica_biofort') {
+    const supported = unique.filter(c => SEPTICA_BIOFORT_PRICES[c]);
+    const unsupported = unique.filter(c => !SEPTICA_BIOFORT_PRICES[c]);
+    if (unsupported.length > 0) return { capacity: null, unsupported: true, requested: unique.join('/') };
+    return { capacity: supported.join('/'), unsupported: false };
+  }
+
   return { capacity: null, unsupported: false };
 }
 
@@ -321,6 +392,7 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
 
   const hasAudio = fromCli.some(m => /audio|ptt/i.test(m.mediaType || ''));
+  const hasDocumentOrVideo = fromCli.some(m => /^(?:video|application|document)$/i.test(m.mediaType || ''));
   const hasBase64OrPhoto = fromCli.some(m =>
     /^data:image\//i.test(String(m.body || '').trim()) ||
     (m.mediaType === 'image' && !m.adReferral && !/^¡?hola!/i.test(String(m.body || '').trim()) && !/link:\s*https?:\/\//i.test(String(m.body || '')))
@@ -337,8 +409,8 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   if (hasAudio) {
     return { action: 'handoff', reason: 'contains_audio' };
   }
-  if (hasBase64OrPhoto) {
-    // Still tag product if recognizable, then hand off so human sees the photo the customer sent
+  if (hasBase64OrPhoto || hasDocumentOrVideo) {
+    // Still tag product if recognizable, then hand off so human sees the photo/video/PDF the customer sent
     const activeRules = (rules || [])
       .filter(r => r.enabled)
       .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)))
@@ -348,7 +420,7 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
       (adReferral?.sourceId && Array.isArray(r.ad_source_ids) && r.ad_source_ids.includes(String(adReferral.sourceId))) ||
       (Array.isArray(r.trigger_patterns) && r.trigger_patterns.some(pat => new RegExp(pat, 'i').test(haystack)))
     ) || null;
-    return { action: 'handoff', reason: 'contains_client_image', rule: tagRule };
+    return { action: 'handoff', reason: hasBase64OrPhoto ? 'contains_client_image' : 'contains_client_media', rule: tagRule };
   }
 
   // Strict locality / address rule: hand off to human so shipping is answered with 100% accuracy
@@ -389,14 +461,14 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
 
   let matchedRule = null;
+  const triggerHaystack = [combinedText, adReferral?.title || ''].join(' ');
   for (const rule of activeRules) {
     if (adReferral?.sourceId && Array.isArray(rule.ad_source_ids) && rule.ad_source_ids.includes(String(adReferral.sourceId))) {
       matchedRule = rule;
       break;
     }
     const patterns = Array.isArray(rule.trigger_patterns) ? rule.trigger_patterns : [];
-    const haystack = [combinedText, adReferral?.title || '', adReferral?.body || ''].join(' ');
-    if (patterns.some(pat => new RegExp(pat, 'i').test(haystack))) {
+    if (patterns.some(pat => new RegExp(pat, 'i').test(triggerHaystack))) {
       matchedRule = rule;
       break;
     }
@@ -415,6 +487,13 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
         matchedRule = generalBeigeRule;
         cap = beigeCap;
       }
+    }
+  }
+  if (cap.unsupported && matchedRule.product_key === 'biokit_500' && cap.requested) {
+    const targetRule = activeRules.find(r => r.product_key === `biokit_${cap.requested}`);
+    if (targetRule) {
+      matchedRule = targetRule;
+      cap = { capacity: cap.requested, unsupported: false };
     }
   }
   if (cap.unsupported) {
@@ -480,6 +559,30 @@ function buildCapacitySpecText(productKey, matchedSize) {
     const parts = sizes.filter(s => table[s]).map(s => `*${s} L:* *${table[s].price}* _(${table[s].extra})_`);
     if (parts.length) {
       return `En *Tanques ${label}* (contado contra entrega):\n• ${parts.join('\n• ')}`;
+    }
+  }
+
+  if (productKey === 'biofort_catalogo') {
+    if (sizes.length === 1 && BIOFORT_PRICES[sizes[0]]) {
+      const s = sizes[0];
+      const info = BIOFORT_PRICES[s];
+      return `El *Biodigestor BioFort de ${s} Litros* está *${info.price}* de contado contra entrega _(${info.extra})_ ♻️`;
+    }
+    const parts = sizes.filter(s => BIOFORT_PRICES[s]).map(s => `*${s} L:* *${BIOFORT_PRICES[s].price}* _(${BIOFORT_PRICES[s].extra})_`);
+    if (parts.length) {
+      return `En *Biodigestores BioFort* (contado contra entrega):\n• ${parts.join('\n• ')}`;
+    }
+  }
+
+  if (productKey === 'septica_biofort') {
+    if (sizes.length === 1 && SEPTICA_BIOFORT_PRICES[sizes[0]]) {
+      const s = sizes[0];
+      const info = SEPTICA_BIOFORT_PRICES[s];
+      return `La *Cámara Séptica Reforzada BioFort de ${s} Litros* está *${info.price}* de contado contra entrega _(${info.extra})_ ♻️`;
+    }
+    const parts = sizes.filter(s => SEPTICA_BIOFORT_PRICES[s]).map(s => `*${s} L:* *${SEPTICA_BIOFORT_PRICES[s].price}* _(${SEPTICA_BIOFORT_PRICES[s].extra})_`);
+    if (parts.length) {
+      return `En *Cámaras Sépticas BioFort* (contado contra entrega):\n• ${parts.join('\n• ')}`;
     }
   }
 
@@ -664,8 +767,12 @@ export function buildInsist2Message({ rule, numericId = 0, quickMessages = [], m
   const rawBody = sanitizeLegacyWarrantyText(
     qm?.message || rule?.insist2_body || '¡Hola de nuevo! 😊 Cualquier duda con medidas, instalación o entrega, acá estamos para ayudarte. Recordá que abonás al recibir (sin seña).'
   );
+  const isCroquis = /^croquis/i.test(String(rule?.insist2_quick_message_shortcut || ''));
+  const intro = isCroquis
+    ? '¡Hola de nuevo! 😊 Te dejo a mano el croquis de instalación para que veas qué simple es conectarlo:'
+    : '¡Hola de nuevo! 😊 Te dejo a mano las medidas por si estabas midiendo el lugar:';
   const body = qm?.message
-    ? `¡Hola de nuevo! 😊 Te dejo a mano las medidas por si estabas midiendo el lugar:\n\n${rawBody}\n\nRecordá que *abonás recién al recibir en tu domicilio (sin señas)* 🚚 Cualquier duda acá estoy 👇`
+    ? `${intro}\n\n${rawBody}\n\nRecordá que *abonás recién al recibir en tu domicilio (sin señas)* 🚚 Cualquier duda acá estoy 👇`
     : rawBody;
   const mediaPath = qm?.mediaPath || rule?.insist2_media_path || null;
   const fileName = qm?.mediaName || rule?.insist2_file_name || null;
