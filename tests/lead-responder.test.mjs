@@ -1430,6 +1430,47 @@ test('Linea 3454 (Universal Electrico + BioFort 700L) and Linea 4592 (500L Beige
   });
   assert.equal(latex.action, 'welcome');
   assert.equal(latex.rule.id, 'latex_zono_3690');
+
+  // 8. Tank query for 500L/750L/1000L upgrades directly to the 3-option promo quick message (Solo / + Flotante / Combo con Base)
+  const tankRule = {
+    id: 'tanque_aquafort_beige_6073',
+    product_key: 'tanque_aquafort_beige',
+    quick_message_shortcut: 'aquafort',
+    fallback_body: 'Lista general tanques',
+  };
+  const promo500Built = buildWelcomeMessages({
+    rule: tankRule,
+    matchedSize: '500',
+    quotedMsgId: 'cli-tank-500',
+    shift: { mode: 'ludmila', sellerName: 'Ludmila', userId: 4, isPersonal: true },
+    quickMessages: [
+      { shortcut: 'aquafort', message: 'Lista general beige', mediaPath: 'aquafort.png' },
+      { shortcut: 'promo500beige', message: 'Te paso el detalle de las *Promociones para el Tanque Aquafort 500L Tricapa Beige*\nOpción 1 Solo $123.900\nOpción 2 + flotante $133.900\nOpción 3 Combo completo + base $184.900', mediaPath: 'promo500beige.jpg' },
+    ],
+  });
+  assert.equal(promo500Built.source, 'quick_message:/promo500beige');
+  assert.equal(promo500Built.msg2Source, 'quoted_tank_promo_options');
+  assert.equal(promo500Built.messages.length, 2);
+  assert.equal(promo500Built.message1.mediaPath, 'promo500beige.jpg');
+  assert.match(promo500Built.message1.body, /Opción 3 Combo completo/);
+  assert.equal(promo500Built.message2.quotedMsgId, 'cli-tank-500');
+  assert.match(promo500Built.message2.body, /82 cm diámetro × 100 cm alto/);
+  assert.match(promo500Built.message2.body, /Cuál de las 3 opciones te sirve más/);
+
+  // 300L (no 3-option promo card) still uses full /aquafort list + 3-message quoted spec
+  const tank300Built = buildWelcomeMessages({
+    rule: tankRule,
+    matchedSize: '300',
+    quotedMsgId: 'cli-tank-300',
+    shift: { mode: 'ludmila', sellerName: 'Ludmila', userId: 4, isPersonal: true },
+    quickMessages: [
+      { shortcut: 'aquafort', message: 'Lista general beige', mediaPath: 'aquafort.png' },
+      { shortcut: 'promo500beige', message: 'Promo 500L' },
+    ],
+  });
+  assert.equal(tank300Built.source, 'quick_message:/aquafort');
+  assert.equal(tank300Built.messages.length, 3);
+  assert.match(tank300Built.message2.body, /300 Litros.*\$121\.900/);
 });
 
 

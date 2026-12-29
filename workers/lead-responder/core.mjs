@@ -664,8 +664,23 @@ function polishMessage2(text, matchedSize) {
   return out.trim();
 }
 
+const TANK_PROMO_SHORTCUTS = {
+  tanque_aquafort_beige: { '500': 'promo500beige', '750': 'promo750beige', '1000': 'promo1000beige' },
+  tanque_aquafort_gris: { '500': 'promo500', '750': 'promo750', '1000': 'promo1000' },
+};
+
+const TANK_DIMENSIONS = {
+  '500': '82 cm diámetro × 100 cm alto',
+  '750': '105 cm diámetro × 100 cm alto',
+  '1000': '105 cm diámetro × 147 cm alto',
+};
+
 export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, shift, quickMessages = [] }) {
-  const productQm = findQuickMessage(quickMessages, rule.quick_message_shortcut);
+  const singleSize = matchedSize && !String(matchedSize).includes('/') ? String(matchedSize) : null;
+  const tankPromoShortcut = singleSize ? TANK_PROMO_SHORTCUTS[rule.product_key]?.[singleSize] || null : null;
+  const tankPromoQm = tankPromoShortcut ? findQuickMessage(quickMessages, tankPromoShortcut) : null;
+
+  const productQm = tankPromoQm || findQuickMessage(quickMessages, rule.quick_message_shortcut);
   const saludoEnvioQm = findQuickMessage(quickMessages, 'saludoenvio');
 
   const productBody = sanitizeLegacyWarrantyText(productQm?.message || rule.fallback_body || '');
@@ -681,6 +696,27 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
     mediaPath: productMediaPath,
     fileName: productFileName,
   };
+
+  // When a tank lead specifically asks for 500L, 750L, or 1000L, upgrade Message 1 directly to the
+  // dedicated 3-option promo card (Solo / + Flotante / Combo con Base Mallada) and follow up with
+  // a single quoted Message 2 giving dimensions + asking which of the 3 options and locality.
+  if (tankPromoQm && singleSize) {
+    const dimText = TANK_DIMENSIONS[singleSize] ? ` El de *${singleSize} Litros* mide *${TANK_DIMENSIONS[singleSize]}*.` : '';
+    const msg2Body = shift.isPersonal
+      ? `Soy *${shift.sellerName}* de Zono Construcción 😊${dimText}\n¿Cuál de las 3 opciones te sirve más y de qué localidad sos? Así chequeo si entra con envío gratis 🚚👇`
+      : `Somos el equipo de *Zono Construcción* 😊${dimText}\nEn este momento estamos fuera de horario de atención, pero dejanos qué opción te interesa y tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇`;
+    const message2 = {
+      body: msg2Body,
+      ...(quotedMsgId ? { quotedMsgId } : {}),
+    };
+    return {
+      source: `quick_message:/${String(tankPromoQm.shortcut || tankPromoShortcut).replace(/^\/+/, '')}`,
+      msg2Source: 'quoted_tank_promo_options',
+      message1,
+      message2,
+      messages: [message1, message2],
+    };
+  }
 
   // If the lead requested a specific capacity supported by the catalog, send 3 crisp messages:
   //   1) Clean card + full list
