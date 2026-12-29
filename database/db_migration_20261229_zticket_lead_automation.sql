@@ -45,6 +45,7 @@ update public.zticket_lead_config
    set bot_user_id = coalesce(bot_user_id, 6),
        bot_queue_id = coalesce(bot_queue_id, 9),
        sales_queue_id = coalesce(sales_queue_id, 6),
+       enabled_whatsapp_ids = case when enabled_whatsapp_ids = array[4]::integer[] then array[4, 1]::integer[] else enabled_whatsapp_ids end,
        insist_start_minute = case when insist_start_minute = 510 then 540 else insist_start_minute end,
        day_start_minute = case when day_start_minute = 480 then 540 else day_start_minute end,
        insist2_delay_hours = case when insist2_delay_hours = 28.0 then 8.0 else insist2_delay_hours end,
@@ -130,9 +131,10 @@ insert into public.zticket_lead_rules (
 )
 on conflict (id) do nothing;
 
--- Sync WILL rule fallback copy to compact copy without "3 meses en componentes eléctricos"
+-- Sync WILL rule fallback copy, enabled lines (8386 + 0399), and Meta ad_source_ids
 update public.zticket_lead_rules
-   set quick_message_shortcut = 'termotanquewill',
+   set whatsapp_ids = array[4, 1]::integer[],
+       quick_message_shortcut = 'termotanquewill',
        fallback_media_path = 'quickMessage/01_zticket_lista_precios_will_1x1.jpg',
        fallback_file_name = '01_zticket_lista_precios_will_1x1.jpg',
        fallback_body = E'💧 *Termotanques Eléctricos WILL* (220V · Enchufás y listo)\n\n• *25 L* _(1–2 pers.)_: *$229.000*\n• *50 L* _(2–3 pers.)_: *$249.900* ⭐\n• *80 L* _(3–4 pers.)_: *$284.900* ⭐\n• *100 L* _(4–5 pers.)_: *$309.900*\n\n✅ Doble conexión (sup. o inf.) · Colgar o apoyar\n🛡️ *12 meses de garantía oficial* · 1500 W\n🚚 *Envío gratis* (CABA/GBA) · *Pagás al recibir*',
@@ -140,19 +142,26 @@ update public.zticket_lead_rules
        insist2_media_path = 'quickMessage/07_zticket_medidas_will_1x1.jpg',
        insist2_file_name = '07_zticket_medidas_will_1x1.jpg',
        insist2_body = E'📏 *Medidas Termotanques Eléctricos WILL*\n_(alto × diámetro)_\n\n• *25 L:* 45 × 37 cm _(1–2 pers.)_\n• *50 L:* 73 × 37 cm _(2–3 pers.)_\n• *80 L:* 105 × 37 cm _(3–4 pers.)_\n• *100 L:* 120 × 37 cm _(4–5 pers.)_\n\n🔌 220V · 1500 W · Doble conexión (sup. o inf.) · Colgar o apoyar.',
-       ad_source_ids = array['120248247169800258', '120248247162470258'],
+       ad_source_ids = array[
+         '120248247169800258',
+         '120248247162470258',
+         '120248247181160258',
+         '120248247181170258',
+         '120248247181150258'
+       ],
        updated_at = now()
  where id = 'will_electrico_8386';
 
 update public.zticket_lead_rules
-   set quick_message_shortcut = 'termotanquegas',
+   set whatsapp_ids = array[4, 1]::integer[],
+       quick_message_shortcut = 'termotanquegas',
        fallback_media_path = 'quickMessage/termotanquegas.jpg',
        fallback_file_name = 'termotanquegas.jpg',
        insist2_quick_message_shortcut = 'medidatermogas',
        insist2_media_path = 'quickMessage/medidatermogas_v2_dic2026.jpg',
        insist2_file_name = 'medidatermogas_v2_dic2026.jpg',
        updated_at = now()
- where id = 'universal_bigas_8386' and quick_message_shortcut = 'universalbigas';
+ where id = 'universal_bigas_8386';
 
 create table if not exists public.zticket_lead_automation (
   ticket_id text primary key,
