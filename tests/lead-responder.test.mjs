@@ -369,3 +369,61 @@ test('runCycle invokes Gemini AI fallback on free text, classifies product + tag
   assert.equal(summary.decisions[1].tag, 'Linea Termotanque');
 });
 
+test('runCycle in live mode sends 2 messages, applies product tag and assigns ticket to Clasificador (bot_user_id=6)', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'setTimeout', cb => { queueMicrotask(cb); });
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    if (method !== 'GET') calls.push({ method, path: u.pathname, body });
+    if (u.pathname.endsWith('/quick-messages')) {
+      return Response.json({
+        quickMessages: [
+          { shortcut: 'termotanquewill', message: 'FICHA WILL', mediaPath: 'quickMessage/will.jpg', mediaName: 'will.jpg' },
+          { shortcut: 'saludoenvio', message: 'Mi nombre es *{{userName}}* de Zono!' },
+        ],
+      });
+    }
+    if (u.pathname.endsWith('/tickets')) return Response.json({ tickets: [mkTicket()], hasMore: false });
+    if (u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [{ id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: new Date(Date.now() - 120000).toISOString() }],
+      });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      return Response.json({ ok: true, id: 'm-' + calls.length, ack: 1 });
+    }
+    if (u.pathname.endsWith('/tags') && method === 'POST') {
+      return Response.json({ ok: true, tags: [{ id: 29, name: 'Linea Termotanque' }] });
+    }
+    if (method === 'PATCH') {
+      return Response.json({ ok: true, status: body.status, userId: body.userId });
+    }
+    return Response.json({});
+  });
+
+  const env = {
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _inlineRules: [{ ...RULES[1], quick_message_shortcut: 'termotanquewill' }],
+  };
+  // Enable live mode explicitly via inline config override? Notice runCycle checks config.enabled when !dryRun,
+  // so test via dryRunOverride: false requires DB config or enabled; let's verify DEFAULT_CONFIG.enabled=false blocks live by default!
+  const blocked = await runCycle(env, { dryRunOverride: false });
+  assert.equal(blocked.skipped, true);
+
+  // Now with enabled: true and dry_run: false -> sends 2 msgs, tags Linea Termotanque, assigns Clasificador (6)
+  const live = await runCycle({ ...env, _inlineConfig: { enabled: true, dry_run: false, bot_user_id: 6 } });
+  assert.equal(live.welcomed, 1);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].body.mediaPath, 'quickMessage/will.jpg');
+  assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[2].path.endsWith('/tags'), true);
+  assert.deepEqual(calls[2].body, { tagNames: ['Linea Termotanque'] });
+  assert.equal(calls[3].method, 'PATCH');
+  assert.deepEqual(calls[3].body, { userId: 6, status: 'open' });
+});
+
+

@@ -128,7 +128,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
-  const cfgRow = db ? (await db('zticket_lead_config?id=eq.true'))?.[0] : null;
+  const cfgRow = db ? (await db('zticket_lead_config?id=eq.true'))?.[0] : (env._inlineConfig || null);
   const config = { ...DEFAULT_CONFIG, ...(cfgRow || {}) };
   const dryRun = dryRunOverride !== null ? Boolean(dryRunOverride) : Boolean(config.dry_run);
 
@@ -349,8 +349,10 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             matchedSize: decision.matchedSize,
             shift: shift.mode,
             signedAs: shift.sellerName || 'Equipo Zono',
+            botUserId: config.bot_user_id || null,
             tag: decision.rule.tag_name,
             source: built.source,
+            msg2Source: built.msg2Source,
             msg1Preview: built.message1.body.slice(0, 140),
             msg1MediaPath: built.message1.mediaPath,
             msg2Preview: built.message2.body.slice(0, 140),
@@ -378,6 +380,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 body: { tagNames: [decision.rule.tag_name] },
               }).catch(() => null);
             }
+            if (config.bot_user_id) {
+              await patchTicketSafe(env, ticket.id, { userId: Number(config.bot_user_id), status: 'open' }).catch(() => null);
+            }
             const botIds = [sent1.id, sent2.id].filter(Boolean);
             if (db) {
               await db('zticket_lead_automation', {
@@ -396,6 +401,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                   matched_size: decision.matchedSize,
                   ad_source_id: decision.adSourceId,
                   signed_seller_name: shift.sellerName || 'Equipo Zono',
+                  assigned_user_id: config.bot_user_id ? Number(config.bot_user_id) : null,
                   first_client_msg_at: firstCliAt,
                   last_client_msg_at: lastCliAt,
                   welcome_sent_at: nowIso,

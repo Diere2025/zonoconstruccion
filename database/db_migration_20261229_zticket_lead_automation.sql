@@ -13,6 +13,7 @@ create table if not exists public.zticket_lead_config (
   auto_close_delay_hours numeric(5,2) not null default 24.0 check (auto_close_delay_hours >= 4),
   jazmin_user_id integer not null default 3,
   ludmila_user_id integer not null default 4,
+  bot_user_id integer null default 6,
   shift_cutoff_minute integer not null default 1050 check (shift_cutoff_minute between 0 and 1439), -- 17:30 AR
   night_start_minute integer not null default 1320 check (night_start_minute between 0 and 1439),   -- 22:00 AR
   day_start_minute integer not null default 480 check (day_start_minute between 0 and 1439),        -- 08:00 AR
@@ -29,7 +30,13 @@ create table if not exists public.zticket_lead_config (
 alter table public.zticket_lead_config
   add column if not exists ai_enabled boolean not null default true,
   add column if not exists ai_model text not null default 'gemini-3.5-flash-lite',
-  add column if not exists ai_min_confidence numeric(3,2) not null default 0.85;
+  add column if not exists ai_min_confidence numeric(3,2) not null default 0.85,
+  add column if not exists bot_user_id integer null default 6;
+
+update public.zticket_lead_config
+   set bot_user_id = 6,
+       updated_at = now()
+ where id = true and bot_user_id is null;
 
 update public.zticket_lead_config
    set ai_model = 'gemini-3.5-flash-lite',

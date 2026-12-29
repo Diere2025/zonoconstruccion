@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG = {
   auto_close_delay_hours: 24,
   jazmin_user_id: 3,
   ludmila_user_id: 4,
+  bot_user_id: 6,
   shift_cutoff_minute: 17 * 60 + 30, // 17:30 AR
   night_start_minute: 22 * 60,       // 22:00 AR
   day_start_minute: 8 * 60,          // 08:00 AR
