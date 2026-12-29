@@ -8,7 +8,7 @@ create table if not exists public.zticket_lead_config (
   dry_run boolean not null default true,
   enabled_whatsapp_ids integer[] not null default array[4]::integer[],
   debounce_seconds integer not null default 30 check (debounce_seconds between 5 and 300),
-  insist1_delay_hours numeric(5,2) not null default 4.0 check (insist1_delay_hours >= 1),
+  insist1_delay_hours numeric(5,2) not null default 3.0 check (insist1_delay_hours >= 1),
   insist2_delay_hours numeric(5,2) not null default 8.0 check (insist2_delay_hours >= 4),
   auto_close_delay_hours numeric(5,2) not null default 24.0 check (auto_close_delay_hours >= 4),
   jazmin_user_id integer not null default 3,
@@ -26,6 +26,7 @@ create table if not exists public.zticket_lead_config (
   close_on_insist1 boolean not null default true,
   manual_insist2_enabled boolean not null default true,
   manual_insist_from timestamptz not null default now(),
+  manual_followup_tag text not null default 'En seguimiento',
   auto_close_tag text not null default 'Sin respuesta auto',
   ai_enabled boolean not null default true,
   ai_model text not null default 'gemini-3.5-flash-lite',
@@ -45,7 +46,8 @@ alter table public.zticket_lead_config
   add column if not exists insist_max_per_cycle integer not null default 1,
   add column if not exists close_on_insist1 boolean not null default true,
   add column if not exists manual_insist2_enabled boolean not null default true,
-  add column if not exists manual_insist_from timestamptz not null default now();
+  add column if not exists manual_insist_from timestamptz not null default now(),
+  add column if not exists manual_followup_tag text not null default 'En seguimiento';
 
 update public.zticket_lead_config
    set bot_user_id = coalesce(bot_user_id, 6),
@@ -54,6 +56,7 @@ update public.zticket_lead_config
        enabled_whatsapp_ids = case when enabled_whatsapp_ids in (array[4]::integer[], array[4, 1]::integer[]) then array[4, 1, 5]::integer[] else enabled_whatsapp_ids end,
        insist_start_minute = case when insist_start_minute = 510 then 540 else insist_start_minute end,
        day_start_minute = case when day_start_minute = 480 then 540 else day_start_minute end,
+       insist1_delay_hours = case when insist1_delay_hours = 4.0 then 3.0 else insist1_delay_hours end,
        insist2_delay_hours = case when insist2_delay_hours = 28.0 then 8.0 else insist2_delay_hours end,
        updated_at = now()
  where id = true;

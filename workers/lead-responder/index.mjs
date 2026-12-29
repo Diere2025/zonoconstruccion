@@ -224,6 +224,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     insist2Sent: 0,
     insistQueued: 0,
     manualInsist1Tracked: 0,
+    manualFollowupQueued: 0,
     handedOff: 0,
     handedOffLocality: 0,
     handedOffReplied: 0,
@@ -569,7 +570,8 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           summary.handedOff++;
           summary.handedOffReplied++;
           if (!dryRun) {
-            const isManualOtherLine = row.product_key === 'manual_seller_insist1' && !(config.enabled_whatsapp_ids || [4]).includes(Number(row.whatsapp_id));
+            const isManualFlow = row.product_key === 'manual_seller_insist1' || row.product_key === 'manual_seller_followup';
+            const isManualOtherLine = isManualFlow && !(config.enabled_whatsapp_ids || [4]).includes(Number(row.whatsapp_id));
             let assignedUserId = row.assigned_user_id ?? null;
             if (isManualOtherLine) {
               // On non-bot lines ZTicket already reopens the ticket in Ventas; only route if stuck in bot_queue_id
@@ -669,7 +671,8 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           if (!dryRun) {
             const sent = await sendMessageWithAck(env, row.ticket_id, {
               body: text,
-              clientRequestId: `lead-auto-${row.numeric_id}-i1`,
+              keepClosed: config.close_on_insist1 !== false,
+              clientRequestId: `lead-auto-${row.numeric_id}-i1-${Math.floor(Date.parse(row.welcome_sent_at || sentAtIso) / 1000)}`,
             });
             if (config.close_on_insist1 !== false && sent.status !== 'closed') {
               await patchTicketSafe(env, row.ticket_id, { status: 'closed' }).catch(() => null);
@@ -688,7 +691,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             }
           }
         } else if (row.state === 'insist1_sent') {
-          const isManual = row.product_key === 'manual_seller_insist1' || !rule;
+          const isManual = row.product_key === 'manual_seller_insist1' || row.product_key === 'manual_seller_followup' || !rule;
           const i2 = buildInsist2Message({ rule, numericId: row.numeric_id, quickMessages: qm.items, manualMode: isManual });
           const closeAt = sentAtMs + Number(config.auto_close_delay_hours) * 3600000;
           summary.insist2Sent++;
@@ -724,11 +727,13 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
       }
     }
 
-    // 3. Pass C: Detect manual /Insistencia1 sent by human sellers across ALL active lines,
-    // close the ticket if still open, and schedule automatic /Insistencia2 (+8h, Mon-Sat 09:00-20:30 AR).
+    // 3. Pass C: Detect manual seller follow-ups across ALL active lines:
+    //    C1) Seller already sent /Insistencia1 -> close if open, schedule /Insistencia2 (+8h).
+    //    C2) Seller closed ticket early with tag `En seguimiento` (<3h since last reply) -> schedule /Insistencia1 (+3h, keepClosed) and then /Insistencia2 (+8h).
     if (config.manual_insist2_enabled !== false && config.manual_insist_from) {
       const manualFloorMs = Date.parse(config.manual_insist_from);
       const scanSinceMs = Math.max(Number.isFinite(manualFloorMs) ? manualFloorMs : nowMs, nowMs - 45 * 60000);
+      const followupTagNorm = String(config.manual_followup_tag || 'En seguimiento').trim().toLowerCase();
       const recentManualCandidates = await fetchRecentTicketsAllLines(env, scanSinceMs, {
         statuses: ['closed', 'open'],
         maxPagesPerStatus: 2,
@@ -748,23 +753,64 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           const lastMsgMs = Date.parse(lastMsg.createdAt);
           if (!Number.isFinite(lastMsgMs) || (Number.isFinite(manualFloorMs) && lastMsgMs < manualFloorMs)) continue;
           if ((existing?.bot_message_ids || []).includes(lastMsg.id)) continue;
-          if (!matchesInsist1Message(lastMsg.body, qm.items)) continue;
 
-          const next2 = nextInsistWindow(lastMsgMs + Number(config.insist2_delay_hours) * 3600000, config, ticket.numericId);
-          summary.manualInsist1Tracked++;
-          summary.decisions.push({
-            numericId: ticket.numericId,
-            contact: ticket.contact?.name,
-            action: 'manual_insist1_tracked',
-            wasOpen: ticket.status === 'open',
-            insist2PlannedAt: new Date(next2).toISOString(),
-          });
+          const isInsist1AlreadySent = matchesInsist1Message(lastMsg.body, qm.items);
+          const ticketTags = [...(ticket.tags || []), ...(ticket.contact?.tags || [])]
+            .map(t => String(t?.name || t || '').trim().toLowerCase());
+          const hasDeferredFollowupTag = ticket.status === 'closed' && followupTagNorm && ticketTags.includes(followupTagNorm);
 
-          if (!dryRun) {
-            if (ticket.status === 'open' && config.close_on_insist1 !== false) {
-              await patchTicketSafe(env, ticket.id, { status: 'closed' }).catch(() => null);
+          if (!isInsist1AlreadySent && !hasDeferredFollowupTag) continue;
+
+          if (isInsist1AlreadySent) {
+            const next2 = nextInsistWindow(lastMsgMs + Number(config.insist2_delay_hours) * 3600000, config, ticket.numericId);
+            summary.manualInsist1Tracked++;
+            summary.decisions.push({
+              numericId: ticket.numericId,
+              contact: ticket.contact?.name,
+              action: 'manual_insist1_tracked',
+              wasOpen: ticket.status === 'open',
+              insist2PlannedAt: new Date(next2).toISOString(),
+            });
+
+            if (!dryRun) {
+              if (ticket.status === 'open' && config.close_on_insist1 !== false) {
+                await patchTicketSafe(env, ticket.id, { status: 'closed' }).catch(() => null);
+              }
+              if (db) {
+                await db('zticket_lead_automation', {
+                  method: 'POST',
+                  prefer: 'resolution=merge-duplicates',
+                  body: {
+                    ticket_id: ticket.id,
+                    numeric_id: ticket.numericId,
+                    whatsapp_id: Number(ticket.whatsappId),
+                    line_name: ticket.whatsapp?.name || null,
+                    contact_name: ticket.contact?.name || null,
+                    contact_number: ticket.contact?.number || null,
+                    state: 'insist1_sent',
+                    rule_id: null,
+                    product_key: 'manual_seller_insist1',
+                    assigned_user_id: ticket.userId ? Number(ticket.userId) : null,
+                    handoff_reason: null,
+                    insist1_sent_at: lastMsg.createdAt,
+                    next_action_at: new Date(next2).toISOString(),
+                    bot_message_ids: [...(existing?.bot_message_ids || []), lastMsg.id].filter(Boolean),
+                    updated_at: nowIso,
+                  },
+                });
+              }
             }
-            if (db) {
+          } else if (hasDeferredFollowupTag) {
+            const next1 = nextInsistWindow(lastMsgMs + Number(config.insist1_delay_hours) * 3600000, config, ticket.numericId);
+            summary.manualFollowupQueued++;
+            summary.decisions.push({
+              numericId: ticket.numericId,
+              contact: ticket.contact?.name,
+              action: 'manual_followup_queued',
+              insist1PlannedAt: new Date(next1).toISOString(),
+            });
+
+            if (!dryRun && db) {
               await db('zticket_lead_automation', {
                 method: 'POST',
                 prefer: 'resolution=merge-duplicates',
@@ -775,13 +821,15 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                   line_name: ticket.whatsapp?.name || null,
                   contact_name: ticket.contact?.name || null,
                   contact_number: ticket.contact?.number || null,
-                  state: 'insist1_sent',
+                  state: 'welcomed',
                   rule_id: null,
-                  product_key: 'manual_seller_insist1',
+                  product_key: 'manual_seller_followup',
                   assigned_user_id: ticket.userId ? Number(ticket.userId) : null,
                   handoff_reason: null,
-                  insist1_sent_at: lastMsg.createdAt,
-                  next_action_at: new Date(next2).toISOString(),
+                  welcome_sent_at: lastMsg.createdAt,
+                  insist1_sent_at: null,
+                  insist2_sent_at: null,
+                  next_action_at: new Date(next1).toISOString(),
                   bot_message_ids: [...(existing?.bot_message_ids || []), lastMsg.id].filter(Boolean),
                   updated_at: nowIso,
                 },

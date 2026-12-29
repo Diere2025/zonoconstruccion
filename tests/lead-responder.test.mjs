@@ -914,4 +914,121 @@ test('matchesInsist1Message, manual seller Insistencia 1 tracking, close-on-Insi
   assert.equal(patches.some(p => p.path.includes('t-manual-4592') && p.body.status === 'closed'), true);
 });
 
+test('deferred "Resolver con insistencia" (tag En seguimiento) schedules Insistencia 1 at +3h keeping ticket closed, and cancels if client replies first', async (t) => {
+  const qms = [
+    { shortcut: 'Insistencia1', message: '{Hola!|Buenas!} {Tuviste oportunidad de ver la propuesta?}' },
+    { shortcut: 'Insistencia2', message: '{¡Hola nuevamente!} {¿Pudiste ver la info?}' },
+  ];
+  const postMsgs = [];
+  const nowMs = Date.parse('2026-12-29T17:10:00Z'); // 14:10 AR (inside 09:00-20:30 AR)
+
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) return Response.json({ quickMessages: qms });
+    if (u.pathname.endsWith('/tickets')) {
+      const st = u.searchParams.get('status');
+      if (st === 'closed') {
+        return Response.json({
+          tickets: [mkTicket({
+            id: 't-deferred-early',
+            numericId: 33600,
+            status: 'closed',
+            userId: 3,
+            whatsappId: 8,
+            whatsapp: { id: 8, name: 'Linea 4592', active: true, status: 'CONNECTED' },
+            tags: [{ id: 59, name: 'En seguimiento' }],
+            updatedAt: '2026-12-29T17:00:00Z', // 14:00 AR -> +3h = 17:00 AR (20:00Z)
+          })],
+          hasMore: false,
+        });
+      }
+      return Response.json({ tickets: [], hasMore: false });
+    }
+    if (u.pathname.includes('t-deferred-early') && u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [
+          { id: 'cli1', fromMe: false, createdAt: '2026-12-29T16:55:00Z', body: 'Soy de Morón, cuánto sale?' },
+          { id: 'sel1', fromMe: true, createdAt: '2026-12-29T17:00:00Z', body: 'Hola! A Morón tenés envío gratis.' },
+        ],
+      });
+    }
+    if (u.pathname.includes('t-deferred-due') && u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [
+          { id: 'sel-due', fromMe: true, createdAt: '2026-12-29T14:00:00Z', body: 'Hola! A Morón tenés envío gratis.' },
+        ],
+      });
+    }
+    if (u.pathname.includes('t-deferred-replied') && u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [
+          { id: 'sel-rep', fromMe: true, createdAt: '2026-12-29T15:00:00Z', body: 'Hola! A Morón tenés envío gratis.' },
+          { id: 'cli-rep', fromMe: false, createdAt: '2026-12-29T15:30:00Z', body: 'Genial, me interesa!' },
+        ],
+      });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      postMsgs.push({ path: u.pathname, body });
+      return Response.json({ ok: true, id: 'm-i1-' + postMsgs.length, ack: 1, status: 'closed' });
+    }
+    return Response.json({ id: 't-deferred-replied', queueId: 6, userId: 3 });
+  });
+
+  const res = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: nowMs,
+    _inlineConfig: {
+      enabled: true,
+      dry_run: false,
+      insist1_delay_hours: 3,
+      close_on_insist1: true,
+      manual_insist2_enabled: true,
+      manual_insist_from: '2026-12-29T16:30:00Z',
+      manual_followup_tag: 'En seguimiento',
+    },
+    _inlineRules: RULES,
+    _inlineTrackedRows: [
+      {
+        ticket_id: 't-deferred-due',
+        numeric_id: 33601,
+        whatsapp_id: 8,
+        state: 'welcomed',
+        rule_id: null,
+        product_key: 'manual_seller_followup',
+        welcome_sent_at: '2026-12-29T14:00:00Z',
+        next_action_at: '2026-12-29T17:00:00Z',
+        bot_message_ids: ['sel-due'],
+      },
+      {
+        ticket_id: 't-deferred-replied',
+        numeric_id: 33602,
+        whatsapp_id: 8,
+        state: 'welcomed',
+        rule_id: null,
+        product_key: 'manual_seller_followup',
+        welcome_sent_at: '2026-12-29T15:00:00Z',
+        next_action_at: '2026-12-29T18:00:00Z',
+        bot_message_ids: ['sel-rep'],
+      },
+    ],
+  });
+
+  // 1. Newly closed chat with tag "En seguimiento" queued at +3h (20:00Z = 17:00 AR)
+  assert.equal(res.manualFollowupQueued, 1);
+  const queuedDec = res.decisions.find(d => d.action === 'manual_followup_queued');
+  assert.equal(queuedDec.insist1PlannedAt, '2026-12-29T20:00:00.000Z');
+  // 2. Due deferred follow-up (3h elapsed with no reply) sends /Insistencia1 with keepClosed: true
+  assert.equal(res.insist1Sent, 1);
+  assert.equal(postMsgs.length, 1);
+  assert.equal(postMsgs[0].path.includes('t-deferred-due'), true);
+  assert.equal(postMsgs[0].body.keepClosed, true);
+  // 3. Client who replied BEFORE 3h cancels Insistencia 1 (never sent!)
+  assert.equal(res.handedOffReplied, 1);
+  assert.equal(postMsgs.some(m => m.path.includes('t-deferred-replied')), false);
+});
+
 
