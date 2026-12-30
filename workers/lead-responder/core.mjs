@@ -106,8 +106,16 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
   const holidayToday = isHolidayDate(p.isoDate, c);
   const specialClose = getSpecialCloseMinute(p.isoDate, c);
 
-  // Full holiday or past special early closing (e.g. 31/12 >= 17:00, 01/01 all day) -> always neutral team signature
-  if (holidayToday || (specialClose !== null && p.minuteOfDay >= specialClose)) {
+  const isOffHours =
+    p.weekday === 0 ||
+    holidayToday ||
+    p.minuteOfDay < c.day_start_minute ||
+    p.minuteOfDay >= c.night_start_minute ||
+    (specialClose !== null && p.minuteOfDay >= specialClose);
+
+  // Outside working hours (before 09:00, after 22:00, Sunday, holiday, or past special early closing) ->
+  // ALWAYS neutral team signature, even if a seller left ZTicket open on their browser/phone.
+  if (isOffHours) {
     return {
       mode: 'team',
       sellerName: null,
@@ -117,7 +125,7 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
     };
   }
 
-  // If ZTicket reports online status for sales agents in sales_queue_id, prefer the sole online agent!
+  // Within working hours, if ZTicket reports a sole online sales agent in sales_queue_id, prefer that agent!
   if (Array.isArray(onlineUsers) && onlineUsers.length) {
     const salesOnline = onlineUsers.filter(u =>
       u?.online === true &&
@@ -135,15 +143,6 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
         fromOnline: true,
       };
     }
-  }
-  if (p.weekday === 0) {
-    return {
-      mode: 'team',
-      sellerName: null,
-      userId: c.jazmin_user_id,
-      isPersonal: false,
-      resumeLabel: findNextBusinessResumeLabel(nowMs, c),
-    };
   }
   if (p.minuteOfDay >= c.day_start_minute && p.minuteOfDay < c.shift_cutoff_minute) {
     return { mode: 'jazmin', sellerName: 'Jazmín', userId: c.jazmin_user_id, isPersonal: true };
@@ -942,7 +941,22 @@ const INSIST1_VARIANTS = [
   '¡Hola nuevamente! ¿Pudiste ver los precios que te pasé?\n\nDecime de qué localidad sos y te confirmo si entra con *envío gratis* 🚚',
 ];
 
-export function buildInsist1Message({ numericId, shift, quickMessages = [] }) {
+export function buildInsist1Message({ numericId, shift, quickMessages = [], signedSellerName = null, nowMs = Date.now() }) {
+  // If the welcome was sent off-hours as neutral "Equipo Zono" and now a personal seller is on shift,
+  // introduce the seller warmly by name instead of sending a cold generic /Insistencia1!
+  const wasOffHoursWelcome = /^equipo\s+zono$/i.test(String(signedSellerName || '').trim());
+  if (wasOffHoursWelcome && shift?.isPersonal && shift?.sellerName) {
+    const seller = shift.sellerName;
+    const localHour = getLocalParts(nowMs).hour;
+    const morningGreet = localHour < 12 ? '¡Buen día!' : '¡Hola!';
+    const variants = [
+      `¡Hola! Soy *${seller}* de Zono Construcción 😊 ¿Pudiste ver la info que te dejamos? Decime de qué localidad sos así te confirmo si entrás con *envío gratis* 🚚👇`,
+      `${morningGreet} Te escribe *${seller}* de Zono Construcción 😊 ¿Llegaste a ver los precios que te pasamos? Pasame tu localidad y chequeo si tenés *envío gratis* 🚚👇`,
+      `¡Hola! Soy *${seller}* de Zono Construcción 🙌 ¿Pudiste chusmear la info que te enviamos? Si me decís de qué localidad sos, te confirmo si entra con *envío sin cargo* 🚚👇`,
+    ];
+    return variants[Math.abs(Number(numericId) || 0) % variants.length];
+  }
+
   const qm = findQuickMessage(quickMessages, 'Insistencia1');
   if (qm?.message) {
     const expanded = resolveSpintax(qm.message, numericId).replace(/\{\{\s*userName\s*\}\}/gi, shift?.sellerName || 'Zono Construcción');
@@ -962,6 +976,9 @@ const MANUAL_INSIST1_PATTERNS = [
   /llegaste\s+a\s+revisar\s+la\s+propuesta/i,
   /pudiste\s+darle\s+una\s+mirada\s+a\s+la\s+propuesta/i,
   /tuviste\s+un\s+ratito\s+para\s+ver\s+la\s+propuesta/i,
+  /pudiste\s+ver\s+la\s+info\s+que\s+te\s+dejamos/i,
+  /llegaste\s+a\s+ver\s+los\s+precios\s+que\s+te\s+pasamos/i,
+  /pudiste\s+chusmear\s+la\s+info\s+que\s+te\s+enviamos/i,
 ];
 
 // Detects whether an outgoing seller message matches ZTicket's /Insistencia1 template (including live spintax options).

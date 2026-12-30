@@ -766,7 +766,13 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         const sentAtMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
         const sentAtIso = new Date(sentAtMs).toISOString();
         if (row.state === 'welcomed') {
-          const text = buildInsist1Message({ numericId: row.numeric_id, shift, quickMessages: qm.items });
+          const text = buildInsist1Message({
+            numericId: row.numeric_id,
+            shift,
+            quickMessages: qm.items,
+            signedSellerName: row.signed_seller_name,
+            nowMs: sentAtMs,
+          });
           const next2 = nextInsistWindow(sentAtMs + Number(config.insist2_delay_hours) * 3600000, config, row.numeric_id);
           summary.insist1Sent++;
           insistSentThisCycle++;
@@ -785,6 +791,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 method: 'PATCH',
                 body: {
                   state: 'insist1_sent',
+                  ...(shift?.sellerName && /^equipo\s+zono$/i.test(String(row.signed_seller_name || '')) ? { signed_seller_name: shift.sellerName } : {}),
                   insist1_sent_at: sentAtIso,
                   next_action_at: new Date(next2).toISOString(),
                   bot_message_ids: [...(row.bot_message_ids || []), sent.id].filter(Boolean),

@@ -111,6 +111,15 @@ test('resolveShift assigns Jazmin until 17:30 AR, Ludmila 17:30-22:00 AR, and te
   const s6 = resolveShift(Date.parse('2026-12-29T15:00:00Z'), DEFAULT_CONFIG, bothOnline);
   assert.equal(s6.mode, 'jazmin');
   assert.equal(Boolean(s6.fromOnline), false);
+
+  // Off-hours (07:45 AR or 23:15 AR) ALWAYS uses neutral team signature even if a seller left ZTicket open!
+  const onlineJaz = [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }];
+  const sEarly = resolveShift(Date.parse('2026-12-30T10:45:00Z'), DEFAULT_CONFIG, onlineJaz); // 07:45 AR
+  assert.equal(sEarly.mode, 'team');
+  assert.equal(sEarly.isPersonal, false);
+  const sLate = resolveShift(Date.parse('2026-12-30T02:15:00Z'), DEFAULT_CONFIG, onlineJaz); // 23:15 AR
+  assert.equal(sLate.mode, 'team');
+  assert.equal(sLate.isPersonal, false);
 });
 
 test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 09:00-20:30 AR and supports 8h Insistencia 2 + jitter', () => {
@@ -389,14 +398,35 @@ test('buildWelcomeMessages builds 3-message quoted reply when capacity is reques
   assert.equal(/3 meses/i.test(scrubbed.message1.body), false);
   assert.match(scrubbed.message1.body, /12 meses de garantía oficial/);
 
-  // Insistencia 1 (with live spintax from ZTicket) & Insistencia 2 value-add (also strips legacy 3-month clause)
+  // Insistencia 1 (with live spintax from ZTicket) when welcome was already signed by seller -> standard /Insistencia1
   const i1 = buildInsist1Message({
     numericId: 33000,
     shift: { isPersonal: true, sellerName: 'Jazmín' },
+    signedSellerName: 'Jazmín',
     quickMessages: [{ shortcut: 'Insistencia1', message: '{Hola!|Buenas!} {¿Pudiste ver?|¿Llegaste a ver?}' }],
   });
   assert.equal(i1.includes('{'), false);
   assert.match(i1, /^(Hola!|Buenas!) (¿Pudiste ver\?|¿Llegaste a ver\?)$/);
+
+  // Insistencia 1 when welcome was sent off-hours ("Equipo Zono") -> personalized seller intro by name + locality ask!
+  const i1Morning = buildInsist1Message({
+    numericId: 33001, // idx 1 -> ¡Buen día!
+    shift: { isPersonal: true, sellerName: 'Jazmín' },
+    signedSellerName: 'Equipo Zono',
+    nowMs: Date.parse('2026-12-30T12:15:00Z'), // 09:15 AR
+    quickMessages: [{ shortcut: 'Insistencia1', message: '{Hola!|Buenas!} {¿Pudiste ver?}' }],
+  });
+  assert.match(i1Morning, /^¡Buen día! Te escribe \*Jazmín\* de Zono Construcción/);
+  assert.match(i1Morning, /localidad/i);
+  assert.equal(matchesInsist1Message(i1Morning), true);
+
+  const i1Afternoon = buildInsist1Message({
+    numericId: 33001,
+    shift: { isPersonal: true, sellerName: 'Ludmila' },
+    signedSellerName: 'Equipo Zono',
+    nowMs: Date.parse('2026-12-30T20:45:00Z'), // 17:45 AR
+  });
+  assert.match(i1Afternoon, /^¡Hola! Te escribe \*Ludmila\* de Zono Construcción/);
   const i2 = buildInsist2Message({
     rule: { ...RULES[1], insist2_quick_message_shortcut: 'medidaswill' },
     quickMessages: [
@@ -557,13 +587,13 @@ test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador
       if (u.pathname.includes('44444444')) {
         return Response.json({
           messages: [
-            { id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: new Date(Date.now() - 120000).toISOString() },
-            { id: 'c2', fromMe: false, body: 'Soy de Morón', createdAt: new Date(Date.now() - 110000).toISOString() },
+            { id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: '2026-12-29T14:58:00.000Z' },
+            { id: 'c2', fromMe: false, body: 'Soy de Morón', createdAt: '2026-12-29T14:58:10.000Z' },
           ],
         });
       }
       return Response.json({
-        messages: [{ id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: new Date(Date.now() - 120000).toISOString() }],
+        messages: [{ id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: '2026-12-29T14:58:00.000Z' }],
       });
     }
     if (u.pathname.endsWith('/messages') && method === 'POST') {
@@ -587,6 +617,7 @@ test('runCycle in live mode sends 2 messages, tags product, assigns Clasificador
   const env = {
     ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
     ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: Date.parse('2026-12-29T15:00:00Z'), // 12:00 AR (Jazmín shift)
     _inlineRules: [{ ...RULES[1], quick_message_shortcut: 'termotanquewill' }],
   };
   // Verify DEFAULT_CONFIG.enabled=false blocks live by default
