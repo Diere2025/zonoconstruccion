@@ -16,6 +16,10 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function isExchangeOrder(legacyCode?: string | null): boolean {
+  return /^CAMB(?:\d|\b)/i.test(String(legacyCode || '').trim());
+}
+
 type TelegramOrderItem = {
   product_name?: string | null;
   quantity?: number | null;
@@ -76,10 +80,16 @@ export async function sendPersonalOrderAlert(
   orderId: string
 ): Promise<PersonalOrderAlert> {
   const { data: order, error: orderError } = await db.from('orders')
-    .select('order_date,status')
+    .select('order_date,status,legacy_code')
     .eq('id', orderId).single();
   if (orderError || !order) throw new Error('No se pudo consultar el pedido para el aviso personal.');
-  if (order.status === 'Cancelado' || order.status === 'Anulado') return { attempted: false, sent: false };
+  if (
+    order.status === 'Cancelado' ||
+    order.status === 'Anulado' ||
+    isExchangeOrder((order as { legacy_code?: string | null }).legacy_code)
+  ) {
+    return { attempted: false, sent: false };
+  }
 
   const date = String(order.order_date || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('El pedido no tiene una fecha válida para calcular el acumulado.');
@@ -92,7 +102,7 @@ export async function sendPersonalOrderAlert(
   // PostgREST limita las respuestas; recorrer todas las páginas evita truncar el acumulado.
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from('orders')
-      .select('category,total_amount,order_items(product_name,quantity,products(name,sku,category))')
+      .select('legacy_code,category,total_amount,order_items(product_name,quantity,products(name,sku,category))')
       .eq('employee_withdrawal', false)
       .gte('order_date', `${date}T00:00:00.000Z`)
       .lt('order_date', nextDate.toISOString())
@@ -101,6 +111,7 @@ export async function sendPersonalOrderAlert(
       .range(from, from + 999);
     if (error) throw new Error(`No se pudo calcular el acumulado diario: ${error.message}`);
     for (const row of data || []) {
+      if (isExchangeOrder((row as { legacy_code?: string | null }).legacy_code)) continue;
       let category = row.category?.trim().toUpperCase() || 'OTRO';
       const orderItems = (row as { order_items?: TelegramOrderItem[] }).order_items;
       if (category === 'OTRO' && isBicycleOrder(orderItems)) {

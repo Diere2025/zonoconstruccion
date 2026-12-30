@@ -65,6 +65,8 @@ test('el resumen crea un mensaje por fecha y edita ese mismo mensaje con los nue
   {category:'tanques <agua>',total_amount:200},
   {category:'MEP',total_amount:350},
   {category:'OTRO',total_amount:249000,order_items:[{product_name:'Bicicleta MTB THRON 21 velocidades – Talle 18',quantity:1}]},
+  {legacy_code:'CAMB1563',category:null,total_amount:0,order_items:[]},
+  {legacy_code:'CAMB-JS27748',category:'TANQUES',total_amount:409800,order_items:[]},
  );
  assert.equal((await exports.sendPersonalOrderAlert(db,'b')).sent,true);
  assert.equal(messages[0].method,'sendMessage');
@@ -135,6 +137,31 @@ test('divide termotanques Universal y Cooper sin confundir accesorios Universal 
  const text=messages[0].text;
  assert.match(text,/Pedidos del 22\/12\/2026/);
  assert.match(text,/Cantidad de pedidos:<\/b> 5/);
- assert.match(text,/• TERMOTANQUES UNIVERSAL: 2 pedidos · \$\s889\.000,00\n• TERMOTANQUES COOPER: 2 pedidos · \$\s524\.790,00\n• TERMOTANQUES: 1 pedido · \$\s180\.000,00/);
+ assert.match(text,/• TERMOTANQUES UNIVERSAL: 2 pedidos · \$\s889\.000,00\n• TERMOTANQUES WILL: 2 pedidos · \$\s524\.790,00\n• TERMOTANQUES: 1 pedido · \$\s180\.000,00/);
  assert.match(text,/Acumulado.*1\.593\.790,00/);
+});
+
+test('no envía aviso ni cuenta pedidos de cambio/reclamo CAMB',async()=>{
+ const source=fs.readFileSync(require.resolve('../src/lib/personalOrderTelegram.ts'),'utf8');
+ const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const exports={},messages=[];
+ vm.runInNewContext(compiled,{
+  exports,Intl,Date,AbortSignal,process:{env:{LOGISTICS_TELEGRAM_BOT_TOKEN:'fake'}},
+  fetch:async(url,options)=>{
+   messages.push({method:url.split('/').at(-1),...JSON.parse(options.body)});
+   return {ok:true,json:async()=>({ok:true,result:{message_id:1}})};
+  },
+ });
+ const db={from(table){
+  assert.equal(table,'orders');
+  const query={
+   select:()=>query,eq:()=>query,
+   single:async()=>({data:{order_date:'2026-12-29',status:'Listo para Entregar',legacy_code:'CAMB1563'}}),
+  };
+  return query;
+ }};
+ const res=await exports.sendPersonalOrderAlert(db,'camb-1');
+ assert.equal(res.attempted,false);
+ assert.equal(res.sent,false);
+ assert.equal(messages.length,0);
 });
