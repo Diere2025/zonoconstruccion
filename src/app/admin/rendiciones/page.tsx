@@ -709,13 +709,14 @@ function RendicionesContent() {
     && Math.abs(Number(detail.settlement.difference || 0) - totals.difference) < 0.005
     ? detail.settlement.whatsapp_message
     : buildSettlementMessage({ routeDate: settlementDate, difference: totals.difference, changeFund, tollsTotal: totals.tollsTotal, extraordinaryTotal: totals.extraordinaryTotal });
+  const isSettlementReadOnly = detail ? detail.settlement.status !== "draft" : false;
   const movementRows = useMemo(() => buildTreasuryMovementRows({
-    movementDate: displayDate(countDate || settlementDate),
+    movementDate: displayDate(countDate || (isSettlementReadOnly ? settlementDate : today())),
     countedCash: totals.countedCash,
     changeFund,
     expenses,
     shortageRecovered,
-  }), [countDate, settlementDate, totals.countedCash, changeFund, expenses, shortageRecovered]);
+  }), [countDate, isSettlementReadOnly, settlementDate, totals.countedCash, changeFund, expenses, shortageRecovered]);
 
   const updateExpense = (localId: string, field: "amount" | "reference" | "notes", value: string) => {
     setExpenses(current => current.map(expense => expense.localId === localId
@@ -823,7 +824,7 @@ function RendicionesContent() {
       setSelectedAccountId(defaultAcc.id);
     }
 
-    const rawDate = countDate || settlementDate || today();
+    const rawDate = countDate || (isSettlementReadOnly ? settlementDate : today()) || today();
     setMovementDateInput(displayDate(rawDate));
 
     const rows = movementRows.map(r => {
@@ -978,11 +979,12 @@ function RendicionesContent() {
     return count;
   }, [routeOrders, electronicTickets, excludedPayments]);
 
-  const saveSettlement = async (action: "save" | "confirm", refresh = true): Promise<boolean> => {
+  const saveSettlement = async (action: "save" | "confirm", refresh = true, applyDefaultCountDate = false): Promise<boolean> => {
     if (!detail || saving || updatingOrderStatus) return false;
     if(action==="confirm"&&shortageBlocked){setError(shortageClosureMessage);return false;}
     setSaving(action);
     setError("");
+    const effectiveCountDate = countDate || ((applyDefaultCountDate || totals.countedCash > 0 || action === "confirm") ? today() : null);
     try {
       const saved = await authenticatedFetch("/api/admin/rendiciones", {
         method: "POST",
@@ -999,7 +1001,7 @@ function RendicionesContent() {
                 ? [[order.deliveryId, Boolean(order.noCollection)]] : [])),
             ...(excludedPayments.length > 0 ? { excludedPayments } : {}),
           },
-          notes, whatsappMessage: message, countDate: countDate || null,
+          notes, whatsappMessage: message, countDate: effectiveCountDate,
           countedCashOverride: hasDetailedCash ? null : countedCashManual,
           expenses: expenses.map(({ type, amount, reference, notes: expenseNotes }) => ({ type, amount, reference, notes: expenseNotes })),
           deliveryStatuses: Object.entries(modifiedDeliveryStatuses).map(([deliveryId, status]) => ({ deliveryId, status })),
@@ -1490,12 +1492,12 @@ function RendicionesContent() {
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={!!saving || !!updatingOrderStatus}
-                    data-shortcut-submit onClick={async () => { if (readOnly || await saveSettlement("save")) setCashModalOpen(false); }}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-                >
+                  <button
+                    type="button"
+                    disabled={!!saving || !!updatingOrderStatus}
+                    data-shortcut-submit onClick={async () => { if (readOnly || await saveSettlement("save", true, true)) setCashModalOpen(false); }}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                  >
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -1505,7 +1507,7 @@ function RendicionesContent() {
                   <div className="w-44">
                     <DateInput
                       label="Fecha de conteo"
-                      value={countDate || settlementDate}
+                      value={countDate || (readOnly ? settlementDate : today())}
                       disabled={readOnly}
                       onChange={setCountDate}
                     />
@@ -1616,7 +1618,7 @@ function RendicionesContent() {
                   <button
                     type="button"
                     disabled={!!saving || !!updatingOrderStatus}
-                    data-shortcut-submit onClick={async () => { if (readOnly || await saveSettlement("save")) setCashModalOpen(false); }}
+                    data-shortcut-submit onClick={async () => { if (readOnly || await saveSettlement("save", true, true)) setCashModalOpen(false); }}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-700 transition-colors"
                   >
                     {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} {saving ? "Guardando..." : "Listo"}

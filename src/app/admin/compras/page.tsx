@@ -2222,13 +2222,18 @@ export default function ComprasAdminPage() {
   const handleSaveEditReception = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingReception || savingEditReception) return;
-    if (editRecItems.some(i => !Number.isFinite(i.quantityReceivedNew) || i.quantityReceivedNew < 0 || !Number.isFinite(i.unitCost) || i.unitCost < 0)) {
+    if (editRecItems.some(i => !Number.isFinite(i.quantityReceivedNew) || i.quantityReceivedNew < 0 || !Number.isFinite(i.unitCost) || (i.unitCost < 0 && Boolean(i.productId)))) {
       setEditRecError("Revisá las cantidades y los costos.");
       return;
     }
     const activeItems = editRecItems.filter(i => i.quantityReceivedNew > 0);
     if (!activeItems.length) {
       setEditRecError("Ingresá cantidad recibida mayor a 0 para al menos un artículo.");
+      return;
+    }
+    const editTotal = activeItems.reduce((acc, i) => acc + (i.quantityReceivedNew * i.unitCost), 0);
+    if (!Number.isFinite(editTotal) || editTotal < -0.005) {
+      setEditRecError("El monto total de la recepción no puede ser negativo.");
       return;
     }
     setSavingEditReception(true);
@@ -2289,11 +2294,15 @@ export default function ComprasAdminPage() {
     e.preventDefault();
     if (receiptSaving.current) return;
     if (!receptionSupplierId) { alert("Proveedor es requerido."); return; }
-    if (receptionItems.some(i => !Number.isFinite(i.quantityReceivedNew) || i.quantityReceivedNew < 0 || !Number.isFinite(i.unitCost) || i.unitCost < 0)) {
+    if (receptionItems.some(i => !Number.isFinite(i.quantityReceivedNew) || i.quantityReceivedNew < 0 || !Number.isFinite(i.unitCost) || (i.unitCost < 0 && Boolean(i.productId)))) {
       alert("Revisá las cantidades y los costos."); return;
     }
     const activeItems = receptionItems.filter(i => i.quantityReceivedNew > 0);
     if (!activeItems.length) { alert("Ingresá cantidad recibida para al menos un artículo."); return; }
+    const receptionTotal = activeItems.reduce((acc, i) => acc + (i.quantityReceivedNew * i.unitCost), 0);
+    if (!Number.isFinite(receptionTotal) || receptionTotal < -0.005) {
+      alert("El monto total de la recepción no puede ser negativo."); return;
+    }
     if (receptionFiles.length > 5 || receptionFiles.some(file => !file.size || file.size > 10 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(file.type))) {
       alert('Adjuntá hasta 5 imágenes, PDF o Word de hasta 10 MB cada uno.'); return;
     }

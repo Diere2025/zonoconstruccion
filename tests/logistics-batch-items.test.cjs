@@ -58,7 +58,7 @@ function routeFixture({ cursor = 0, failItems = false, cancel = false } = {}) {
   const db = { from(table) {
     let ids;
     const query = {
-      select() { return this; }, not() { return this; }, gte() { return this; }, order() { return this; },
+      select() { return this; }, not() { return this; }, gte() { return this; }, lt() { return this; }, order() { return this; },
       in(column, values) { ids = [...values]; return this; },
       update() { writes++; return this; }, eq() { return this; },
       delete() { writes++; return this; }, insert() { writes++; return this; },
@@ -115,4 +115,44 @@ test('cancelled orders preserve commercial data without downloading their items'
   assert.deepEqual(fixture.reads, []);
   assert.equal(response.body.syncedOrdersCount, 1);
   assert.equal(fixture.writes(), 2);
+});
+
+test('outlet orders preserve ERP order_items instead of deleting/replacing them', async () => {
+  const itemWrites = [];
+  const orders = [{ id: 'id-outlet', legacy_code: 'JS28245', status: 'Entregando', total_amount: 59700, payment_method_id: null }];
+  const row = Array(75).fill('');
+  row[0] = 'JS28245'; row[15] = 'Entregado'; row[27] = '59700';
+  row[29] = 'AquaFort TRIC 500L Gris'; row[30] = '1'; row[31] = '59700';
+  const csv = [Array(75).fill('header'), row].map(r => r.join(',')).join('\n');
+  const db = { from(table) {
+    const query = {
+      select() { return this; }, not() { return this; }, gte() { return this; }, lt() { return this; }, order() { return this; },
+      in() { return this; }, eq() { return this; }, is() { return this; }, range() { return this; }, maybeSingle() { return this; },
+      update() { return this; },
+      delete() { if (table === 'order_items') itemWrites.push('delete'); return this; },
+      insert() { if (table === 'order_items') itemWrites.push('insert'); return this; },
+      then(resolve, reject) {
+        if (table === 'order_items') {
+          return Promise.resolve({ data: [{ order_id: 'id-outlet', product_id: 'prod-o45', product_name: 'AquaFort - TRIC 500L Gris · O045', quantity: 1, unit_price: 59700, products: { is_outlet_unit: true } }] }).then(resolve, reject);
+        }
+        return Promise.resolve({ data: table === 'orders' ? orders : [] }).then(resolve, reject);
+      }
+    };
+    return query;
+  } };
+  const sync = load('src/lib/orderSync.ts');
+  const route = load('src/app/api/admin/audit-deliveries/route.ts', name => {
+    if (name === 'next/server') return { NextResponse: { json: (body, options) => ({ body, status: options?.status || 200 }) } };
+    if (name === '@supabase/supabase-js') return { createClient: () => db };
+    if (name === '@/lib/googleSheets') return { fetchSpreadsheetCsv: async () => csv, fetchSpreadsheetValues: async () => [] };
+    if (name === '@/lib/cancelledOrderSheet') return { logisticsCancellationReasons: () => new Map(), logisticsCancellationReason: () => '' };
+    if (name === '@/lib/runReadCache') return load('src/lib/runReadCache.ts');
+    if (name === '@/lib/logisticsReview') return load('src/lib/logisticsReview.ts');
+    if (name === '@/lib/orderSync') return sync;
+    if (name === '@/lib/logisticsBatchItems') return { loadLogisticsBatchItems };
+    throw new Error(`Unexpected import ${name}`);
+  });
+  const response = await route.POST({ json: async () => ({ cursor: 0, batchSize: 10 }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(itemWrites, [], 'Outlet order_items must never be deleted or replaced by logistics sync');
 });

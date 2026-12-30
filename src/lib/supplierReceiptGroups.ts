@@ -2,10 +2,12 @@ export function receiptGroups(items: any[]) {
   const groups = new Map<string, any>();
   items.forEach((item, index) => {
     const key = item.productId || item.sku || item.poItemId || `custom-${index}`;
-    if (!groups.has(key)) groups.set(key, { key, sku: item.sku || 'Sin SKU', name: item.productName, lines: [] });
+    const label = item.sku || item.productName || 'Sin SKU';
+    if (!groups.has(key)) groups.set(key, { key, sku: label, hasSku: Boolean(item.sku), name: item.productName || label, lines: [] });
     groups.get(key).lines.push({ ...item, index });
   });
   return [...groups.values()].map(group => ({ ...group,
+    allowNegative: group.lines.every((line: any) => !line.productId),
     ordered: group.lines.reduce((sum: number, line: any) => sum + line.quantityOrdered, 0),
     prior: group.lines.reduce((sum: number, line: any) => sum + line.quantityReceivedPrior, 0),
     quantity: group.lines.reduce((sum: number, line: any) => sum + line.quantityReceivedNew, 0),

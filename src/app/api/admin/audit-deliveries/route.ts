@@ -713,7 +713,7 @@ export async function POST(request: Request) {
       for (let page = 0; ; page++) {
         const { data, error } = await supabaseAdmin
           .from('products')
-          .select('id, name, sku')
+          .select('id, name, sku, is_outlet_unit')
           .range(page * pageSize, (page + 1) * pageSize - 1);
         if (error) throw error;
         result.push(...(data || []));
@@ -753,7 +753,12 @@ export async function POST(request: Request) {
 
     // Pre-calculate cleaned product names and SKUs for O(1) Map lookups (prevents CPU bottleneck)
     const cleanedProductsMap = new Map<string, string>();
+    const outletProductIds = new Set<string>();
     dbProducts.forEach(p => {
+      if (p.is_outlet_unit) {
+        outletProductIds.add(p.id);
+        return;
+      }
       const cleanedName = cleanProductName(p.name);
       if (cleanedName) cleanedProductsMap.set(cleanedName, p.id);
       if (p.sku) {
@@ -1062,8 +1067,12 @@ export async function POST(request: Request) {
         }
 
         // D. Check items (using copy-and-delete index matching to handle duplicates)
+        const hasOutletItems = (dbOrder.items || []).some((dbi: any) => {
+          const prod = Array.isArray(dbi.products) ? dbi.products[0] : dbi.products;
+          return Boolean(prod?.is_outlet_unit || (dbi.product_id && outletProductIds.has(dbi.product_id)));
+        });
         let itemsDiffer = false;
-        if (sheetOrder.preserveCommercialData) {
+        if (sheetOrder.preserveCommercialData || hasOutletItems) {
           itemsDiffer = false;
         } else if (sheetItems.length !== dbOrder.items.length) {
           itemsDiffer = true;

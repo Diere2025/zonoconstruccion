@@ -180,11 +180,11 @@ export async function POST(request: Request) {
       dbPhoneLines = masterCache.phoneLines;
     } else {
       const fetchAllProducts = async () => {
-        const all: Array<{ id: string; name: string; sku: string | null; price: number | null }> = [];
+        const all: Array<{ id: string; name: string; sku: string | null; price: number | null; is_outlet_unit?: boolean | null }> = [];
         for (let offset = 0; ; offset += 1000) {
           const { data, error } = await supabaseAdmin
             .from('products')
-            .select('id, name, sku, price')
+            .select('id, name, sku, price, is_outlet_unit')
             .order('id', { ascending: true })
             .range(offset, offset + 999);
           if (error) throw error;
@@ -330,7 +330,7 @@ export async function POST(request: Request) {
     if (existingOrderDbIds.length > 0) {
       const { data: itemsData, error: errItems } = await supabaseAdmin
         .from('order_items')
-        .select('id, order_id, product_name, quantity, unit_price, product_id')
+        .select('id, order_id, product_name, quantity, unit_price, product_id, products(is_outlet_unit)')
         .in('order_id', existingOrderDbIds);
       // Una lectura fallida no significa que el pedido no tenga artículos.
       if (errItems) throw errItems;
@@ -1053,7 +1053,14 @@ export async function POST(request: Request) {
 
         if (completeOrderRow && ['Pendiente', 'Confirmado', 'Entregando'].includes(dbOrder.status)) {
           const dbItems = preloadedOrderItems.filter(item => item.order_id === dbOrder.id);
+          const hasOutletUnit = dbItems.some((item: any) => {
+            const prod = Array.isArray(item.products) ? item.products[0] : item.products;
+            return Boolean(prod?.is_outlet_unit);
+          });
 
+          if (hasOutletUnit) {
+            addLog(`  ℹ️ Pedido ${orderCode}: contiene unidad de Segunda y Outlet; se conservan artículos e importes del ERP.`);
+          } else {
           const sheetItems = [];
           for (let pIdx = 30; pIdx < row.length; pIdx += 4) {
             const prodName = (row[pIdx] || "").trim();
@@ -1068,8 +1075,10 @@ export async function POST(request: Request) {
 
             const csvCleanName = cleanProductName(prodName);
             const matchedProd = dbProducts.find(p => 
-              cleanProductName(p.name) === csvCleanName || 
-              (p.sku && cleanProductName(p.sku) === csvCleanName)
+              !p.is_outlet_unit && (
+                cleanProductName(p.name) === csvCleanName || 
+                (p.sku && cleanProductName(p.sku) === csvCleanName)
+              )
             );
             const preservedDbProductId = !matchedProd
               ? dbItems.find(dbi => cleanProductName(dbi.product_name) === csvCleanName && dbi.product_id)?.product_id || null
@@ -1148,6 +1157,7 @@ export async function POST(request: Request) {
                 ];
               }
             }
+          }
           }
         }
 
@@ -1246,8 +1256,10 @@ export async function POST(request: Request) {
 
           const csvCleanName = cleanProductName(prodName);
           const matchedProd = dbProducts.find(p => 
-            cleanProductName(p.name) === csvCleanName || 
-            (p.sku && cleanProductName(p.sku) === csvCleanName)
+            !p.is_outlet_unit && (
+              cleanProductName(p.name) === csvCleanName || 
+              (p.sku && cleanProductName(p.sku) === csvCleanName)
+            )
           );
 
           sheetItems.push({

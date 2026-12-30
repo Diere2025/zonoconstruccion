@@ -65,6 +65,12 @@ const documentId=n=>'10000000-0000-0000-0000-'+String(n).padStart(12,'0');
   assert.equal((await load(null,db,{status:403,error:'No compras'}).POST(request(receiptBody))).status,403);
   const legacy={...receiptBody};delete legacy.poIds;
   assert.equal((await api.POST(request(legacy))).status,200);assert.equal(rpc.name,'register_supplier_receipt');
+  const discountReceipt={...receiptBody,items:[{productId:supplierId,quantity:1,unitCost:100},{productId:null,productName:'Descuento / Bonificación',quantity:1,unitCost:-25}]};
+  assert.equal((await api.POST(request(discountReceipt))).status,200,'Non-cataloged negative discount line should be allowed');
+  const negCatalogProduct={...receiptBody,items:[{productId:supplierId,quantity:1,unitCost:-10}]};
+  assert.equal((await api.POST(request(negCatalogProduct))).status,400,'Cataloged product cannot have negative unit cost');
+  const negTotalReceipt={...receiptBody,items:[{productId:supplierId,quantity:1,unitCost:50},{productId:null,productName:'Descuento / Bonificación',quantity:1,unitCost:-60}]};
+  assert.equal((await api.POST(request(negTotalReceipt))).status,400,'Net receipt total cannot be negative');
   const entries=Array.from({length:52},(_,i)=>({
     source:'purchase',source_id:documentId(i+1),currency:'ARS',reference:'REM-'+(i+1),kind:'Remito',
     entry_date:new Date(Date.UTC(2026,7,i+1)).toISOString().slice(0,10),amount:10,voided:false

@@ -277,10 +277,14 @@ export async function POST(request: Request) {
     } else if (body.action === 'receipt') {
       if (!isUuid(body.id) || (body.poId && !isUuid(body.poId)) || !isAccountDate(body.date) || !['ARS','USD'].includes(body.currency)
         || typeof body.stock !== 'boolean' || typeof body.close !== 'boolean' || !Array.isArray(body.items) || body.items.length === 0) return failure(new Error('Datos de recepción incompletos.'), 400);
+      let receiptTotal = 0;
       for (const item of body.items) {
         if (!item || (item.poItemId && !isUuid(item.poItemId)) || (item.productId && !isUuid(item.productId))
-          || !Number.isFinite(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.unitCost) || item.unitCost < 0) return failure(new Error('Cantidad, costo o artículo inválidos.'), 400);
+          || !Number.isFinite(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.unitCost)
+          || (item.unitCost < 0 && Boolean(item.productId))) return failure(new Error('Cantidad, costo o artículo inválidos.'), 400);
+        receiptTotal += Number(item.quantity) * Number(item.unitCost);
       }
+      if (!Number.isFinite(receiptTotal) || receiptTotal < -0.005) return failure(new Error('El monto total de la recepción no puede ser negativo.'), 400);
       if (body.poIds !== undefined && (!Array.isArray(body.poIds) || body.poIds.length > 20 || body.poIds.some((id: unknown) => !isUuid(id)) || new Set(body.poIds).size !== body.poIds.length))
         return failure(new Error('Seleccioná hasta 20 OCs válidas sin repetir.'), 400);
       const multi = body.poIds !== undefined;
@@ -312,11 +316,16 @@ export async function POST(request: Request) {
       if (!isUuid(body.id) || !isAccountDate(body.date) || !['ARS','USD'].includes(body.currency)
         || typeof body.stock !== 'boolean' || typeof body.close !== 'boolean' || !Array.isArray(body.items) || body.items.length === 0)
         return failure(new Error('Datos de recepción incompletos.'), 400);
+      let updatedReceiptTotal = 0;
       for (const item of body.items) {
         if (!item || (item.id && !isUuid(item.id)) || (item.poItemId && !isUuid(item.poItemId)) || (item.productId && !isUuid(item.productId))
-          || !Number.isFinite(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.unitCost) || item.unitCost < 0)
+          || !Number.isFinite(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.unitCost)
+          || (item.unitCost < 0 && Boolean(item.productId)))
           return failure(new Error('Cantidad, costo o artículo inválidos.'), 400);
+        updatedReceiptTotal += Number(item.quantity) * Number(item.unitCost);
       }
+      if (!Number.isFinite(updatedReceiptTotal) || updatedReceiptTotal < -0.005)
+        return failure(new Error('El monto total de la recepción no puede ser negativo.'), 400);
       const { data, error } = await db.rpc('update_supplier_receipt', {
         p_id: body.id,
         p_slip: String(body.slip || ''),

@@ -37,7 +37,7 @@ export async function GET(request: Request) {
         const data = await withRetry(async () => {
           const { data, error } = await supabaseAdmin
             .from('products')
-            .select('id, name, sku, price')
+            .select('id, name, sku, price, is_outlet_unit')
             .range(page * pageSize, (page + 1) * pageSize - 1);
           if (error) throw error;
           return data;
