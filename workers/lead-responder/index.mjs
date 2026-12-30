@@ -1,5 +1,6 @@
 import {
   DEFAULT_CONFIG,
+  buildGenericGreetingMessage,
   buildInsist1Message,
   buildInsist2Message,
   buildWelcomeMessages,
@@ -315,6 +316,13 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             if (aiMeta) {
               if (aiMeta.mentionsLocality) {
                 decision = { action: 'handoff', reason: 'ai_mentions_locality', detail: aiMeta.reason, rule: aiRule || decision.rule || null, aiMeta };
+              } else if (!aiRule && aiMeta.isGenericGreeting && aiMeta.confidence >= minConf) {
+                decision = {
+                  action: 'generic_greeting',
+                  reason: 'ai_generic_greeting',
+                  detail: `${aiMeta.reason} (conf:${aiMeta.confidence})`,
+                  aiMeta,
+                };
               } else if (aiMeta.needsHuman || aiMeta.confidence < minConf || !aiRule) {
                 decision = {
                   action: 'handoff',
@@ -422,6 +430,93 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
                 last_client_msg_at: lastCliAt,
                 next_action_at: null,
                 dry_run_plan: dryRun ? rec : null,
+                updated_at: nowIso,
+              },
+            });
+          }
+          continue;
+        }
+
+        if (decision.action === 'generic_greeting') {
+          const built = buildGenericGreetingMessage({ shift, quickMessages: qm.items });
+          const closeAt = nowMs + Number(config.auto_close_delay_hours) * 3600000;
+          const plan = {
+            numericId: ticket.numericId,
+            contact: ticket.contact?.name,
+            phone: ticket.contact?.number,
+            action: dryRun ? 'dry_run_generic_greeting' : 'generic_greeting',
+            reason: decision.reason,
+            shift: shift.mode,
+            signedAs: shift.sellerName || 'Equipo Zono',
+            botUserId: config.bot_user_id || null,
+            botQueueId: config.bot_queue_id || null,
+            source: built.source,
+            msg1Preview: built.message1.body.slice(0, 140),
+            autoClosePlannedAt: new Date(closeAt).toISOString(),
+            ai: aiMeta,
+            cliText: visibleCli.map(m => m.body || '').join(' | ').slice(0, 140),
+          };
+          summary.decisions.push(plan);
+          summary.welcomed++;
+
+          if (!dryRun) {
+            const sent = await sendMessageWithAck(env, ticket.id, {
+              body: built.message1.body,
+              clientRequestId: `lead-auto-${ticket.numericId}-g1`,
+            });
+            const botIds = sent.id ? [sent.id] : [];
+            if (config.bot_user_id || config.bot_queue_id) {
+              const botPatch = { status: 'open' };
+              if (config.bot_user_id) botPatch.userId = Number(config.bot_user_id);
+              if (config.bot_queue_id) botPatch.queueId = Number(config.bot_queue_id);
+              await patchTicketSafe(env, ticket.id, botPatch).catch(() => null);
+            }
+            if (db) {
+              await db('zticket_lead_automation', {
+                method: 'POST',
+                prefer: 'resolution=merge-duplicates',
+                body: {
+                  ticket_id: ticket.id,
+                  numeric_id: ticket.numericId,
+                  whatsapp_id: Number(ticket.whatsappId),
+                  line_name: ticket.whatsapp?.name || null,
+                  contact_name: ticket.contact?.name || null,
+                  contact_number: ticket.contact?.number || null,
+                  state: 'welcomed',
+                  rule_id: null,
+                  product_key: 'generic_greeting',
+                  matched_size: null,
+                  ad_source_id: null,
+                  signed_seller_name: shift.sellerName || 'Equipo Zono',
+                  assigned_user_id: config.bot_user_id ? Number(config.bot_user_id) : null,
+                  first_client_msg_at: firstCliAt,
+                  last_client_msg_at: lastCliAt,
+                  welcome_sent_at: nowIso,
+                  next_action_at: new Date(closeAt).toISOString(),
+                  bot_message_ids: botIds,
+                  tag_applied: null,
+                  updated_at: nowIso,
+                },
+              });
+            }
+          } else if (db && persistInDryRun) {
+            await db('zticket_lead_automation', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: {
+                ticket_id: ticket.id,
+                numeric_id: ticket.numericId,
+                whatsapp_id: Number(ticket.whatsappId),
+                line_name: ticket.whatsapp?.name || null,
+                contact_name: ticket.contact?.name || null,
+                contact_number: ticket.contact?.number || null,
+                state: 'dry_run_preview',
+                rule_id: null,
+                product_key: 'generic_greeting',
+                signed_seller_name: shift.sellerName || 'Equipo Zono',
+                first_client_msg_at: firstCliAt,
+                last_client_msg_at: lastCliAt,
+                dry_run_plan: plan,
                 updated_at: nowIso,
               },
             });
@@ -617,7 +712,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
         if (nowMs < dueMs) continue;
 
-        if (row.state === 'insist2_sent') {
+        if (row.state === 'insist2_sent' || (row.state === 'welcomed' && row.product_key === 'generic_greeting')) {
           summary.autoClosed++;
           if (!dryRun) {
             await patchTicketSafe(env, row.ticket_id, { status: 'closed' });

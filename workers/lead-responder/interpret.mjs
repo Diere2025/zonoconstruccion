@@ -24,8 +24,9 @@ Tu única tarea es analizar el primer mensaje (o ráfaga inicial) del lead y dev
    - pide una capacidad no disponible en la regla,
    - escribe algo ambiguo donde no está claro qué producto busca.
    Poné needs_human=false SOLO cuando enviar el pack inicial de 2 mensajes del producto elegido (+ precio de su medida si la pidió) responde bien y completamente su consulta inicial.
-5. confidence: número entre 0 y 1 reflejando tu seguridad sobre la clasificación del producto y decisión.
-6. reason: motivo breve en español (máx 100 chars).
+5. is_generic_greeting: true SOLO cuando rule_id es null, mentions_locality es false, y el cliente escribió únicamente un saludo o pedido genérico de precio/info sin mencionar ningún producto específico ni fuera de catálogo, reclamo, pedido existente ni duda compleja (ej. "Hola", "Precio?", "Info", "Vi un estado, cuánto sale?", "Buenas, me interesa"). Poné false si preguntó por un producto fuera de catálogo (ej. cemento, ladrillos, chapa), un pedido existente, envío/ubicación o un reclamo.
+6. confidence: número entre 0 y 1 reflejando tu seguridad sobre la clasificación del producto y decisión.
+7. reason: motivo breve en español (máx 100 chars).
 
 Nunca inventes precios, medidas ni cobertura de envío. Ante la menor duda, poné needs_human=true.`;
 
@@ -44,10 +45,11 @@ export function buildGeminiResponseSchema(activeRuleIds) {
       },
       mentions_locality: { type: 'BOOLEAN' },
       needs_human: { type: 'BOOLEAN' },
+      is_generic_greeting: { type: 'BOOLEAN' },
       confidence: { type: 'NUMBER' },
       reason: { type: 'STRING' },
     },
-    required: ['rule_id', 'requested_size', 'mentions_locality', 'needs_human', 'confidence', 'reason'],
+    required: ['rule_id', 'requested_size', 'mentions_locality', 'needs_human', 'is_generic_greeting', 'confidence', 'reason'],
   };
 }
 
@@ -65,10 +67,11 @@ export function buildOpenAiSchema(activeRuleIds) {
       requested_size: { type: ['string', 'null'], maxLength: 20 },
       mentions_locality: { type: 'boolean' },
       needs_human: { type: 'boolean' },
+      is_generic_greeting: { type: 'boolean' },
       confidence: { type: 'number', minimum: 0, maximum: 1 },
       reason: { type: 'string', maxLength: 100 },
     },
-    required: ['rule_id', 'requested_size', 'mentions_locality', 'needs_human', 'confidence', 'reason'],
+    required: ['rule_id', 'requested_size', 'mentions_locality', 'needs_human', 'is_generic_greeting', 'confidence', 'reason'],
   };
 }
 
@@ -82,6 +85,7 @@ function normalizeResult(parsed, activeRuleIds, provider, model) {
     requestedSize: parsed.requested_size ? String(parsed.requested_size).trim().slice(0, 20) : null,
     mentionsLocality: Boolean(parsed.mentions_locality),
     needsHuman: Boolean(parsed.needs_human),
+    isGenericGreeting: Boolean(parsed.is_generic_greeting),
     confidence: conf,
     reason: String(parsed.reason || '').slice(0, 100),
     provider,

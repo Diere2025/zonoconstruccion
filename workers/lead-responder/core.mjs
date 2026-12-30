@@ -516,6 +516,13 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
 
   if (!matchedRule) {
+    if (!adReferral && isGenericLooseInquiry(combinedText)) {
+      return {
+        action: 'generic_greeting',
+        reason: 'generic_loose_inquiry',
+        detail: combinedText.slice(0, 120),
+      };
+    }
     return { action: 'handoff', reason: 'unmatched_query', detail: combinedText.slice(0, 120), needsAiReview: true, extraText };
   }
 
@@ -551,6 +558,57 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     questionMsgId: questionMsg?.id || null,
     hasExtraText: Boolean(extraText),
     extraText,
+  };
+}
+
+const GENERIC_LOOSE_TOKENS_RE = /(?:^|\s)(?:hola+|buenas?\s+(?:tardes?|noches?|d[ií]as?)|buen\s+d[ií]a|buenas|qu[eé]\s+tal|c[oó]mo\s+(?:est[aá]s?|est[aá]n|andan?|va)|hello|hi|saludos?|disculp[aáe]n?|perd[oó]n|por\s+favor|porfa|xfa|gracias|me\s+interesa|interesa|me\s+gustar[ií]a\s+(?:conseguir\s+)?m[aá]s\s+info(?:rmaci[oó]n)?(?:\s+sobre\s+esto)?|m[aá]s\s+info(?:rmaci[oó]n)?|info(?:rmaci[oó]n)?|lista\s+de\s+precios|precios?|valores?|presupuestos?|cat[aá]logos?|hacer\s+una\s+consulta|consultas?|consulto|quisiera\s+(?:consultar|saber(?:\s+el|\s+los)?)|quer[ií]a\s+(?:consultar|saber(?:\s+el|\s+los)?)|quiero\s+(?:consultar|saber(?:\s+el|\s+los)?)|necesito\s+(?:consultar|saber(?:\s+el|\s+los)?)|quisiera|quer[ií]a|quiero|necesito|me\s+podr[ií]a[sn]?\s+(?:pasar|dar|decir)|pueden\s+pasar(?:me)?|me\s+pas[aá][sn]?|cu[aá]nto\s+(?:sale|salen|cuesta|cuestan|est[aá]|est[aá]n|vale|valen)|a\s+cu[aá]nto(?:\s+est[aá]n?)?|qu[eé]\s+(?:precio|valor)\s+(?:tiene|tienen|est[aá]n?)|el|la|los|las|de|un|una|y|o)(?=\s|$)/gi;
+
+export function isGenericLooseInquiry(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, ' ')
+    .replace(/[¡!¿?.,;:|()[\]"'`~*_/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length > 120) return false;
+  let remaining = cleaned;
+  for (let i = 0; i < 6; i++) {
+    const next = remaining.replace(GENERIC_LOOSE_TOKENS_RE, ' ').replace(/\s+/g, ' ').trim();
+    if (next === remaining) break;
+    remaining = next;
+  }
+  return remaining.length === 0;
+}
+
+export const GENERIC_GREETING_FALLBACK = [
+  '¡Hola! 👋 Soy *{{userName}}* de Zono Construcción. ¡Es un gusto!',
+  '',
+  'Para asesorarte rápido y pasarte las promos vigentes, comentame, qué estabas necesitando para tu obra?',
+  '',
+  '♻️ *Biodigestores y Cloacas*',
+  '💧 *Tanques de Agua y Cisternas*',
+  '🎨 *Pinturas Látex, Membranas*',
+  '🛠️ *Escaleras y Termotanques*',
+  '💡 *Otro*',
+  '',
+  '👇 Escribime tu consulta así te paso los precios directos.',
+].join('\n');
+
+export function buildGenericGreetingMessage({ shift, quickMessages = [] }) {
+  const qm = findQuickMessage(quickMessages, 'saludos2');
+  const raw = String(qm?.message || GENERIC_GREETING_FALLBACK).trim();
+  const body = shift?.isPersonal
+    ? raw.replace(/\{\{\s*userName\s*\}\}/gi, shift.sellerName).trim()
+    : raw
+        .replace(/Soy\s+\*?\{\{\s*userName\s*\}\}\*?\s+de\s+Zono\s+Construcci[oó]n/gi, 'Somos el equipo de *Zono Construcción*')
+        .replace(/\{\{\s*userName\s*\}\}/gi, 'el equipo')
+        .trim();
+  const message1 = { body, mediaPath: null, fileName: null };
+  return {
+    source: qm ? `quick_message:/${String(qm.shortcut || 'saludos2').replace(/^\/+/, '')}` : 'generic_greeting_fallback',
+    msg2Source: null,
+    message1,
+    message2: null,
+    messages: [message1],
   };
 }
 

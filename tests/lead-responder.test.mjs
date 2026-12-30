@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_CONFIG,
+  buildGenericGreetingMessage,
   buildInsist1Message,
   buildInsist2Message,
   buildWelcomeMessages,
   classifyLead,
   inspectTrackedConversation,
+  isGenericLooseInquiry,
   isInsistBusinessHours,
   matchesInsist1Message,
   mentionsLocalityOrAddress,
@@ -1472,6 +1474,208 @@ test('Linea 3454 (Universal Electrico + BioFort 700L) and Linea 4592 (500L Beige
   assert.equal(tank300Built.source, 'quick_message:/aquafort');
   assert.equal(tank300Built.messages.length, 3);
   assert.match(tank300Built.message2.body, /300 Litros.*\$121\.900/);
+});
+
+test('isGenericLooseInquiry, buildGenericGreetingMessage and classifyLead handle loose texts with /saludos2', () => {
+  const now = Date.parse('2026-12-30T02:16:38Z');
+  const msgAt = '2026-12-30T02:15:09Z';
+  const baseTicket = {
+    id: '3c2d18c1-462a-409a-9cf8-da432de3113d',
+    numericId: 33489,
+    whatsappId: 4,
+    queueId: 9,
+    isGroup: false,
+    status: 'pending',
+    whatsapp: { active: true, status: 'CONNECTED', name: 'Linea 8386' },
+    tags: [],
+    contact: { name: 'Naty', number: '5491133371979', tags: [] },
+  };
+
+  for (const text of [
+    'Precio?',
+    'Hola',
+    'Buenas tardes, info por favor',
+    'Hola! Cuánto sale?',
+    'Me pasan precios?',
+    'Hola! Quiero más información.',
+    'Consulta',
+  ]) {
+    assert.equal(isGenericLooseInquiry(text), true, `Expected loose inquiry: ${text}`);
+  }
+
+  for (const text of [
+    'Tienen cemento?',
+    'Precio de chapa',
+    'Hola, ya compré ayer y no me llegó',
+    'Precio de 90 y 130',
+    'De dónde son?',
+    '👋',
+  ]) {
+    assert.equal(isGenericLooseInquiry(text), false, `Expected NOT loose inquiry: ${text}`);
+  }
+
+  // Deterministic generic_greeting on "Precio?" without adReferral
+  const looseDecision = classifyLead({
+    ticket: baseTicket,
+    messages: [{ id: 'm1', fromMe: false, mediaType: 'extendedTextMessage', body: 'Precio?', createdAt: msgAt }],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(looseDecision.action, 'generic_greeting');
+  assert.equal(looseDecision.reason, 'generic_loose_inquiry');
+
+  // With adReferral, do NOT short-circuit to generic_greeting (let AI inspect ad title/context)
+  const adDecision = classifyLead({
+    ticket: baseTicket,
+    messages: [{
+      id: 'm2',
+      fromMe: false,
+      mediaType: 'extendedTextMessage',
+      body: 'Hola! Quiero más información.',
+      adReferral: { sourceId: 'unmapped-ad-999', title: 'Nuevo Producto' },
+      createdAt: msgAt,
+    }],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(adDecision.action, 'handoff');
+  assert.equal(adDecision.needsAiReview, true);
+
+  // Off-catalog product goes to AI/handoff, NOT generic_greeting
+  const offCatalogDecision = classifyLead({
+    ticket: baseTicket,
+    messages: [{ id: 'm3', fromMe: false, mediaType: 'extendedTextMessage', body: 'Tienen cemento?', createdAt: msgAt }],
+    rules: RULES,
+    nowMs: now,
+  });
+  assert.equal(offCatalogDecision.action, 'handoff');
+  assert.equal(offCatalogDecision.needsAiReview, true);
+
+  // buildGenericGreetingMessage uses live /saludos2 with seller name on shift and team off-hours
+  const qmList = [{
+    shortcut: 'saludos2',
+    message: '¡Hola! 👋 Soy *{{userName}}* de Zono Construcción. ¡Es un gusto!\n\n♻️ *Biodigestores y Cloacas*',
+  }];
+  const personal = buildGenericGreetingMessage({
+    shift: { mode: 'jazmin', sellerName: 'Jazmín', userId: 3, isPersonal: true },
+    quickMessages: qmList,
+  });
+  assert.equal(personal.source, 'quick_message:/saludos2');
+  assert.equal(personal.messages.length, 1);
+  assert.match(personal.message1.body, /Soy \*Jazmín\* de Zono Construcción/);
+
+  const offHours = buildGenericGreetingMessage({
+    shift: { mode: 'team', sellerName: null, userId: 3, isPersonal: false },
+    quickMessages: qmList,
+  });
+  assert.match(offHours.message1.body, /Somos el equipo de \*Zono Construcción\*/);
+  assert.doesNotMatch(offHours.message1.body, /\{\{userName\}\}|null/);
+});
+
+test('runCycle sends /saludos2 for loose text, hands off on reply, and auto-closes silently without Insistencia 1', async () => {
+  const originalFetch = globalThis.fetch;
+  const sentMessages = [];
+  const patchedTickets = [];
+  const nowMs = Date.parse('2026-12-30T15:00:00Z'); // 12:00 AR (Jazmín)
+
+  const ticket = {
+    id: 't-loose-1',
+    numericId: 40001,
+    whatsappId: 4,
+    queueId: 9,
+    isGroup: false,
+    status: 'pending',
+    createdAt: '2026-12-30T14:55:00Z',
+    updatedAt: '2026-12-30T14:55:00Z',
+    whatsapp: { active: true, status: 'CONNECTED', name: 'Linea 8386' },
+    tags: [],
+    contact: { name: 'Naty', number: '5491133371979', tags: [] },
+  };
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = opts.method || 'GET';
+    if (u.includes('/integration/v1/quick-messages')) {
+      return new Response(JSON.stringify([
+        {
+          shortcut: 'saludos2',
+          message: '¡Hola! 👋 Soy *{{userName}}* de Zono Construcción. ¡Es un gusto!\n\n♻️ *Biodigestores y Cloacas*\n💧 *Tanques de Agua y Cisternas*',
+        },
+      ]), { status: 200 });
+    }
+    if (u.includes('/integration/v1/users')) {
+      return new Response(JSON.stringify([{ numericId: 3, name: 'Jazmín', online: true, queueIds: [6] }]), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets?')) {
+      return new Response(JSON.stringify({ tickets: [ticket], hasMore: false }), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets/t-loose-1/messages') && method === 'GET') {
+      return new Response(JSON.stringify({
+        messages: [{ id: 'cli-1', fromMe: false, mediaType: 'extendedTextMessage', body: 'Precio?', createdAt: '2026-12-30T14:55:00Z' }],
+      }), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets/t-loose-1/messages') && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      sentMessages.push(body);
+      return new Response(JSON.stringify({ id: 'bot-g1', ack: 1, status: 'open' }), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets/t-loose-1') && method === 'PATCH') {
+      const body = JSON.parse(opts.body);
+      patchedTickets.push(body);
+      return new Response(JSON.stringify({ id: 't-loose-1', ...body }), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets/t-loose-silent/messages') && method === 'GET') {
+      return new Response(JSON.stringify({
+        messages: [
+          { id: 'cli-s1', fromMe: false, mediaType: 'extendedTextMessage', body: 'Precio?', createdAt: '2026-12-29T14:00:00Z' },
+          { id: 'bot-s1', fromMe: true, mediaType: 'chat', body: '¡Hola! 👋 Soy *Jazmín*...', createdAt: '2026-12-29T14:01:00Z' },
+        ],
+      }), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets/t-loose-silent') && method === 'PATCH') {
+      const body = JSON.parse(opts.body);
+      patchedTickets.push({ ticketId: 't-loose-silent', ...body });
+      return new Response(JSON.stringify({ id: 't-loose-silent', ...body }), { status: 200 });
+    }
+    if (u.includes('/integration/v1/tickets/t-loose-silent/tags') && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  try {
+    const summary = await runCycle({
+      ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+      ZTICKET_INTEGRATION_TOKEN: 'tok',
+      _nowMs: nowMs,
+      _inlineConfig: { ...DEFAULT_CONFIG, enabled: true, dry_run: false, enabled_whatsapp_ids: [4] },
+      _inlineRules: RULES,
+      _inlineTrackedRows: [
+        {
+          ticket_id: 't-loose-silent',
+          numeric_id: 40002,
+          whatsapp_id: 4,
+          state: 'welcomed',
+          rule_id: null,
+          product_key: 'generic_greeting',
+          welcome_sent_at: '2026-12-29T14:01:00Z',
+          next_action_at: '2026-12-30T14:01:00Z',
+          bot_message_ids: ['bot-s1'],
+        },
+      ],
+    });
+
+    assert.equal(summary.welcomed, 1);
+    assert.equal(summary.insist1Sent, 0);
+    assert.equal(summary.autoClosed, 1);
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].clientRequestId, 'lead-auto-40001-g1');
+    assert.match(sentMessages[0].body, /Soy \*Jazmín\* de Zono Construcción/);
+    assert.match(sentMessages[0].body, /Biodigestores y Cloacas/);
+    assert.ok(patchedTickets.some(p => p.ticketId === 't-loose-silent' && p.status === 'closed'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 
