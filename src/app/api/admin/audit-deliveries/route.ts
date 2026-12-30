@@ -1132,33 +1132,62 @@ export async function POST(request: Request) {
     const planMs = Date.now() - planStartedAt;
     const applyStartedAt = Date.now();
 
+    const isDeadlockError = (err: any) =>
+      err?.code === '40P01' || /deadlock detected|40P01/i.test(err?.message || String(err || ''));
+
+    const retryOnDeadlock = async <T,>(fn: () => Promise<T>, maxAttempts = 4): Promise<T> => {
+      let lastErr: any;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          return await fn();
+        } catch (err: any) {
+          lastErr = err;
+          if (!isDeadlockError(err) || attempt === maxAttempts) throw err;
+          const waitMs = 120 * attempt + Math.floor(Math.random() * 150);
+          await new Promise(resolve => setTimeout(resolve, waitMs));
+        }
+      }
+      throw lastErr;
+    };
+
     // Five workers stay below Cloudflare's six simultaneous outgoing
     // connections while removing the serial network wait per order.
     await mapWithConcurrency(plannedUpdates, 5, async update => {
-      const orderUpdate = update.preserveCommercialData
-        ? { status: update.targetStatus }
-        : {
-            status: update.targetStatus,
-            total_amount: update.sheetTotal,
-            payment_method_id: update.finalPaymentId
-          };
+      const orderUpdate: Record<string, any> = {};
+      if (update.dbOrder.status !== update.targetStatus) {
+        orderUpdate.status = update.targetStatus;
+      }
+      if (!update.preserveCommercialData) {
+        const dbTotal = parseFloat(update.dbOrder.total_amount || 0);
+        if (Math.abs(update.sheetTotal - dbTotal) > 1.0) {
+          orderUpdate.total_amount = update.sheetTotal;
+        }
+        if (update.finalPaymentId && update.finalPaymentId !== update.dbOrder.payment_method_id) {
+          orderUpdate.payment_method_id = update.finalPaymentId;
+        }
+      }
       if (update.targetStatus === 'Cancelado') {
-        Object.assign(orderUpdate, {
-          cancel_reason: logisticsCancellationReason(cancellationReasons, update.code)
+        orderUpdate.cancel_reason = logisticsCancellationReason(cancellationReasons, update.code);
+      }
+
+      if (Object.keys(orderUpdate).length > 0) {
+        await retryOnDeadlock(async () => {
+          const { error } = await supabaseAdmin
+            .from('orders')
+            .update(orderUpdate)
+            .eq('id', update.dbOrder.id);
+          if (error) throw error;
         });
       }
-      const { error } = await supabaseAdmin
-        .from('orders')
-        .update(orderUpdate)
-        .eq('id', update.dbOrder.id);
-      if (error) throw error;
 
       if (update.targetStatus === 'Cancelado') {
-        const { error: deliveryError } = await supabaseAdmin
-          .from('deliveries')
-          .update({ status: 'fallido' })
-          .eq('order_id', update.dbOrder.id);
-        if (deliveryError) throw deliveryError;
+        await retryOnDeadlock(async () => {
+          const { error: deliveryError } = await supabaseAdmin
+            .from('deliveries')
+            .update({ status: 'fallido' })
+            .eq('order_id', update.dbOrder.id);
+          if (deliveryError) throw deliveryError;
+        });
       }
     });
 
@@ -1215,11 +1244,13 @@ export async function POST(request: Request) {
         return storedDate && storedDate !== delivery.realDeliveryDate;
       }).length;
       await mapWithConcurrency(datesToSync, 5, async delivery => {
-        const { error } = await supabaseAdmin.from('deliveries')
-          .update({ status: 'entregado', real_delivery_date: delivery.realDeliveryDate })
-          .eq('order_id', delivery.orderId)
-          .is('real_delivery_date', null);
-        if (error) throw error;
+        await retryOnDeadlock(async () => {
+          const { error } = await supabaseAdmin.from('deliveries')
+            .update({ status: 'entregado', real_delivery_date: delivery.realDeliveryDate })
+            .eq('order_id', delivery.orderId)
+            .is('real_delivery_date', null);
+          if (error) throw error;
+        });
         addLogisticsChange(delivery.code, `fecha de entrega real: ${formatArDate(delivery.realDeliveryDate)}`);
       });
       syncedDeliveryDatesCount = datesToSync.length;
@@ -1230,16 +1261,20 @@ export async function POST(request: Request) {
     // instead of risking every replacement in one large destructive batch.
     const itemReplacements = plannedUpdates.filter(update => update.itemsDiffer && update.sheetItems.length > 0);
     await mapWithConcurrency(itemReplacements, 5, async update => {
-      const { error: deleteError } = await supabaseAdmin
-        .from('order_items')
-        .delete()
-        .eq('order_id', update.dbOrder.id);
-      if (deleteError) throw deleteError;
+      await retryOnDeadlock(async () => {
+        const { error: deleteError } = await supabaseAdmin
+          .from('order_items')
+          .delete()
+          .eq('order_id', update.dbOrder.id);
+        if (deleteError) throw deleteError;
+      });
 
-      const { error: insertError } = await supabaseAdmin
-        .from('order_items')
-        .insert(update.sheetItems);
-      if (insertError) throw insertError;
+      await retryOnDeadlock(async () => {
+        const { error: insertError } = await supabaseAdmin
+          .from('order_items')
+          .insert(update.sheetItems);
+        if (insertError) throw insertError;
+      });
     });
 
     syncedOrdersCount = plannedUpdates.length;

@@ -783,8 +783,15 @@ export async function POST(request: Request) {
       const orderMediumId = orderMediumsMap.get(normalizeText(resolvedMediumName)) || null;
 
       if (dbOrder) {
+        const activeStatuses = ['Pendiente', 'Confirmado', 'Entregando'];
         const completeOrderRow = hasCompleteOrderCodes(orderCode, dbOrder.legacy_code);
-        if (!completeOrderRow) addLog(`⚠️ Pedido ${orderCode}: fila parcial de ${dbOrder.legacy_code}; se conservan artículos e importes del ERP.`);
+        if (!completeOrderRow) {
+          if (activeStatuses.includes(dbOrder.status)) {
+            addLog(`⚠️ Pedido ${orderCode}: fila parcial de ${dbOrder.legacy_code}; se conservan artículos e importes del ERP.`);
+          } else {
+            addLog(`ℹ️ Pedido ${orderCode}: fila parcial de ${dbOrder.legacy_code} (ya ${dbOrder.status} en el ERP); se conservan artículos e importes.`);
+          }
+        }
         let classificationUpdate: Record<string, unknown> = {};
         if (dbOrder.channel !== channel) classificationUpdate.channel = channel;
         if (advSourceId && dbOrder.advertising_source_id !== advSourceId) classificationUpdate.advertising_source_id = advSourceId;
@@ -802,7 +809,6 @@ export async function POST(request: Request) {
           recordUpdated(dbOrder, orderCode, classificationUpdate);
         }
 
-        const activeStatuses = ['Pendiente', 'Confirmado', 'Entregando'];
         if (activeStatuses.includes(dbOrder.status)) {
           const rawStatusVal = (row[0] || "").trim();
           const normStatus = normalizeText(rawStatusVal);

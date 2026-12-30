@@ -1129,7 +1129,7 @@ export default function ImportarPedidosPage() {
                 }
                 const errMsg = payload.error || `HTTP ${logiRes.status}`;
                 lastErr = new Error(errMsg);
-                const isRetryable = /statement timeout|57014|timeout|504|524|502|503/i.test(errMsg);
+                const isRetryable = /statement timeout|57014|deadlock|40P01|timeout|504|524|502|503/i.test(errMsg);
                 if (!isRetryable || attempt === 3) break;
                 currentBatchSize = Math.max(50, Math.floor(currentBatchSize / 2));
                 addLog(

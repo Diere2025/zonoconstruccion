@@ -6,7 +6,7 @@ function fixture(){
  const order={id:'O',legacy_code:'AQU123',status:'Pendiente',client_id:'C',channel:'mayorista',order_medium_id:'WP',payment_method_id:'PM',total_amount:'85.00',order_discount_type:'fixed',order_discount_value:'25.00',order_discount_amount:'25.00',totals:{subtotal:100,freight:0,payment_surcharges:10,deposit_amount:0,pending_balance:85,order_discount_type:'fixed',order_discount_value:25,order_discount_amount:25,existing_metadata:'preserved'}};
  const tables={orders:[order],products:[{id:'P',name:'Tanque',sku:'T'}],order_items:[{id:'I',order_id:'O',product_name:'Tanque',quantity:1,unit_price:'100.00',product_id:'P'}],order_mediums:[{id:'WP',name:'WhatsApp'}],payment_methods:[{id:'PM',name:'Tarjeta',surcharge_percentage:10}]};
  const writes=[],alerts=[];let fail=false,denied=false;
- const db={from(table){let data=[...(tables[table]||[])],patch,operation='read',columns;const q={select(value){columns=value;return q;},limit(){return q;},in(k,values){data=data.filter(r=>values.includes(r[k]));return q;},or(){return q;},eq(k,v){data=data.filter(r=>r[k]===v);return q;},is(){return q;},neq(){return q;},update(value){patch=value;operation='update';return q;},delete(){throw new Error('Unexpected item deletion');},insert(){throw new Error('Unexpected insert');},then(resolve){if(operation==='update'){if(fail)return Promise.resolve({error:{message:'write failed'}}).then(resolve);for(const item of data){writes.push({table,patch:structuredClone(patch)});Object.assign(item,structuredClone(patch));}return Promise.resolve({error:null}).then(resolve);}const projected=data.map(r=>columns?Object.fromEntries(columns.split(',').map(k=>k.trim()).filter(k=>k in r).map(k=>[k,structuredClone(r[k])])):structuredClone(r));return Promise.resolve({data:projected,error:null}).then(resolve);}};return q;}};
+ const db={from(table){let data=[...(tables[table]||[])],patch,operation='read',columns;const q={select(value){columns=value;return q;},limit(){return q;},order(){return q;},range(from,to){data=data.slice(from,to+1);return q;},in(k,values){data=data.filter(r=>values.includes(r[k]));return q;},or(){return q;},eq(k,v){data=data.filter(r=>r[k]===v);return q;},is(){return q;},neq(){return q;},update(value){patch=value;operation='update';return q;},delete(){throw new Error('Unexpected item deletion');},insert(){throw new Error('Unexpected insert');},then(resolve){if(operation==='update'){if(fail)return Promise.resolve({error:{message:'write failed'}}).then(resolve);for(const item of data){writes.push({table,patch:structuredClone(patch)});Object.assign(item,structuredClone(patch));}return Promise.resolve({error:null}).then(resolve);}const projected=data.map(r=>columns?Object.fromEntries(columns.split(',').map(k=>k.trim()).filter(k=>k in r).map(k=>[k,structuredClone(r[k])])):structuredClone(r));return Promise.resolve({data:projected,error:null}).then(resolve);}};return q;}};
  const route=load('src/app/api/admin/import-sheet/route.ts',{'@/lib/importAlerts':{isImportWarning:m=>/⚠|❌|advertencia/i.test(m),reportImportAlerts:async(db,actor,context,warnings)=>{alerts.push({actor,context,warnings});return {tickets:[{id:"T",number:"1",reused:false}],failed:0}}},'@/lib/systemAdminAccess':{authenticateOrderSyncOperator:async()=>denied?{user:null,status:403,error:'denied'}:{user:{id:'ADMIN'}}},'next/server':{NextResponse:{json:(body,opts)=>({body,status:opts?.status||200})}},'@supabase/supabase-js':{createClient:()=>db},'@/lib/orderCategory':load('src/lib/orderCategory.ts'),'@/lib/googleSheets':{normalizePaymentMethodForSheet:v=>v,createLogisticsCancellationReasonLookup:()=>async()=>null},'@/lib/orderSync':orderSync,'@/lib/importOrderLookup':lookup,'@/lib/importChanges':changes,'@/lib/deliveryAttemptSync':{centralDeliveryOutcome:()=>null},'@/lib/wholesaleOrders':wholesale,'@/lib/importStatus':{isJazminCentralCancellation:()=>false}});
  const run=()=>route.POST({json:async()=>({sheetName:'Central',rows:[row],syncPaymentMethods:true,skipCAMB:true,defaultChannel:'mayorista'})});
  return {order,row,writes,alerts,run,denyAccess(){denied=true;},failWrites(){fail=true;}};
@@ -42,6 +42,14 @@ test('una fila parcial no reemplaza artículos ni importes de un pedido con cont
  assert.equal(f.writes.length,0);assert.match(response.body.warnings.join(';'),/fila parcial/);assert.equal(f.alerts.length,1);assert.equal(f.alerts[0].actor,'ADMIN');assert.equal(f.alerts[0].context.order.codes,'AQU123 / AQU999');assert.equal(f.alerts[0].context.order.total,'150.00');assert.equal(response.body.supportAlerts.tickets[0].id,'T');
 });
 
+test('una fila parcial de un pedido agrupado ya entregado no abre alerta ni modifica el ERP',async()=>{
+ const f=fixture();f.order.legacy_code='JS26294 / JS26442';f.order.status='Entregado';f.order.total_amount='1650000';
+ f.row[1]='JS26294';
+ const response=await f.run();assert.equal(response.status,200,JSON.stringify(response.body));
+ assert.equal(f.writes.length,0);assert.equal(response.body.warnings.length,0);assert.equal(f.alerts.length,0);
+ assert.match(response.body.logs.join(';'),/ya Entregado en el ERP/);
+});
+
 test('una sesión sin permisos no importa ni crea avisos',async()=>{const f=fixture();f.denyAccess();const response=await f.run();assert.equal(response.status,403);assert.equal(f.writes.length,0);assert.equal(f.alerts.length,0);});
 test('retira de la importación pedidos protegidos de empleados, también en filas agrupadas',async()=>{const f=fixture();f.order.employee_withdrawal=true;f.order.total_amount='80.00';f.row[1]='AQU123 / AQU999';const response=await f.run();assert.equal(response.status,200,JSON.stringify(response.body));assert.equal(f.writes.length,0);assert.equal(response.body.totalUpdated,0);assert.equal(response.body.warnings.length,0);assert.match(response.body.logs.join(';'),/retiro de empleado conservado/);});
 
@@ -55,7 +63,7 @@ test('al actualizar artículos conserva payments_breakdown dentro de totals para
     from(table) {
       let data = [...(tables[table] || [])], patch, operation = 'read', columns;
       const q = {
-        select(value) { columns = value; return q; }, limit() { return q; },
+        select(value) { columns = value; return q; }, limit() { return q; }, order() { return q; }, range(from, to) { data = data.slice(from, to + 1); return q; },
         in(k, values) { data = data.filter(r => values.includes(r[k])); return q; },
         or() { return q; }, eq(k, v) { data = data.filter(r => r[k] === v); return q; },
         is() { return q; }, neq() { return q; },
@@ -116,7 +124,7 @@ test('reintenta una vez el cambio de estado ante statement timeout transitorio s
     from(table) {
       let data = [...(tables[table] || [])], patch, operation = 'read', columns;
       const q = {
-        select(v) { columns = v; return q; }, limit() { return q; },
+        select(v) { columns = v; return q; }, limit() { return q; }, order() { return q; }, range(from, to) { data = data.slice(from, to + 1); return q; },
         in(k, values) { data = data.filter(r => values.includes(r[k])); return q; },
         or() { return q; }, eq(k, v) { data = data.filter(r => r[k] === v); return q; },
         is() { return q; }, neq() { return q; },
