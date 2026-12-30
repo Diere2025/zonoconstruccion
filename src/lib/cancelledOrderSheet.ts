@@ -33,6 +33,60 @@ export function cancellationMonthSerial(now: Date): number {
   return Math.round((Date.UTC(value('year'), month - 1, month) - Date.UTC(1899, 11, 30)) / 86400000);
 }
 
+/** Scans Cancelados!A3:D to find existing order codes (col D) and the true last occupied row. */
+export function scanCancelledArchiveRows(
+  rowsAtoD: SheetCellValue[][],
+  startRowNumber = 3
+): { existing: Map<string, number>; lastOccupiedRow: number } {
+  const existing = new Map<string, number>();
+  let lastOccupiedRow = startRowNumber - 1;
+  rowsAtoD.forEach((row, index) => {
+    const rowNumber = startRowNumber + index;
+    if (row.some(cell => String(cell ?? '').trim() !== '')) {
+      lastOccupiedRow = rowNumber;
+    }
+    const code = String(row[3] || '').trim().toUpperCase();
+    if (code && !existing.has(code)) existing.set(code, rowNumber);
+  });
+  return { existing, lastOccupiedRow };
+}
+
+/** Returns 0-based destination column indices missing formulas expected from Entregas Actual. */
+export function missingCancelledFormulaColumns(
+  sourceFormulas: SheetCellValue[],
+  destinationFormulas: SheetCellValue[]
+): number[] {
+  const missing: number[] = [];
+  for (let index = 0; index < sourceFormulas.length; index++) {
+    if (!String(sourceFormulas[index] || '').startsWith('=')) continue;
+    const destinationIndex = index + 3;
+    if (!String(destinationFormulas[destinationIndex] || '').startsWith('=')) {
+      missing.push(destinationIndex);
+    }
+  }
+  return missing;
+}
+
+/** Finds the most recent row in Cancelados that carries all formulas required by the source row. */
+export function findCancelledTemplateRow(
+  candidateRows: SheetCellValue[][],
+  startRowNumber: number,
+  sourceFormulas: SheetCellValue[]
+): number | undefined {
+  const hasSourceFormulas = sourceFormulas.some(value => String(value || '').startsWith('='));
+  for (let index = candidateRows.length - 1; index >= 0; index--) {
+    const candidate = candidateRows[index] || [];
+    if (hasSourceFormulas) {
+      if (missingCancelledFormulaColumns(sourceFormulas, candidate).length === 0) {
+        return startRowNumber + index;
+      }
+    } else if (candidate.some((value, colIdx) => colIdx >= 3 && String(value || '').startsWith('='))) {
+      return startRowNumber + index;
+    }
+  }
+  return undefined;
+}
+
 /** Maps the current delivery row (A onward) into Cancelados (D onward). */
 export function cancelledRowCells(
   sourceValues: SheetCellValue[],
@@ -47,13 +101,20 @@ export function cancelledRowCells(
     { columnIndex: 1, value: reason.trim() || 'Sin motivo' },
     { columnIndex: 2, value: monthSerial }
   ];
-  for (let index = 0; index < sourceValues.length; index++) {
-    const destinationIndex = index + 3;
+  const totalDestinationColumns = Math.max(sourceValues.length + 3, destinationFormulas.length);
+  for (let destinationIndex = 3; destinationIndex < totalDestinationColumns; destinationIndex++) {
+    const index = destinationIndex - 3;
     const formula = String(sourceFormulas[index] || '');
     const destinationFormula = String(destinationFormulas[destinationIndex] || '');
     if (formula.startsWith('=') || destinationFormula.startsWith('=')) continue;
     const value = index === 0 ? code : index === 15 ? '❌ Anulado' : sourceValues[index];
-    if (value === undefined || value === null || value === '') continue;
+    if (value === undefined || value === null || value === '') {
+      // Clear stale literal values copied from the template row via PASTE_FORMULA.
+      if (destinationFormula !== '') {
+        cells.push({ columnIndex: destinationIndex, value: '' });
+      }
+      continue;
+    }
     cells.push({ columnIndex: destinationIndex, value });
   }
   return cells;

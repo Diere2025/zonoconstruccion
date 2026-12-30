@@ -1,5 +1,13 @@
 import { detectVolumeOrderCategory } from './orderCategory';
-import { cancelledRowCells, cancellationMonthSerial, logisticsCancellationReasons, logisticsCancellationReason } from './cancelledOrderSheet';
+import {
+  cancelledRowCells,
+  cancellationMonthSerial,
+  findCancelledTemplateRow,
+  logisticsCancellationReason,
+  logisticsCancellationReasons,
+  missingCancelledFormulaColumns,
+  scanCancelledArchiveRows
+} from './cancelledOrderSheet';
 import type { SheetCellValue } from './cancelledOrderSheet';
 import { restoreSellerRowFormats } from './sellerSheetMaintenance';
 
@@ -2114,13 +2122,37 @@ async function archiveCancelledOrder(
     return rowNumber;
   }
 
+  const sourceName = source.sheetName.replace(/'/g, "''");
+  const [sourceValues, sourceFormulas] = await Promise.all([
+    getSheetValues(token, DELIVERIES_CURRENT_SHEET.spreadsheetId,
+      `'${sourceName}'!A${source.rowNumber}:ID${source.rowNumber}`, 'UNFORMATTED_VALUE'),
+    getSheetValues(token, DELIVERIES_CURRENT_SHEET.spreadsheetId,
+      `'${sourceName}'!A${source.rowNumber}:ID${source.rowNumber}`, 'FORMULA')
+  ]);
+  const orderValues = (sourceValues[0] || []) as SheetCellValue[];
+  const orderFormulas = (sourceFormulas[0] || []) as SheetCellValue[];
+  if (String(orderValues[0] || '').trim().toUpperCase() !== code) {
+    throw new Error(`${code} cambió de fila en Entregas Actual durante la sincronización`);
+  }
+
   if (!targetRow) {
+    const templateScanStart = Math.max(3, previousRow - 39);
+    const candidateRows = previousRow >= 3
+      ? await getSheetValues(token, targetId, `'${targetName}'!A${templateScanStart}:IG${previousRow}`, 'FORMULA')
+      : [];
+    const templateRow = findCancelledTemplateRow(candidateRows, templateScanStart, orderFormulas);
+    if (!templateRow) {
+      const latestCandidate = candidateRows[candidateRows.length - 1] || [];
+      const missingFormulas = missingCancelledFormulaColumns(orderFormulas, latestCandidate)
+        .map(columnIndex => shiftColumn('A', columnIndex));
+      throw new Error(`Faltan fórmulas en Cancelados para ${code}: ${missingFormulas.join(', ')}`);
+    }
     if (rowNumber > targetRowCount) {
       await sheetBatchUpdate(token, targetId, [{ appendDimension: {
         sheetId: targetSheetId, dimension: 'ROWS', length: Math.max(20, rowNumber - targetRowCount)
       } }]);
     }
-    const sourceRange = { sheetId: targetSheetId, startRowIndex: previousRow - 1, endRowIndex: previousRow,
+    const sourceRange = { sheetId: targetSheetId, startRowIndex: templateRow - 1, endRowIndex: templateRow,
       startColumnIndex: 0, endColumnIndex: 241 };
     const destinationRange = { sheetId: targetSheetId, startRowIndex: rowNumber - 1, endRowIndex: rowNumber,
       startColumnIndex: 0, endColumnIndex: 241 };
@@ -2130,25 +2162,13 @@ async function archiveCancelledOrder(
     ]);
   }
 
-  const sourceName = source.sheetName.replace(/'/g, "''");
-  const [sourceValues, sourceFormulas, destinationFormulas] = await Promise.all([
-    getSheetValues(token, DELIVERIES_CURRENT_SHEET.spreadsheetId,
-      `'${sourceName}'!A${source.rowNumber}:ID${source.rowNumber}`, 'UNFORMATTED_VALUE'),
-    getSheetValues(token, DELIVERIES_CURRENT_SHEET.spreadsheetId,
-      `'${sourceName}'!A${source.rowNumber}:ID${source.rowNumber}`, 'FORMULA'),
-    getSheetValues(token, targetId, `'${targetName}'!A${rowNumber}:IG${rowNumber}`, 'FORMULA')
-  ]);
-  const orderValues = (sourceValues[0] || []) as SheetCellValue[];
-  if (String(orderValues[0] || '').trim().toUpperCase() !== code) {
-    throw new Error(`${code} cambió de fila en Entregas Actual durante la sincronización`);
-  }
-  const missingFormulas = (sourceFormulas[0] || []).flatMap((value, index) =>
-    String(value).startsWith('=') && !String(destinationFormulas[0]?.[index + 3] || '').startsWith('=')
-      ? [shiftColumn('A', index + 3)] : []);
+  const destinationFormulas = await getSheetValues(token, targetId, `'${targetName}'!A${rowNumber}:IG${rowNumber}`, 'FORMULA');
+  const missingFormulas = missingCancelledFormulaColumns(orderFormulas, destinationFormulas[0] || [])
+    .map(columnIndex => shiftColumn('A', columnIndex));
   if (missingFormulas.length) {
     throw new Error(`Faltan fórmulas en Cancelados para ${code}: ${missingFormulas.join(', ')}`);
   }
-  const cells = cancelledRowCells(orderValues, sourceFormulas[0] || [], destinationFormulas[0] || [],
+  const cells = cancelledRowCells(orderValues, orderFormulas, destinationFormulas[0] || [],
     code, reason, cancellationMonthSerial(new Date()));
   const data = cells.map(cell => ({
     range: `'${targetName}'!${shiftColumn('A', cell.columnIndex)}${rowNumber}`,
@@ -2191,12 +2211,8 @@ async function archiveAndRemoveCancelledOrders(
     const targetProps = targetMetadata.sheets?.map(sheet => sheet.properties)
       .find(properties => properties.title === targetName);
     if (!targetProps) throw new Error('No se encontró la hoja Cancelados');
-    const targetRows = await getSheetValues(token, targetId, `'${targetName}'!D3:D`, 'FORMATTED_VALUE');
-    const existing = new Map<string, number>();
-    targetRows.forEach((row, index) => {
-      const code = String(row[0] || '').trim().toUpperCase();
-      if (code && !existing.has(code)) existing.set(code, index + 3);
-    });
+    const targetRows = await getSheetValues(token, targetId, `'${targetName}'!A3:D`, 'FORMATTED_VALUE');
+    const { existing, lastOccupiedRow } = scanCancelledArchiveRows(targetRows, 3);
     const sourceSheets = (deliveryMetadata.sheets || []).map(sheet => sheet.properties)
       .filter(properties => DELIVERIES_CURRENT_SHEET.sheetNames.includes(properties.title));
     const sourceMatches = await Promise.all(sourceSheets.map(async properties => {
@@ -2212,7 +2228,7 @@ async function archiveAndRemoveCancelledOrders(
       return matches;
     }));
     locations.push(...sourceMatches.flat());
-    let lastRow = Math.max(2, ...existing.values());
+    let lastRow = lastOccupiedRow;
     for (const code of expected) {
       const source = locations.find(location => location.code === code);
       const row = await archiveCancelledOrder(token, code, reason, source, existing.get(code),
