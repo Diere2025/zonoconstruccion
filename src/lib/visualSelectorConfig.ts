@@ -179,11 +179,42 @@ export function getWholesaleCatalogKind(product: WholesaleCatalogProduct): Whole
   return isTank ? 'tank' : null;
 }
 
+function normalizeProductMatchText(product: Pick<Product, 'name' | 'sku'>): string {
+  return `${product.name || ''} ${product.sku || ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function findActiveBiodigestorForKit(products: Product[], kitText: string): Product | undefined {
+  const normalizedKit = kitText
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const isAuto = /autolimp/.test(normalizedKit);
+  const liters = extractLitros(normalizedKit) || (isAuto ? 700 : 0);
+  if (!liters) return undefined;
+
+  return products.find(product => {
+    if (product.is_active === false) return false;
+    const text = normalizeProductMatchText(product);
+    if (/kit (?:de )?instalaci|combo|adicional|descuento/.test(text)) return false;
+    if (extractLitros(text) !== liters) return false;
+    return isAuto
+      ? /autolimp/.test(text)
+      : text.includes('biodigestor') && !/autolimp/.test(text);
+  });
+}
+
 /**
  * Complete installation kits charge only their first item (the kit itself).
  * Every following component is included at $0, without an item-level discount.
+ * Also self-heals kits whose saved biodigestor ID points to an inactive/legacy product.
  */
 export function includeInstallationKitCuplas(config: VisualCatalogConfig, products: Product[]): VisualCatalogConfig {
+  const activeProductIds = new Set(
+    products.filter(product => product.is_active !== false).map(product => product.id)
+  );
   const cupla = products.find(product => {
     const name = product.name.toLowerCase();
     return product.is_active !== false && name.includes('awaduct') && name.includes('cupla') && name.includes('110');
@@ -201,13 +232,37 @@ export function includeInstallationKitCuplas(config: VisualCatalogConfig, produc
           items: subgroup.items.map(item => {
             if (!item.isCombo) return item;
 
-            const comboItems = item.comboItems || [];
-            const itemsWithCupla = !cupla || comboItems.some(comboItem => comboItem.productId === cupla.id)
-              ? comboItems
-              : [...comboItems, { productId: cupla.id, quantity: 2, customPrice: 0 }];
+            const rawComboItems = item.comboItems || [];
+            const primaryProductId = item.productId || rawComboItems[0]?.productId;
+            const primaryProduct = products.find(product => product.id === primaryProductId);
+            const kitText = `${primaryProduct?.name || ''} ${item.label || ''} ${item.description || ''}`;
+            const expectedBio = findActiveBiodigestorForKit(products, kitText);
+
+            let healedComboItems = rawComboItems;
+            if (expectedBio && !rawComboItems.some(comboItem => comboItem.productId === expectedBio.id)) {
+              const inactiveIndex = rawComboItems.findIndex(
+                (comboItem, index) => index > 0 && !activeProductIds.has(comboItem.productId)
+              );
+              if (inactiveIndex >= 0) {
+                healedComboItems = rawComboItems.map((comboItem, index) =>
+                  index === inactiveIndex ? { ...comboItem, productId: expectedBio.id } : comboItem
+                );
+              } else if (rawComboItems.length > 0) {
+                healedComboItems = [
+                  rawComboItems[0],
+                  { productId: expectedBio.id, quantity: 1, customPrice: 0 },
+                  ...rawComboItems.slice(1)
+                ];
+              }
+            }
+
+            const itemsWithCupla = !cupla || healedComboItems.some(comboItem => comboItem.productId === cupla.id)
+              ? healedComboItems
+              : [...healedComboItems, { productId: cupla.id, quantity: 2, customPrice: 0 }];
 
             return {
               ...item,
+              productId: primaryProductId,
               comboItems: itemsWithCupla.map((comboItem, index) => index === 0
                 ? comboItem
                 : {
@@ -347,8 +402,10 @@ export function includeCompleteBioCombos(config: VisualCatalogConfig, products: 
   const inspection = find(n => /\bwp\b/.test(n) && /inspeccion|\bcii\b/.test(n));
   const pipe = find(n => n.includes('awaduct') && n.includes('110') && /4\s*(?:mts|m\b|metros)/.test(n) && /cano/.test(n));
   const tee = find(n => n.includes('ramal t') && n.includes('110'));
-  const elbow45 = find(n => n.includes('codo') && n.includes('110') && n.includes('45'));
-  const elbow90 = find(n => n.includes('codo') && n.includes('110') && n.includes('90'));
+  const elbow45 = find(n => n.includes('codo') && n.includes('110') && n.includes('45') && /\bmh\b/.test(n))
+    || find(n => n.includes('codo') && n.includes('110') && n.includes('45'));
+  const elbow90 = find(n => n.includes('codo') && n.includes('110') && n.includes('90') && /\bmh\b/.test(n))
+    || find(n => n.includes('codo') && n.includes('110') && n.includes('90'));
   const coupling = find(n => n.includes('awaduct') && n.includes('cupla') && n.includes('110'));
   const cap = find(n => /sombrer/.test(n) && n.includes('110'));
   const lubricant = find(n => /lusqtoff|lustoff|lustqoff|lusqto[f]+/.test(n) && n.includes('lubricante'));
@@ -599,12 +656,21 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
         badge = 'Chato';
       }
 
-      // Find matching ciego variant
-      const ciegoMatch = ciegoProds.find(cp =>
-        cp.parent_id === prod.id ||
-        cp.name.toLowerCase().includes(`${prod.name.toLowerCase()} (ciego)`) ||
-        (extractLitros(cp.name) === litros && cp.name.toLowerCase().includes(isSlim ? 'slim' : (isChato ? 'chato' : '')))
-      );
+      // Find matching ciego variant without cross-matching Slim/Chato/color
+      const prodNameLower = prod.name.toLowerCase().trim();
+      const prodHasBeige = prodNameLower.includes('beige');
+      const ciegoMatch =
+        ciegoProds.find(cp => cp.parent_id === prod.id) ||
+        ciegoProds.find(cp => cp.name.toLowerCase().trim() === `${prodNameLower} (ciego)`) ||
+        ciegoProds.find(cp => {
+          const cpLower = cp.name.toLowerCase();
+          return (
+            extractLitros(cp.name) === litros &&
+            cpLower.includes('slim') === isSlim &&
+            cpLower.includes('chato') === isChato &&
+            cpLower.includes('beige') === prodHasBeige
+          );
+        });
 
       return {
         id: `item_${prod.id}`,
@@ -706,16 +772,31 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
     return isBio && !text.includes('kit instalaci') && !text.includes('combo') && !text.includes('adicionales');
   });
 
-  const pDesengrasadora = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('desengrasadora') || p.name.toLowerCase().includes('desgrasadora')));
-  const pInspeccion = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('cámara de inspección') || p.name.toLowerCase().includes('camara de inspeccion') || p.name.toLowerCase().includes('cii')));
-  const pCano110 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('awaduct') && p.name.toLowerCase().includes('110') && p.name.toLowerCase().includes('4mts'));
-  const pRamalT = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('ramal t') && p.name.toLowerCase().includes('110'));
-  const pCodo90 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('codo 110') && p.name.toLowerCase().includes('90'));
-  const pCodo45 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('codo 110') && p.name.toLowerCase().includes('45'));
-  const pCupla110 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('awaduct') && p.name.toLowerCase().includes('cupla') && p.name.toLowerCase().includes('110'));
-  const pBiolam = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('biolam'));
-  const pSombrero = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('sombrero') && p.name.toLowerCase().includes('110'));
-  const pLusqtoff = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('lusqtoff') && p.name.toLowerCase().includes('lubricante'));
+  const bioComponentProducts = products.filter(p =>
+    p.is_active !== false && !/kit (?:de )?instalaci|combo|adicional|descuento/.test(normalizeProductMatchText(p))
+  );
+  const findBioComponent = (match: (text: string) => boolean) =>
+    bioComponentProducts.find(p => match(normalizeProductMatchText(p)));
+
+  const pDesengrasadora =
+    findBioComponent(n => /\bwp\b/.test(n) && /desengrasadora|desgrasadora/.test(n) && n.includes('canasto')) ||
+    findBioComponent(n => !n.includes('biofort') && /desengrasadora|desgrasadora/.test(n)) ||
+    findBioComponent(n => /desengrasadora|desgrasadora/.test(n));
+  const pInspeccion =
+    findBioComponent(n => /\bwp\b/.test(n) && /inspeccion|\bcii\b/.test(n)) ||
+    findBioComponent(n => n.includes('camara de inspeccion') || /\bcii\b/.test(n));
+  const pCano110 = findBioComponent(n => n.includes('awaduct') && n.includes('110') && /4\s*(?:mts|m\b|metros)/.test(n) && n.includes('cano'));
+  const pRamalT = findBioComponent(n => n.includes('ramal t') && n.includes('110'));
+  const pCodo90 =
+    findBioComponent(n => n.includes('codo') && n.includes('110') && n.includes('90') && /\bmh\b/.test(n)) ||
+    findBioComponent(n => n.includes('codo') && n.includes('110') && n.includes('90'));
+  const pCodo45 =
+    findBioComponent(n => n.includes('codo') && n.includes('110') && n.includes('45') && /\bmh\b/.test(n)) ||
+    findBioComponent(n => n.includes('codo') && n.includes('110') && n.includes('45'));
+  const pCupla110 = findBioComponent(n => n.includes('awaduct') && n.includes('cupla') && n.includes('110'));
+  const pBiolam = findBioComponent(n => n.includes('biolam'));
+  const pSombrero = findBioComponent(n => /sombrer/.test(n) && n.includes('110'));
+  const pLusqtoff = findBioComponent(n => /lusqtoff|lustoff|lustqoff|lusqto[f]+/.test(n) && n.includes('lubricante'));
   const pDescuento = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('descuento combo biodigestor'));
 
   const createDiscountedComboItem = (prod?: Product, defaultPrice?: number, discountPct: number = 15): VisualComboItem[] => {
@@ -732,18 +813,23 @@ export function generateDefaultVisualConfig(products: Product[]): VisualCatalogC
     }];
   };
 
-  const pBio500 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('biodigestor') && p.name.toLowerCase().includes('500'));
-  const pSep500 = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('séptica') || p.name.toLowerCase().includes('septica')) && p.name.toLowerCase().includes('500'));
-  const pBio600 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('biodigestor') && p.name.toLowerCase().includes('600'));
-  const pSep600 = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('séptica') || p.name.toLowerCase().includes('septica')) && p.name.toLowerCase().includes('600'));
-  const pBio750 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('biodigestor') && p.name.toLowerCase().includes('750'));
-  const pSep750 = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('séptica') || p.name.toLowerCase().includes('septica')) && p.name.toLowerCase().includes('750'));
-  const pBio1000 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('biodigestor') && p.name.toLowerCase().includes('1000'));
-  const pSep1000 = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('séptica') || p.name.toLowerCase().includes('septica')) && p.name.toLowerCase().includes('1000'));
-  const pBio3000 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('biodigestor') && p.name.toLowerCase().includes('3000'));
-  const pSep3000 = products.find(p => p.is_active !== false && (p.name.toLowerCase().includes('séptica') || p.name.toLowerCase().includes('septica')) && p.name.toLowerCase().includes('3000'));
-  const pBioAuto700 = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('autolimpiable') && p.name.toLowerCase().includes('700'));
-  const pRegLodos = products.find(p => p.is_active !== false && p.name.toLowerCase().includes('lodos'));
+  const findBioByLiters = (liters: number) =>
+    findBioComponent(n => extractLitros(n) === liters && n.includes('biodigestor') && !/autolimp/.test(n));
+  const findSepticaByLiters = (liters: number) =>
+    findBioComponent(n => extractLitros(n) === liters && n.includes('septica'));
+
+  const pBio500 = findBioByLiters(500);
+  const pSep500 = findSepticaByLiters(500);
+  const pBio600 = findBioByLiters(600);
+  const pSep600 = findSepticaByLiters(600);
+  const pBio750 = findBioByLiters(750);
+  const pSep750 = findSepticaByLiters(750);
+  const pBio1000 = findBioByLiters(1000);
+  const pSep1000 = findSepticaByLiters(1000);
+  const pBio3000 = findBioByLiters(3000);
+  const pSep3000 = findSepticaByLiters(3000);
+  const pBioAuto700 = findBioComponent(n => extractLitros(n) === 700 && /autolimp/.test(n));
+  const pRegLodos = findBioComponent(n => n.includes('lodos'));
 
   const buildKitComboItems = (kitProd: Product): VisualComboItem[] | undefined => {
     const name = kitProd.name.toLowerCase();

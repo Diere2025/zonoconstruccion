@@ -10,7 +10,7 @@ function compile(path) {
   }).outputText, { exports });
   return exports;
 }
-const { generateDefaultVisualConfig, includeCompleteBioCombos, includeInstallationKitCuplas } = compile('src/lib/visualSelectorConfig.ts');
+const { generateDefaultVisualConfig, includeCompleteBioCombos, includeInstallationKitCuplas, findVisualProductOption } = compile('src/lib/visualSelectorConfig.ts');
 const { evaluateDiscountSuggestions } = compile('src/lib/discountRules.ts');
 const products = [];
 function product(id, name, price = 10000) { products.push({ id, name, price, is_active: true }); }
@@ -146,4 +146,80 @@ test('Biolam menu covers all six models with four discounted products', () => {
   assert.equal(twice.families.flatMap(f => f.subgroups).filter(s => s.id === 'combos_con_biolam').length, 1);
   const missing = includeCompleteBioCombos(config, products.filter(p => p.id !== 'biolam'));
   assert.ok(missing.families.flatMap(f => f.subgroups).find(s => s.id === 'combos_con_biolam').items.every(i => !i.isActive && !i.comboItems.length));
+});
+
+test('includeInstallationKitCuplas heals inactive legacy biodigestor IDs and populates kit productId for search', () => {
+  const saved = {
+    version: 2,
+    updatedAt: '2026-12-30T00:00:00.000Z',
+    families: [{
+      id: 'biodigestores',
+      name: 'Biodigestores',
+      isActive: true,
+      subgroups: [{
+        id: 'kits_instalacion',
+        name: 'INSTALACIONES',
+        isActive: true,
+        items: [{
+          id: 'kit_conv_750',
+          label: 'Kit Instalación Convencional 750L',
+          isActive: true,
+          isCombo: true,
+          comboItems: [
+            { productId: 'kit750', quantity: 1, customPrice: 1900000 },
+            { productId: 'legacy-inactive-bio-750', quantity: 1, customPrice: 0 },
+            { productId: 'sep750', quantity: 1, customPrice: 0 }
+          ]
+        }]
+      }]
+    }]
+  };
+
+  const healed = includeInstallationKitCuplas(saved, products);
+  const kit = healed.families[0].subgroups[0].items[0];
+  assert.equal(kit.productId, 'kit750');
+  assert.equal(kit.comboItems[1].productId, 'bio750');
+  assert.equal(kit.comboItems[1].customPrice, 0);
+  assert.equal(kit.comboItems.some(c => c.productId === 'legacy-inactive-bio-750'), false);
+  assert.equal(findVisualProductOption(healed, 'kit750')?.item.id, 'kit_conv_750');
+});
+
+test('Complete combos and default kits pick Codo 110 MH 90° and WP Desengrasadora even when HH or BioFort sort first', () => {
+  const catalogWithDistractors = [
+    { id: 'bio-deseng-3000', name: 'BioFort - Desengrasadora 3000L', price: 595000, is_active: true },
+    { id: 'elbow90-hh', name: 'Awaduct - Codo 110 HH 90°', price: 8200, is_active: true },
+    ...products
+  ];
+  const config = generateDefaultVisualConfig(catalogWithDistractors);
+  const completeItems = group(config).items;
+  for (const combo of completeItems) {
+    assert.ok(combo.comboItems.some(i => i.productId === 'elbow90'), `Expected MH 90° in ${combo.id}`);
+    assert.equal(combo.comboItems.some(i => i.productId === 'elbow90-hh'), false);
+  }
+  const kits = config.families.find(f => f.id === 'biodigestores').subgroups.find(s => s.id === 'kits_instalacion').items;
+  for (const kit of kits) {
+    assert.ok(kit.comboItems.some(i => i.productId === 'grease'), `Expected WP Desengrasadora in ${kit.label}`);
+    assert.equal(kit.comboItems.some(i => i.productId === 'bio-deseng-3000'), false);
+    assert.ok(kit.comboItems.some(i => i.productId === 'elbow90'), `Expected MH 90° in ${kit.label}`);
+    assert.equal(kit.comboItems.some(i => i.productId === 'elbow90-hh'), false);
+  }
+});
+
+test('generateDefaultVisualConfig does not cross-match Slim/Chato CIEGO variants onto regular tanks', () => {
+  const tankProducts = [
+    { id: 'slim500-c', name: 'AquaFort - TRIC (Slim) 500L Gris (CIEGO)', price: 156000, is_active: true },
+    { id: 'slim500', name: 'AquaFort - TRIC (Slim) 500L Gris', price: 156000, is_active: true },
+    { id: 'std500', name: 'AquaFort - TRIC 500L Gris', price: 123900, is_active: true },
+    { id: 'std500-c', name: 'AquaFort - TRIC 500L Gris (CIEGO)', price: 119400, is_active: true },
+    { id: 'chato1000-c', name: 'AquaFort - Chato TRIC 1000L Gris (CIEGO)', price: 268000, is_active: true },
+    { id: 'chato1000', name: 'AquaFort - Chato TRIC 1000L Gris', price: 268000, is_active: true },
+    { id: 'std1000', name: 'AquaFort - TRIC 1000L Gris', price: 204900, is_active: true },
+    { id: 'std1000-c', name: 'AquaFort - TRIC 1000L Gris (CIEGO)', price: 188000, is_active: true }
+  ];
+  const cfg = generateDefaultVisualConfig(tankProducts);
+  const gris = cfg.families.find(f => f.id === 'tanques').subgroups.find(s => s.id === 'tricapa_gris').items;
+  assert.equal(gris.find(i => i.productId === 'std500').ciegoProductId, 'std500-c');
+  assert.equal(gris.find(i => i.productId === 'slim500').ciegoProductId, 'slim500-c');
+  assert.equal(gris.find(i => i.productId === 'std1000').ciegoProductId, 'std1000-c');
+  assert.equal(gris.find(i => i.productId === 'chato1000').ciegoProductId, 'chato1000-c');
 });
