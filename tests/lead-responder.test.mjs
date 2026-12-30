@@ -1732,6 +1732,63 @@ test('runCycle sends /saludos2 for loose text, hands off on reply, and auto-clos
   }
 });
 
+test('adReferral leads saying bare Hola or routed to another line NEVER fall back to generic_greeting', () => {
+  const now = Date.parse('2026-12-30T15:00:00Z');
+  const older = '2026-12-30T14:55:00Z';
+  const rulesWithUniversal = [
+    ...RULES,
+    {
+      id: 'universal_electrico_3454',
+      enabled: true,
+      priority: 8,
+      whatsapp_ids: [6, 9],
+      product_key: 'universal_electrico',
+      quick_message_shortcut: 'termotanqueuniversal',
+      ad_source_ids: ['52613813715944'],
+      trigger_patterns: ['universal.*el[eé]ctric', 'smart\\s*power'],
+      tag_name: 'Termotanque',
+    },
+  ];
+  const cfg = { ...DEFAULT_CONFIG, enabled_whatsapp_ids: [4, 5, 6, 8, 9] };
+
+  // 1. Bare "Hola" + matching ad_source_id stays deterministic fast path (hasExtraText=false)
+  const d1 = classifyLead({
+    ticket: mkTicket({ whatsappId: 6, queueId: 9 }),
+    messages: [{
+      id: 'm1',
+      fromMe: false,
+      body: 'Hola',
+      adReferral: { sourceId: '52613813715944', title: 'Universal Eléctrico desde $279.000', body: 'Termotanques Eléctricos UNIVERSAL Smart Power' },
+      createdAt: older,
+    }],
+    rules: rulesWithUniversal,
+    nowMs: now,
+    config: cfg,
+  });
+  assert.equal(d1.action, 'welcome');
+  assert.equal(d1.rule.id, 'universal_electrico_3454');
+  assert.equal(d1.hasExtraText, false);
+
+  // 2. Meta ad routed to another enabled sales line (whatsappId=8) matches cross-line via adReferral body/title
+  const d2 = classifyLead({
+    ticket: mkTicket({ whatsappId: 8, queueId: 9 }),
+    messages: [{
+      id: 'm2',
+      fromMe: false,
+      body: '¡Hola! Quiero más información',
+      adReferral: { sourceId: '120250913359560511', title: 'Renová tu Termotanque Desde $272.000 💧', body: 'Llevate la línea de Termotanques Eléctricos UNIVERSAL SmartPower' },
+      createdAt: older,
+    }],
+    rules: rulesWithUniversal,
+    nowMs: now,
+    config: cfg,
+  });
+  assert.equal(d2.action, 'welcome');
+  assert.equal(d2.rule.id, 'universal_electrico_3454');
+  assert.equal(d2.hasExtraText, false);
+});
+
+
 
 
 

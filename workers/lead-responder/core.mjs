@@ -567,23 +567,44 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     return { action: 'handoff', reason: 'manual_query', detail: extraText.slice(0, 120), rule: tagRule };
   }
 
-  // Match against ordered enabled rules
-  const activeRules = (rules || [])
+  // Match against ordered enabled rules:
+  // 1) Exact ad_source_id match first (line-scoped, then cross-line) so exact Meta Ad IDs beat looser regexes.
+  // 2) Line-scoped regex patterns on client text + ad title.
+  // 3) Fallback regex patterns on adReferral title+body across all enabled rules (when Meta routes an ad to another active line).
+  const allEnabledRules = (rules || [])
     .filter(r => r.enabled)
-    .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)))
     .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
+  const activeRules = allEnabledRules
+    .filter(r => !r.whatsapp_ids?.length || r.whatsapp_ids.includes(Number(ticket.whatsappId)));
 
   let matchedRule = null;
-  const triggerHaystack = [combinedText, adReferral?.title || ''].join(' ');
-  for (const rule of activeRules) {
-    if (adReferral?.sourceId && Array.isArray(rule.ad_source_ids) && rule.ad_source_ids.includes(String(adReferral.sourceId))) {
-      matchedRule = rule;
-      break;
+  if (adReferral?.sourceId) {
+    const srcId = String(adReferral.sourceId);
+    matchedRule =
+      activeRules.find(r => Array.isArray(r.ad_source_ids) && r.ad_source_ids.includes(srcId)) ||
+      allEnabledRules.find(r => Array.isArray(r.ad_source_ids) && r.ad_source_ids.includes(srcId)) ||
+      null;
+  }
+  if (!matchedRule) {
+    const triggerHaystack = [combinedText, adReferral?.title || ''].join(' ');
+    for (const rule of activeRules) {
+      const patterns = Array.isArray(rule.trigger_patterns) ? rule.trigger_patterns : [];
+      if (patterns.some(pat => new RegExp(pat, 'i').test(triggerHaystack))) {
+        matchedRule = rule;
+        break;
+      }
     }
-    const patterns = Array.isArray(rule.trigger_patterns) ? rule.trigger_patterns : [];
-    if (patterns.some(pat => new RegExp(pat, 'i').test(triggerHaystack))) {
-      matchedRule = rule;
-      break;
+  }
+  if (!matchedRule && adReferral) {
+    const adOnlyHaystack = [adReferral.title || '', adReferral.body || ''].join(' ');
+    if (adOnlyHaystack.trim()) {
+      for (const rule of allEnabledRules) {
+        const patterns = Array.isArray(rule.trigger_patterns) ? rule.trigger_patterns : [];
+        if (patterns.some(pat => new RegExp(pat, 'i').test(adOnlyHaystack))) {
+          matchedRule = rule;
+          break;
+        }
+      }
     }
   }
 
@@ -621,6 +642,7 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
 
   const questionMsg = [...fromCli].reverse().find(m => stripAdBoilerplate(m.body || '').length > 0) || fromCli[fromCli.length - 1];
+  const hasMeaningfulExtraText = Boolean(extraText && !isGenericLooseInquiry(extraText));
 
   return {
     action: 'welcome',
@@ -628,8 +650,8 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
     matchedSize: cap.capacity,
     adSourceId: adReferral?.sourceId || null,
     questionMsgId: questionMsg?.id || null,
-    hasExtraText: Boolean(extraText),
-    extraText,
+    hasExtraText: hasMeaningfulExtraText,
+    extraText: hasMeaningfulExtraText ? extraText : '',
   };
 }
 

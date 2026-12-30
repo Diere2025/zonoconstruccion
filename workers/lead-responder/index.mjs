@@ -316,14 +316,14 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             if (aiMeta) {
               if (aiMeta.mentionsLocality) {
                 decision = { action: 'handoff', reason: 'ai_mentions_locality', detail: aiMeta.reason, rule: aiRule || decision.rule || null, aiMeta };
-              } else if (!aiRule && aiMeta.isGenericGreeting && aiMeta.confidence >= minConf) {
+              } else if (!aiRule && !adReferral && !decision.rule && aiMeta.isGenericGreeting && aiMeta.confidence >= minConf) {
                 decision = {
                   action: 'generic_greeting',
                   reason: 'ai_generic_greeting',
                   detail: `${aiMeta.reason} (conf:${aiMeta.confidence})`,
                   aiMeta,
                 };
-              } else if (aiMeta.needsHuman || aiMeta.confidence < minConf || !aiRule) {
+              } else if (aiMeta.needsHuman || aiMeta.confidence < minConf || (!aiRule && !decision.rule)) {
                 decision = {
                   action: 'handoff',
                   reason: aiMeta.needsHuman ? 'ai_needs_human' : 'ai_low_confidence',
@@ -334,7 +334,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
               } else {
                 decision = {
                   action: 'welcome',
-                  rule: aiRule,
+                  rule: aiRule || decision.rule,
                   matchedSize: aiMeta.requestedSize || decision.matchedSize || null,
                   adSourceId: adReferral?.sourceId || decision.adSourceId || null,
                   questionMsgId: decision.questionMsgId || visibleCli[visibleCli.length - 1]?.id || null,
