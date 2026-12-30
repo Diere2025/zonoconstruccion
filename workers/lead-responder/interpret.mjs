@@ -1,10 +1,12 @@
 // Lightweight structured AI classifier for ZTicket leads.
-// Primary provider: Google Gemini API (GEMINI_API_KEY, default gemini-3.5-flash-lite).
+// Primary provider: Google Gemini API (GEMINI_API_KEY, default gemini-3-flash-preview + fallback gemini-3.5-flash-lite).
 // Optional fallback: OpenAI Responses API (OPENAI_API_KEY) if GEMINI_API_KEY is not configured.
 // Only invoked for free text / extra client context beyond a pure ad trigger.
 // Never invents prices or shipping promises; strictly chooses from active rules or hands off to human.
 
-export const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_AI_MODEL = 'gemini-3-flash-preview';
+export const FALLBACK_AI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_AI_THINKING_LEVEL = 'low';
 export const DEFAULT_OPENAI_MODEL = 'gpt-4.1-mini';
 export const DEFAULT_AI_MIN_CONFIDENCE = 0.85;
 
@@ -75,7 +77,7 @@ export function buildOpenAiSchema(activeRuleIds) {
   };
 }
 
-function normalizeResult(parsed, activeRuleIds, provider, model) {
+function normalizeResult(parsed, activeRuleIds, provider, model, extra = {}) {
   const validIds = new Set(activeRuleIds);
   const rawRuleId = parsed.rule_id === '__none__' ? null : (parsed.rule_id || null);
   const ruleId = rawRuleId && validIds.has(rawRuleId) ? rawRuleId : null;
@@ -90,12 +92,28 @@ function normalizeResult(parsed, activeRuleIds, provider, model) {
     reason: String(parsed.reason || '').slice(0, 100),
     provider,
     model,
+    ...(extra.fallbackFrom ? { fallbackFrom: extra.fallbackFrom } : {}),
   };
 }
 
-async function callGemini(env, { input, activeRuleIds, model }, fetcher) {
-  const targetModel = /^gemini-/i.test(String(model || '')) ? model : DEFAULT_AI_MODEL;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
+function buildGeminiGenerationConfig(targetModel, activeRuleIds, thinkingLevel) {
+  const isGemini3FullFlash = /^gemini-3/i.test(targetModel) && !/lite/i.test(targetModel);
+  const cfg = {
+    temperature: 0,
+    responseMimeType: 'application/json',
+    responseSchema: buildGeminiResponseSchema(activeRuleIds),
+    maxOutputTokens: isGemini3FullFlash ? 1024 : 512,
+  };
+  if (isGemini3FullFlash) {
+    cfg.thinkingConfig = {
+      thinkingLevel: thinkingLevel || DEFAULT_AI_THINKING_LEVEL,
+    };
+  }
+  return cfg;
+}
+
+async function callGeminiOnce(env, { input, activeRuleIds, model, thinkingLevel }, fetcher) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetcher(url, {
     method: 'POST',
     headers: {
@@ -105,12 +123,7 @@ async function callGemini(env, { input, activeRuleIds, model }, fetcher) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
       contents: [{ role: 'user', parts: [{ text: JSON.stringify(input) }] }],
-      generationConfig: {
-        temperature: 0,
-        responseMimeType: 'application/json',
-        responseSchema: buildGeminiResponseSchema(activeRuleIds),
-        maxOutputTokens: 300,
-      },
+      generationConfig: buildGeminiGenerationConfig(model, activeRuleIds, thinkingLevel),
     }),
     signal: AbortSignal.timeout(20000),
   });
@@ -121,7 +134,25 @@ async function callGemini(env, { input, activeRuleIds, model }, fetcher) {
     .join('')
     .trim();
   if (!text) throw Error('Gemini lead classifier respuesta vacía');
-  return normalizeResult(JSON.parse(text), activeRuleIds, 'gemini', targetModel);
+  return JSON.parse(text);
+}
+
+async function callGemini(env, { input, activeRuleIds, model, thinkingLevel }, fetcher) {
+  const targetModel = /^gemini-/i.test(String(model || '')) ? model : DEFAULT_AI_MODEL;
+  try {
+    const parsed = await callGeminiOnce(env, { input, activeRuleIds, model: targetModel, thinkingLevel }, fetcher);
+    return normalizeResult(parsed, activeRuleIds, 'gemini', targetModel);
+  } catch (primaryErr) {
+    if (targetModel === FALLBACK_AI_MODEL) throw primaryErr;
+    const parsed = await callGeminiOnce(
+      env,
+      { input, activeRuleIds, model: FALLBACK_AI_MODEL, thinkingLevel: null },
+      fetcher
+    );
+    return normalizeResult(parsed, activeRuleIds, 'gemini', FALLBACK_AI_MODEL, {
+      fallbackFrom: targetModel,
+    });
+  }
 }
 
 async function callOpenAi(env, { input, activeRuleIds, model }, fetcher) {
@@ -160,7 +191,11 @@ async function callOpenAi(env, { input, activeRuleIds, model }, fetcher) {
   return normalizeResult(JSON.parse(text), activeRuleIds, 'openai', targetModel);
 }
 
-export async function interpretLead(env, { lineName, clientMessages, adReferral, rules, model = DEFAULT_AI_MODEL }, fetcher = fetch) {
+export async function interpretLead(
+  env,
+  { lineName, clientMessages, adReferral, rules, model = DEFAULT_AI_MODEL, thinkingLevel = DEFAULT_AI_THINKING_LEVEL },
+  fetcher = fetch
+) {
   if (!env?.GEMINI_API_KEY && !env?.OPENAI_API_KEY) return null;
   const activeRules = (rules || []).filter(r => r.enabled);
   if (!activeRules.length) return null;
@@ -182,7 +217,7 @@ export async function interpretLead(env, { lineName, clientMessages, adReferral,
   };
 
   if (env.GEMINI_API_KEY) {
-    return callGemini(env, { input, activeRuleIds, model }, fetcher);
+    return callGemini(env, { input, activeRuleIds, model, thinkingLevel }, fetcher);
   }
   return callOpenAi(env, { input, activeRuleIds, model }, fetcher);
 }

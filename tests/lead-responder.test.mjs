@@ -16,6 +16,11 @@ import {
   resolveShift,
 } from '../workers/lead-responder/core.mjs';
 import { runCycle } from '../workers/lead-responder/index.mjs';
+import {
+  DEFAULT_AI_MODEL,
+  FALLBACK_AI_MODEL,
+  interpretLead,
+} from '../workers/lead-responder/interpret.mjs';
 
 const RULES = [
   {
@@ -1786,6 +1791,64 @@ test('adReferral leads saying bare Hola or routed to another line NEVER fall bac
   assert.equal(d2.action, 'welcome');
   assert.equal(d2.rule.id, 'universal_electrico_3454');
   assert.equal(d2.hasExtraText, false);
+});
+
+test('interpretLead uses gemini-3-flash-preview with thinkingLevel=low and automatically falls back to gemini-3.5-flash-lite on HTTP 503', async () => {
+  assert.equal(DEFAULT_CONFIG.ai_model, 'gemini-3-flash-preview');
+  assert.equal(DEFAULT_AI_MODEL, 'gemini-3-flash-preview');
+  assert.equal(FALLBACK_AI_MODEL, 'gemini-3.5-flash-lite');
+
+  const requests = [];
+  const fakeFetcher = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    requests.push({ url, generationConfig: body.generationConfig });
+    if (requests.length === 1) {
+      return new Response('overloaded', { status: 503 });
+    }
+    return Response.json({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              rule_id: 'will_electrico_8386',
+              requested_size: '50',
+              mentions_locality: false,
+              needs_human: false,
+              is_generic_greeting: false,
+              confidence: 0.93,
+              reason: 'Consulta puntual por termotanque electrico 50L',
+            }),
+          }],
+        },
+      }],
+    });
+  };
+
+  const res = await interpretLead(
+    { GEMINI_API_KEY: 'test-key' },
+    {
+      lineName: 'Linea 8386',
+      clientMessages: [{ mediaType: 'text', body: 'Hola tienen termotanque electrico de 50 litros?' }],
+      adReferral: null,
+      rules: RULES,
+    },
+    fakeFetcher
+  );
+
+  assert.equal(requests.length, 2);
+  assert.match(requests[0].url, /models\/gemini-3-flash-preview:generateContent$/);
+  assert.deepEqual(requests[0].generationConfig.thinkingConfig, { thinkingLevel: 'low' });
+  assert.equal(requests[0].generationConfig.maxOutputTokens, 1024);
+
+  assert.match(requests[1].url, /models\/gemini-3\.5-flash-lite:generateContent$/);
+  assert.equal(requests[1].generationConfig.thinkingConfig, undefined);
+  assert.equal(requests[1].generationConfig.maxOutputTokens, 512);
+
+  assert.equal(res.provider, 'gemini');
+  assert.equal(res.model, 'gemini-3.5-flash-lite');
+  assert.equal(res.fallbackFrom, 'gemini-3-flash-preview');
+  assert.equal(res.ruleId, 'will_electrico_8386');
+  assert.equal(res.requestedSize, '50');
 });
 
 

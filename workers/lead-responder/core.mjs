@@ -26,7 +26,7 @@ export const DEFAULT_CONFIG = {
   manual_followup_tag: 'En seguimiento',
   auto_close_tag: 'Sin respuesta auto',
   ai_enabled: true,
-  ai_model: 'gemini-3.5-flash-lite',
+  ai_model: 'gemini-3-flash-preview',
   ai_min_confidence: 0.85,
   holiday_dates: ['2027-01-01'],
   special_close_minutes: { '2026-12-31': 17 * 60 },

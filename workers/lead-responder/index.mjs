@@ -554,6 +554,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             msg2Preview: built.message2.body.slice(0, 140),
             msg3Preview: built.message3 ? built.message3.body.slice(0, 140) : null,
             insist1PlannedAt: new Date(insist1At).toISOString(),
+            ai: aiMeta,
             cliText: visibleCli.map(m => m.body || '').join(' | ').slice(0, 140),
           };
           summary.decisions.push(plan);
