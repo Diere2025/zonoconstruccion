@@ -28,6 +28,8 @@ export const DEFAULT_CONFIG = {
   ai_enabled: true,
   ai_model: 'gemini-3.5-flash-lite',
   ai_min_confidence: 0.85,
+  holiday_dates: ['2027-01-01'],
+  special_close_minutes: { '2026-12-31': 17 * 60 },
 };
 
 const localPartsFmt = new Intl.DateTimeFormat('en-GB', {
@@ -55,13 +57,66 @@ export function getLocalParts(ms = Date.now()) {
     hour,
     minute,
     minuteOfDay: hour * 60 + minute,
+    isoDate: `${parts.year}-${parts.month}-${parts.day}`,
     dateLabel: `${parts.day}/${parts.month}/${parts.year}`,
+    shortDateLabel: `${parts.day}/${parts.month}`,
     stamp: `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`,
   };
 }
 
+const WEEKDAY_NAMES_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+function isHolidayDate(isoDate, cfg) {
+  const list = Array.isArray(cfg?.holiday_dates) ? cfg.holiday_dates : DEFAULT_CONFIG.holiday_dates;
+  return list.includes(isoDate);
+}
+
+function getSpecialCloseMinute(isoDate, cfg) {
+  const map = cfg?.special_close_minutes && typeof cfg.special_close_minutes === 'object'
+    ? cfg.special_close_minutes
+    : DEFAULT_CONFIG.special_close_minutes;
+  const val = map?.[isoDate];
+  return Number.isFinite(Number(val)) ? Number(val) : null;
+}
+
+function findNextBusinessResumeLabel(nowMs, cfg) {
+  const c = { ...DEFAULT_CONFIG, ...cfg };
+  const nowP = getLocalParts(nowMs);
+  const nowIsHoliday = isHolidayDate(nowP.isoDate, c);
+  const nowSpecialClose = getSpecialCloseMinute(nowP.isoDate, c);
+  const isSpecialOrSunday =
+    nowP.weekday === 0 ||
+    nowIsHoliday ||
+    (nowSpecialClose !== null && nowP.minuteOfDay >= nowSpecialClose) ||
+    (nowP.weekday === 6 && nowP.minuteOfDay >= c.night_start_minute);
+  if (!isSpecialOrSunday) return null;
+
+  const nextMs = nextInsistWindow(nowMs + 60000, c);
+  const nextP = getLocalParts(nextMs);
+  const dayName = WEEKDAY_NAMES_ES[nextP.weekday] || 'próximo día hábil';
+  if (nowIsHoliday || (nowSpecialClose !== null && nowP.minuteOfDay >= nowSpecialClose)) {
+    return `el ${dayName} ${nextP.shortDateLabel} desde las 9 hs`;
+  }
+  return `el ${dayName} desde las 9 hs`;
+}
+
 export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUsers = null) {
   const c = { ...DEFAULT_CONFIG, ...cfg };
+  const p = getLocalParts(nowMs);
+  const holidayToday = isHolidayDate(p.isoDate, c);
+  const specialClose = getSpecialCloseMinute(p.isoDate, c);
+
+  // Full holiday or past special early closing (e.g. 31/12 >= 17:00, 01/01 all day) -> always neutral team signature
+  if (holidayToday || (specialClose !== null && p.minuteOfDay >= specialClose)) {
+    return {
+      mode: 'team',
+      sellerName: null,
+      userId: c.jazmin_user_id,
+      isPersonal: false,
+      resumeLabel: findNextBusinessResumeLabel(nowMs, c),
+    };
+  }
+
   // If ZTicket reports online status for sales agents in sales_queue_id, prefer the sole online agent!
   if (Array.isArray(onlineUsers) && onlineUsers.length) {
     const salesOnline = onlineUsers.filter(u =>
@@ -81,9 +136,14 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
       };
     }
   }
-  const p = getLocalParts(nowMs);
   if (p.weekday === 0) {
-    return { mode: 'team', sellerName: null, userId: c.jazmin_user_id, isPersonal: false };
+    return {
+      mode: 'team',
+      sellerName: null,
+      userId: c.jazmin_user_id,
+      isPersonal: false,
+      resumeLabel: findNextBusinessResumeLabel(nowMs, c),
+    };
   }
   if (p.minuteOfDay >= c.day_start_minute && p.minuteOfDay < c.shift_cutoff_minute) {
     return { mode: 'jazmin', sellerName: 'Jazmín', userId: c.jazmin_user_id, isPersonal: true };
@@ -91,37 +151,48 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
   if (p.minuteOfDay >= c.shift_cutoff_minute && p.minuteOfDay < c.night_start_minute) {
     return { mode: 'ludmila', sellerName: 'Ludmila', userId: c.ludmila_user_id, isPersonal: true };
   }
-  return { mode: 'team', sellerName: null, userId: c.jazmin_user_id, isPersonal: false };
+  return {
+    mode: 'team',
+    sellerName: null,
+    userId: c.jazmin_user_id,
+    isPersonal: false,
+    resumeLabel: findNextBusinessResumeLabel(nowMs, c),
+  };
 }
 
 export function isInsistBusinessHours(nowMs = Date.now(), cfg = DEFAULT_CONFIG) {
   const c = { ...DEFAULT_CONFIG, ...cfg };
   const p = getLocalParts(nowMs);
-  if (p.weekday === 0) return false;
-  return p.minuteOfDay >= c.insist_start_minute && p.minuteOfDay < c.insist_end_minute;
+  if (p.weekday === 0 || isHolidayDate(p.isoDate, c)) return false;
+  const specialClose = getSpecialCloseMinute(p.isoDate, c);
+  const endMinute = specialClose !== null ? Math.min(c.insist_end_minute, specialClose) : c.insist_end_minute;
+  return p.minuteOfDay >= c.insist_start_minute && p.minuteOfDay < endMinute;
 }
 
-// Shifts a target UTC timestamp forward into the next valid Mon-Sat business-hours window (AR, default 09:00-20:30).
+// Shifts a target UTC timestamp forward into the next valid Mon-Sat business-hours window (AR, default 09:00-20:30),
+// skipping Sundays, configured holidays, and respecting special early-closing days (e.g. 31/12 17:00).
 // Optional jitterSeed staggers overnight/queued follow-ups across 0-44 minutes from insist_start_minute so they don't all fire at once.
 export function nextInsistWindow(targetMs, cfg = DEFAULT_CONFIG, jitterSeed = null) {
   const c = { ...DEFAULT_CONFIG, ...cfg };
   const jitterMin = jitterSeed !== null && jitterSeed !== undefined ? (Math.abs(Number(jitterSeed) || 0) % 45) : 0;
   let cursor = targetMs;
   let shifted = false;
-  for (let guard = 0; guard < 10; guard++) {
+  for (let guard = 0; guard < 14; guard++) {
     const p = getLocalParts(cursor);
-    if (p.weekday === 0) {
+    if (p.weekday === 0 || isHolidayDate(p.isoDate, c)) {
       const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute;
       cursor += remainingMin * 60000;
       shifted = true;
       continue;
     }
+    const specialClose = getSpecialCloseMinute(p.isoDate, c);
+    const endMinute = specialClose !== null ? Math.min(c.insist_end_minute, specialClose) : c.insist_end_minute;
     if (p.minuteOfDay < c.insist_start_minute) {
       cursor += (c.insist_start_minute - p.minuteOfDay) * 60000;
       shifted = true;
       return cursor + jitterMin * 60000;
     }
-    if (p.minuteOfDay >= c.insist_end_minute) {
+    if (p.minuteOfDay >= endMinute) {
       const remainingMin = (24 * 60 - p.minuteOfDay) + c.insist_start_minute;
       cursor += remainingMin * 60000;
       shifted = true;
@@ -755,6 +826,10 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
     fileName: productFileName,
   };
 
+  const offHoursWhen = shift.resumeLabel
+    ? `retomamos ${shift.resumeLabel}, y un asesor`
+    : 'apenas ingrese un asesor';
+
   // When a tank lead specifically asks for 500L, 750L, or 1000L, upgrade Message 1 directly to the
   // dedicated 3-option promo card (Solo / + Flotante / Combo con Base Mallada) and follow up with
   // a single quoted Message 2 giving dimensions + asking which of the 3 options and locality.
@@ -762,7 +837,7 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
     const dimText = TANK_DIMENSIONS[singleSize] ? ` El de *${singleSize} Litros* mide *${TANK_DIMENSIONS[singleSize]}*.` : '';
     const msg2Body = shift.isPersonal
       ? `Soy *${shift.sellerName}* de Zono Construcción 😊${dimText}\n¿Cuál de las 3 opciones te sirve más y de qué localidad sos? Así chequeo si entra con envío gratis 🚚👇`
-      : `Somos el equipo de *Zono Construcción* 😊${dimText}\nEn este momento estamos fuera de horario de atención, pero dejanos qué opción te interesa y tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇`;
+      : `Somos el equipo de *Zono Construcción* 😊${dimText}\nEn este momento estamos fuera de horario de atención (${shift.resumeLabel ? `retomamos ${shift.resumeLabel}` : 'apenas ingrese un asesor te respondemos'}). Dejanos qué opción te interesa y tu *localidad* así te confirmamos si entra con envío gratis 🚚👇`;
     const message2 = {
       body: msg2Body,
       ...(quotedMsgId ? { quotedMsgId } : {}),
@@ -792,7 +867,7 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
     const message3 = {
       body: shift.isPersonal
         ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇'
-        : 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando la info. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇',
+        : `En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando la info. Dejanos tu *localidad* así ${offHoursWhen} chequea si entra con envío gratis 🚚👇`,
     };
     return {
       source: productQm ? `quick_message:/${String(productQm.shortcut || '').replace(/^\/+/, '')}` : 'rule_fallback',
@@ -821,8 +896,8 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
     msg2Body = shift.isPersonal
       ? `Soy *${shift.sellerName}* de Zono Construcción 😊\n${hasKnownSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
       : hasKnownSize
-        ? 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
-        : 'Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
+        ? `Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así ${offHoursWhen} chequea si entra con envío gratis 🚚👇`
+        : `Somos el equipo de *Zono Construcción* 😊\nEn este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así ${offHoursWhen} chequea si entra con envío gratis 🚚👇`;
     msg2Source = 'compact_intro';
   } else if (saludoEnvioQm?.message && shift.isPersonal) {
     msg2Body = saludoEnvioQm.message
@@ -831,8 +906,8 @@ export function buildWelcomeMessages({ rule, matchedSize, quotedMsgId = null, sh
     msg2Source = `quick_message:/${String(saludoEnvioQm.shortcut || 'saludoenvio').replace(/^\/+/, '')}`;
   } else {
     const offHoursAsk = hasKnownSize
-      ? 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇'
-      : 'En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así apenas ingrese un asesor chequea si entra con envío gratis 🚚👇';
+      ? `En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando las opciones y precios. Dejanos tu *localidad* así ${offHoursWhen} chequea si entra con envío gratis 🚚👇`
+      : `En este momento estamos fuera de horario de atención, pero mientras podés ir chusmeando el listado de precios y litrajes. Dejanos tu *localidad* y *cuántos litros* buscás así ${offHoursWhen} chequea si entra con envío gratis 🚚👇`;
     msg2Body = shift.isPersonal
       ? `Soy *${shift.sellerName}* de Zono Construcción 😊\n${hasKnownSize ? '¿De qué localidad sos? Así chequeo si entra con envío gratis 🚚👇' : '¿De qué localidad sos y cuántos litros buscás? Así chequeo si entra con envío gratis 🚚👇'}`
       : `Somos el equipo de *Zono Construcción* 😊\n${offHoursAsk}`;
