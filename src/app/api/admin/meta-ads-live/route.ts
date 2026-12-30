@@ -8,6 +8,14 @@ import { extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAc
 const TTL = 180000;
 const cacheMap = new Map<string, { at: number; data: any }>();
 const pendingMap = new Map<string, Promise<any>>();
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoDate(value: string): boolean {
+    if (!ISO_DATE_RE.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 type LiveMetrics = Metrics & { spendArs: number; cpm: number };
 
@@ -76,7 +84,17 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: 'Cuenta publicitaria no reconocida' }, { status: 400 });
     const accountConfigs: AccountConfig[] = resolvedConfigs;
 
-    const key = `${accountConfigs.map(c => c.id).join(',')}:${rate}`;
+    const rawDateFrom = (params.get('dateFrom') || '').trim();
+    const rawDateTo = (params.get('dateTo') || '').trim();
+    const dateFrom = rawDateFrom || rawDateTo;
+    const dateTo = rawDateTo || rawDateFrom;
+    if ((dateFrom && !isValidIsoDate(dateFrom)) || (dateTo && !isValidIsoDate(dateTo)))
+        return NextResponse.json({ error: 'Rango de fechas inválido. Usar formato YYYY-MM-DD.' }, { status: 400 });
+    if (dateFrom && dateTo && dateFrom > dateTo)
+        return NextResponse.json({ error: 'La fecha desde no puede ser mayor que la fecha hasta.' }, { status: 400 });
+
+    const rangeKey = dateFrom || dateTo ? `:${dateFrom}:${dateTo}` : '';
+    const key = `${accountConfigs.map(c => c.id).join(',')}:${rate}${rangeKey}`;
     const force = params.get('force') === 'true' || params.get('refresh') === 'true';
     const reply = (data: any, at: number, error?: string) => NextResponse.json({
         ...data,
@@ -136,7 +154,29 @@ export async function GET(request: Request) {
         const isArs = account.currency === 'ARS';
         const metric = makeMetric(rate, isArs);
         const dates = reportingDates(new Date(), account.timezone_name);
-        const windows = { today: { since: dates.today, until: dates.today }, yesterday: { since: dates.yesterday, until: dates.yesterday }, week: { since: dates.weekStart, until: dates.yesterday } };
+        const selectedSince = dateFrom || dates.today;
+        const selectedUntil = dateTo || dates.today;
+        const isTodaySelected = selectedSince === dates.today && selectedUntil === dates.today;
+        const selectedDaysCount = Math.max(
+            1,
+            Math.round((Date.parse(`${selectedUntil}T12:00:00Z`) - Date.parse(`${selectedSince}T12:00:00Z`)) / 86400000) + 1
+        );
+        const windows: Record<string, { since: string; until: string }> = {
+            today: { since: dates.today, until: dates.today },
+            yesterday: { since: dates.yesterday, until: dates.yesterday },
+            week: { since: dates.weekStart, until: dates.yesterday },
+        };
+        let selectedWindowKey: 'today' | 'yesterday' | 'week' | 'selected' = 'today';
+        if (selectedSince === dates.today && selectedUntil === dates.today) {
+            selectedWindowKey = 'today';
+        } else if (selectedSince === dates.yesterday && selectedUntil === dates.yesterday) {
+            selectedWindowKey = 'yesterday';
+        } else if (selectedSince === dates.weekStart && selectedUntil === dates.yesterday) {
+            selectedWindowKey = 'week';
+        } else {
+            selectedWindowKey = 'selected';
+            windows.selected = { since: selectedSince, until: selectedUntil };
+        }
         const insights: Record<string, any[]> = {};
         const fields = 'campaign_id,campaign_name,spend,actions,frequency,impressions,ctr,cpm';
         // Sequential periods bound API concurrency; pagination must complete before publishing totals.
@@ -156,23 +196,30 @@ export async function GET(request: Request) {
                 if (!adsById.has(r.ad_id))
                     adsById.set(r.ad_id, { id: r.ad_id, name: r.ad_name, effective_status: 'UNKNOWN', campaign_id: r.campaign_id, campaign: { id: r.campaign_id, name: r.campaign_name, effective_status: 'UNKNOWN' }, adset: { id: r.adset_id, name: r.adset_name } });
         const maps = Object.fromEntries(Object.entries(insights).map(([k, rows]) => [k, new Map(rows.map(r => [k.endsWith('_ad') ? r.ad_id : r.campaign_id, r]))]));
-        const periods = (id: string, level: string) => Object.fromEntries(Object.keys(windows).map(p => [p, metric(maps[p + '_' + level].get(id))]));
+        const periods = (id: string, level: string) => Object.fromEntries((['today', 'yesterday', 'week'] as const).map(p => [p, metric(maps[p + '_' + level].get(id))]));
+        const selectedMetric = (id: string, level: string) => metric(maps[`${selectedWindowKey}_${level}`].get(id));
         const campaigns = new Map<string, any>();
         for (const ad of adsById.values()) {
             const p = periods(ad.id, 'ad');
-            if (ad.effective_status !== 'ACTIVE' && !Object.values(p).some(m => m.spendUsd > 0 || m.spendArs > 0 || m.messages > 0))
+            const selAd = selectedMetric(ad.id, 'ad');
+            if (
+                ad.effective_status !== 'ACTIVE' &&
+                !Object.values(p).some(m => m.spendUsd > 0 || m.spendArs > 0 || m.messages > 0) &&
+                !(selAd.spendUsd > 0 || selAd.spendArs > 0 || selAd.messages > 0)
+            )
                 continue;
             const c = ad.campaign;
             if (!c)
                 continue;
             if (!campaigns.has(c.id)) {
                 const cp = periods(c.id, 'campaign');
-                const t = cp.today;
+                const selCamp = selectedMetric(c.id, 'campaign');
                 const offer = c.name.match(/\((.*?)\)/)?.[1] || c.name;
                 const product = /bio/i.test(offer) ? 'Biodigestores' : /cooper|universal|termo/i.test(offer) ? 'Termotanques' : /meps/i.test(offer) ? 'MEPS' : /tanque|aquafort/i.test(offer) ? 'Tanques' : 'Otros';
                 const rawBudget = Number(c.daily_budget || 0) / 100;
                 const dailyBudgetUsd = isArs ? rawBudget / rate : rawBudget;
                 const budgetArs = isArs ? rawBudget : rawBudget * rate;
+                const periodBudgetArs = budgetArs * selectedDaysCount;
                 campaigns.set(c.id, {
                     campaignId: c.id,
                     campaignName: c.name,
@@ -183,17 +230,17 @@ export async function GET(request: Request) {
                     accountName,
                     currency: account.currency,
                     status: c.effective_status || c.status || 'UNKNOWN',
-                    ...t,
+                    ...selCamp,
                     periods: cp,
-                    costPerActionUsd: t.messages ? t.spendUsd / t.messages : 0,
-                    cprArs: t.messages ? t.spendArs / t.messages : 0,
+                    costPerActionUsd: selCamp.messages ? selCamp.spendUsd / selCamp.messages : 0,
+                    cprArs: selCamp.messages ? selCamp.spendArs / selCamp.messages : 0,
                     dailyBudgetUsd,
                     budgetArs,
-                    budgetConsumedPercent: budgetArs ? t.spendArs / budgetArs * 100 : 0,
+                    periodBudgetArs,
+                    budgetConsumedPercent: periodBudgetArs ? Math.round((selCamp.spendArs / periodBudgetArs) * 1000) / 10 : 0,
                     ads: [],
                 });
             }
-            const t = p.today;
             campaigns.get(c.id).ads.push({
                 id: ad.id,
                 name: ad.name,
@@ -211,19 +258,20 @@ export async function GET(request: Request) {
                 imageUrl: ad.creative?.image_url,
                 title: ad.creative?.title,
                 body: ad.creative?.body,
-                ...t,
+                ...selAd,
                 periods: p,
-                costPerActionUsd: t.messages ? t.spendUsd / t.messages : 0,
-                cprArs: t.messages ? t.spendArs / t.messages : 0,
+                costPerActionUsd: selAd.messages ? selAd.spendUsd / selAd.messages : 0,
+                cprArs: selAd.messages ? selAd.spendArs / selAd.messages : 0,
                 alerts: [],
             });
         }
         const rows = [...campaigns.values()];
         rows.forEach(c => c.ads.sort((a: any, b: any) => b.spendArs - a.spendArs));
-        const todaySpendNative = insights.today_campaign.reduce((s, r) => s + Number(r.spend || 0), 0);
-        const totalSpendUsd = isArs ? todaySpendNative / rate : todaySpendNative;
-        const totalSpendArs = isArs ? todaySpendNative : todaySpendNative * rate;
-        const totalMessages = insights.today_campaign.reduce((s, r) => s + metric(r).messages, 0);
+        const selectedCampaignRows = insights[`${selectedWindowKey}_campaign`];
+        const selectedSpendNative = selectedCampaignRows.reduce((s, r) => s + Number(r.spend || 0), 0);
+        const totalSpendUsd = isArs ? selectedSpendNative / rate : selectedSpendNative;
+        const totalSpendArs = isArs ? selectedSpendNative : selectedSpendNative * rate;
+        const totalMessages = selectedCampaignRows.reduce((s, r) => s + metric(r).messages, 0);
         let activities: any[] = [];
         let activitiesError: string | null = null;
         try {
@@ -251,6 +299,12 @@ export async function GET(request: Request) {
         const balance = account.balance == null ? null : Number(account.balance) / 100;
         return {
             dates,
+            selectedRange: {
+                since: selectedSince,
+                until: selectedUntil,
+                days: selectedDaysCount,
+                isToday: isTodaySelected,
+            },
             account: {
                 id: cfg.id,
                 name: accountName,
@@ -270,8 +324,8 @@ export async function GET(request: Request) {
                 totalMessages,
                 totalSpendUsd,
                 totalSpendArs,
-                totalSpendUsdNative: isArs ? 0 : todaySpendNative,
-                totalSpendArsNative: isArs ? todaySpendNative : 0,
+                totalSpendUsdNative: isArs ? 0 : selectedSpendNative,
+                totalSpendArsNative: isArs ? selectedSpendNative : 0,
             },
         };
     }
@@ -323,6 +377,7 @@ export async function GET(request: Request) {
         const totalSpendUsdNative = fulfilled.reduce((s, item) => s + item.totals.totalSpendUsdNative, 0);
         const totalSpendArsNative = fulfilled.reduce((s, item) => s + item.totals.totalSpendArsNative, 0);
         const totalBudgetArs = rows.filter(c => c.status === 'ACTIVE').reduce((s, c) => s + c.budgetArs, 0);
+        const totalPeriodBudgetArs = totalBudgetArs * primary.selectedRange.days;
 
         return {
             tab: 'live',
@@ -332,6 +387,7 @@ export async function GET(request: Request) {
             apiError: partialErrors.length ? `Algunas cuentas no respondieron: ${partialErrors.join(' | ')}` : undefined,
             exchangeRate: rate,
             dates: primary.dates,
+            selectedRange: primary.selectedRange,
             account: primary.account,
             accounts: accountsSummary,
             activities,
@@ -343,9 +399,10 @@ export async function GET(request: Request) {
                 totalSpendUsdNative,
                 totalSpendArsNative,
                 totalBudgetArs,
+                totalPeriodBudgetArs,
                 avgCprUsd: totalMessages ? totalSpendUsd / totalMessages : 0,
                 avgCprArs: totalMessages ? totalSpendArs / totalMessages : 0,
-                pacingPercent: totalBudgetArs ? totalSpendArs / totalBudgetArs * 100 : 0,
+                pacingPercent: totalPeriodBudgetArs ? totalSpendArs / totalPeriodBudgetArs * 100 : 0,
                 activeCampaignsCount: rows.filter(c => c.status === 'ACTIVE').length,
                 pausedCampaignsCount: rows.filter(c => c.status === 'PAUSED').length,
                 totalCampaignsCount: rows.length,

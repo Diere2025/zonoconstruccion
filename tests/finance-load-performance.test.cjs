@@ -8,6 +8,7 @@ const batching=load('src/lib/financialOperations/readBatches.ts');
 test('default seven days include today in Buenos Aires across UTC midnight and year boundary',()=>{
  const period=financeDateRange('7dias',new Date('2026-01-01T01:30:00Z'));
  assert.equal(period.start,'2025-12-25');assert.equal(period.end,'2025-12-31');
+ assert.equal(financeDateRange('15dias',new Date('2026-10-15T12:00:00Z')).start,'2026-10-01');
  assert.equal(financeDateRange('30dias',new Date('2026-10-13T12:00:00Z')).start,'2026-09-14');
  assert.equal(financeDateRange('mes',new Date('2026-10-01T01:00:00Z')).start,'2026-09-01');
 });

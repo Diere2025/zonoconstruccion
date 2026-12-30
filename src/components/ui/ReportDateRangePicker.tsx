@@ -6,7 +6,7 @@ import { financeDateRange } from '@/lib/financeDateRange';
 import { treasuryToday as today } from '@/lib/treasuryTransactionTime';
 
 const presets = [
-  ['hoy', 'Hoy'], ['ayer', 'Ayer'], ['7dias', 'Últimos 7 días'],
+  ['hoy', 'Hoy'], ['ayer', 'Ayer'], ['7dias', 'Últimos 7 días'], ['15dias', 'Últimos 15 días'],
   ['30dias', 'Últimos 30 días'], ['semana', 'Esta semana'],
   ['mes', 'Este mes'], ['mes_pasado', 'Mes pasado'], ['año', 'Este año'], ['personalizado', 'Personalizado'],
 ] as const;
@@ -44,7 +44,7 @@ export default function ReportDateRangePicker({ from, to, onChange, align = 'sta
   const shownPreset = applied && applied.from === from && applied.to === to &&
     (applied.id === 'personalizado' || matches(applied.id))
     ? applied.id
-    : (['todo', 'hoy', '7dias', 'mes'] as const).find(matches) ?? 'personalizado';
+    : (['todo', 'hoy', 'ayer', '7dias', '15dias', '30dias', 'mes'] as const).find(matches) ?? 'personalizado';
   const selectionLabel = shownPreset === 'todo' ? 'Todo el período' : shownPreset === 'year'
     ? `Año ${from.slice(0, 4)}` : presets.find(([id]) => id === shownPreset)?.[1];
   const pickRange = (id: Selection, range: Period) => {

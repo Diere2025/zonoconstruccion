@@ -47,6 +47,8 @@ import { formatPrice } from "@/lib/utils";
 
 import MetaReview from '@/components/admin/MetaReview';
 import MetaAdsLoadsPanel from '@/components/admin/MetaAdsLoadsPanel';
+import ReportDateRangePicker, { displayReportDate } from '@/components/ui/ReportDateRangePicker';
+import { financeDateRange } from '@/lib/financeDateRange';
 import { diagnose, readHistoryResponse, readLiveResponse, type Periods, type Diagnosis } from '@/lib/meta-ads-review';
 
 interface LiveAd {
@@ -287,6 +289,13 @@ export default function MetaAdsPage() {
   const [lastUpdated, setLastUpdated] = useState<string>("");
 
   // Live Data State
+  type LiveDatePreset = 'hoy' | 'ayer' | '7dias' | '15dias' | '30dias' | 'personalizado';
+  const [liveDatePreset, setLiveDatePreset] = useState<LiveDatePreset>('hoy');
+  const [liveDateFrom, setLiveDateFrom] = useState<string>(() => argentinaTodayISO());
+  const [liveDateTo, setLiveDateTo] = useState<string>(() => argentinaTodayISO());
+  const [liveLoading, setLiveLoading] = useState<boolean>(false);
+  const liveRequestSeqRef = useRef(0);
+
   const [liveSummary, setLiveSummary] = useState<any>(null);
   const [rawLiveCampaigns, setLiveCampaigns] = useState<LiveCampaign[]>([]);
   const [liveSearchQuery, setLiveSearchQuery] = useState("");
@@ -583,53 +592,126 @@ export default function MetaAdsPage() {
     loadHistoryData(start, end);
   };
 
+  const isLiveToday = useMemo(() => {
+    const todayStr = argentinaTodayISO();
+    return liveDateFrom === todayStr && liveDateTo === todayStr;
+  }, [liveDateFrom, liveDateTo]);
+
+  const livePeriodDaysCount = useMemo(() => {
+    if (!liveDateFrom || !liveDateTo) return 1;
+    const diffMs = Date.parse(`${liveDateTo}T12:00:00Z`) - Date.parse(`${liveDateFrom}T12:00:00Z`);
+    return Math.max(1, Math.round(diffMs / 86400000) + 1);
+  }, [liveDateFrom, liveDateTo]);
+
+  const livePeriodShortLabel = useMemo(() => {
+    if (isLiveToday) return 'Hoy';
+    if (liveDatePreset === 'ayer') return 'Ayer';
+    if (liveDatePreset === '7dias') return '7d';
+    if (liveDatePreset === '15dias') return '15d';
+    if (liveDatePreset === '30dias') return '30d';
+    return liveDateFrom === liveDateTo
+      ? displayReportDate(liveDateFrom)
+      : `${displayReportDate(liveDateFrom)} - ${displayReportDate(liveDateTo)}`;
+  }, [isLiveToday, liveDatePreset, liveDateFrom, liveDateTo]);
+
   // Fetch Live Data (Meta API Directa con Cache & Fallback)
-  const loadLiveData = async (force = false) => {
+  const loadLiveData = useCallback(async (force = false, from?: string, to?: string) => {
+    const seq = ++liveRequestSeqRef.current;
+    const activeFrom = from ?? liveDateFrom;
+    const activeTo = to ?? liveDateTo;
+    const todayStr = argentinaTodayISO();
+    const isTodayRange = activeFrom === todayStr && activeTo === todayStr;
+
+    setLiveLoading(true);
     try {
-      const url = force ? '/api/admin/meta-ads-live?force=true' : '/api/admin/meta-ads-live';
+      const qs = new URLSearchParams();
+      if (force) qs.set('force', 'true');
+      if (!isTodayRange) {
+        if (activeFrom) qs.set('dateFrom', activeFrom);
+        if (activeTo) qs.set('dateTo', activeTo);
+      }
+      const query = qs.toString();
+      const url = query ? `/api/admin/meta-ads-live?${query}` : '/api/admin/meta-ads-live';
       const res = await fetch(url);
       const data = await readLiveResponse(res);
+      if (seq !== liveRequestSeqRef.current) return;
       setLiveData(data);
       setClock(Date.now());
       setLiveSummary(data.summary || null);
       setLiveCampaigns(data.campaigns || []);
       setLiveIsCached(!!data.isCached);
       setLiveCacheAge(data.cacheAgeSeconds || 0);
-      setLastUpdated(data.updatedAt ? new Date(data.updatedAt).toLocaleString('es-AR') : 'No disponible');
+      setLastUpdated(
+        data.updatedAt
+          ? new Date(data.updatedAt).toLocaleString('es-AR', {
+              timeZone: 'America/Argentina/Buenos_Aires',
+              hour12: false,
+            })
+          : 'No disponible'
+      );
     } catch (err: any) {
+      if (seq !== liveRequestSeqRef.current) return;
       setLiveData((prev:any)=>({...prev, stale:true, error:err.message}));
       setLiveIsCached(false);
       console.warn('Meta API no disponible; se muestra el estado de conexión:', err.message);
-      try {
-        const fallbackRes = await fetch('/api/admin/meta-ads-sheet?tab=live');
-        if (fallbackRes.ok) {
-          const fbData = await fallbackRes.json();
-          setLiveData({source:'sheet',stale:true,error:err.message+' La fecha original de la planilla no está verificada.'});
-          setLiveSummary(fbData.summary || null);
-          setLiveCampaigns(fbData.campaigns || []);
-          setLiveIsCached(false);
-          setLiveCacheAge(0);
+      if (isTodayRange) {
+        try {
+          const fallbackRes = await fetch('/api/admin/meta-ads-sheet?tab=live');
+          if (fallbackRes.ok && seq === liveRequestSeqRef.current) {
+            const fbData = await fallbackRes.json();
+            setLiveData({source:'sheet',stale:true,error:err.message+' La fecha original de la planilla no está verificada.'});
+            setLiveSummary(fbData.summary || null);
+            setLiveCampaigns(fbData.campaigns || []);
+            setLiveIsCached(false);
+            setLiveCacheAge(0);
+          }
+        } catch (fbErr) {
+          console.warn('Planilla de respaldo no disponible');
         }
-      } catch (fbErr) {
-        console.warn('Planilla de respaldo no disponible');
+      }
+    } finally {
+      if (seq === liveRequestSeqRef.current) {
+        setLiveLoading(false);
       }
     }
+  }, [liveDateFrom, liveDateTo]);
+
+  const handleLivePresetChange = (preset: 'hoy' | 'ayer' | '7dias' | '15dias' | '30dias') => {
+    const range = financeDateRange(preset);
+    setLiveDatePreset(preset);
+    setLiveDateFrom(range.start);
+    setLiveDateTo(range.end);
+    loadLiveData(false, range.start, range.end);
+  };
+
+  const handleLiveCustomRangeChange = (from: string, to: string) => {
+    const matchedPreset = (['hoy', 'ayer', '7dias', '15dias', '30dias'] as const).find(preset => {
+      const range = financeDateRange(preset);
+      return range.start === from && range.end === to;
+    });
+    setLiveDatePreset(matchedPreset || 'personalizado');
+    setLiveDateFrom(from);
+    setLiveDateTo(to);
+    loadLiveData(false, from, to);
   };
 
   // Initial load
+  const initialLoadedRef = useRef(false);
   useEffect(() => {
+    if (initialLoadedRef.current) return;
+    initialLoadedRef.current = true;
     const loadAll = async () => {
       setLoading(true);
-      await Promise.all([loadLiveData(), loadHistoryData(dateFrom, dateTo)]);
+      await Promise.all([loadLiveData(false, liveDateFrom, liveDateTo), loadHistoryData(dateFrom, dateTo)]);
       setLoading(false);
     };
     loadAll();
-  }, [loadHistoryData, dateFrom, dateTo]);
+  }, [loadLiveData, loadHistoryData, liveDateFrom, liveDateTo, dateFrom, dateTo]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     if (activeTab === 'live') {
-      await loadLiveData(true);
+      await loadLiveData(true, liveDateFrom, liveDateTo);
     } else if (activeTab === 'loads') {
       setLoadsRefreshTrigger(prev => prev + 1);
     } else {
@@ -879,7 +961,7 @@ export default function MetaAdsPage() {
           }`}
         >
           <Activity className="w-4 h-4" />
-          ⚡ En Vivo Hoy (Meta API Directa)
+          {isLiveToday ? '⚡ En Vivo Hoy (Meta API Directa)' : `⚡ Meta API Directa (${livePeriodShortLabel})`}
         </button>
         <button
           onClick={() => setActiveTab('charts')}
@@ -1396,35 +1478,86 @@ export default function MetaAdsPage() {
           )}
 
           {/* ========================================================================= */}
-          {/* TAB 2: EN VIVO HOY */}
+          {/* TAB 2: EN VIVO / META API DIRECTA */}
           {/* ========================================================================= */}
           {activeTab === 'live' && (
             <div className="space-y-6">
+              {/* Selector de fecha Meta Ads (Hoy por defecto + Ayer, 7d, 15d, 30d, Personalizado) */}
+              <div className="bg-white p-4 rounded-3xl border border-slate-100 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5 mr-1">
+                    <Calendar className="w-3.5 h-3.5 text-indigo-500" />
+                    Período
+                  </span>
+                  {(
+                    [
+                      { id: 'hoy', label: 'Hoy' },
+                      { id: 'ayer', label: 'Ayer' },
+                      { id: '7dias', label: '7d' },
+                      { id: '15dias', label: '15d' },
+                      { id: '30dias', label: '30d' },
+                    ] as const
+                  ).map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={liveLoading}
+                      onClick={() => handleLivePresetChange(p.id)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-60 ${
+                        liveDatePreset === p.id
+                          ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/20'
+                          : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200/70'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {liveLoading && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Consultando Meta...
+                    </span>
+                  )}
+                  <div className="w-full sm:w-auto min-w-[260px]">
+                    <ReportDateRangePicker
+                      hideLabel
+                      align="end"
+                      from={liveDateFrom}
+                      to={liveDateTo}
+                      onChange={handleLiveCustomRangeChange}
+                    />
+                  </div>
+                </div>
+              </div>
+
               {liveData?.exchangeRate > 0 && <p className="text-sm text-slate-500">
                 Conversión de referencia: US$ 1 = {formatPrice(liveData.exchangeRate)}. Tipo de cambio fijo; el histórico conserva los valores de cada fecha.
               </p>}
               {/* Executive Summary Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {/* 1. Leads Hoy */}
+              <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 transition-opacity ${liveLoading ? 'opacity-60' : ''}`}>
+                {/* 1. Leads */}
                 <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-3 relative overflow-hidden flex flex-col justify-between">
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                        💬 Leads / Mensajes Hoy
+                        💬 Leads / Mensajes {isLiveToday ? 'Hoy' : `(${livePeriodShortLabel})`}
                       </span>
                       <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl">
                         <MessageSquare className="w-4 h-4" />
                       </div>
                     </div>
                     <div className="text-2xl font-black text-slate-900 tracking-tight">
-                      {liveSummary?.totalMessages || 0} <span className="text-xs font-bold text-slate-400">conversaciones</span>
+                      {(liveSummary?.totalMessages || 0).toLocaleString('es-AR')} <span className="text-xs font-bold text-slate-400">conversaciones</span>
                     </div>
                     <p className="text-[11px] text-slate-500 font-semibold">
                       Entrantes por Whaticket en {liveSummary?.activeCampaignsCount || 0} campañas activas
                     </p>
                   </div>
 
-                  {livePacingMetrics && (
+                  {isLiveToday && livePacingMetrics ? (
                     <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-[11px]">
                       <div className="flex items-center justify-between">
                         <span className="text-slate-500 font-medium flex items-center gap-1">
@@ -1443,15 +1576,32 @@ export default function MetaAdsPage() {
                         </span>
                       </div>
                     </div>
+                  ) : (
+                    <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">Período:</span>
+                        <span className="font-bold text-slate-700 font-mono">
+                          {liveDateFrom === liveDateTo
+                            ? displayReportDate(liveDateFrom)
+                            : `${displayReportDate(liveDateFrom)} - ${displayReportDate(liveDateTo)}`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">Promedio diario:</span>
+                        <span className="font-black text-emerald-700 font-mono">
+                          ~{Math.round((liveSummary?.totalMessages || 0) / livePeriodDaysCount).toLocaleString('es-AR')} msgs/día
+                        </span>
+                      </div>
+                    </div>
                   )}
                 </div>
 
-                {/* 2. Inversión Hoy */}
+                {/* 2. Inversión */}
                 <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-3 relative overflow-hidden flex flex-col justify-between">
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                        💸 Inversión Publicitaria Hoy
+                        💸 Inversión Publicitaria {isLiveToday ? 'Hoy' : `(${livePeriodShortLabel})`}
                       </span>
                       <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
                         <DollarSign className="w-4 h-4" />
@@ -1467,7 +1617,7 @@ export default function MetaAdsPage() {
                     </p>
                   </div>
 
-                  {livePacingMetrics && (
+                  {isLiveToday && livePacingMetrics ? (
                     <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-[11px]">
                       <div className="flex items-center justify-between">
                         <span className="text-slate-500 font-medium flex items-center gap-1">
@@ -1486,6 +1636,21 @@ export default function MetaAdsPage() {
                         </span>
                       </div>
                     </div>
+                  ) : (
+                    <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">Promedio diario:</span>
+                        <span className="font-black text-indigo-700 font-mono">
+                          {formatPrice((liveSummary?.totalSpendArs || 0) / livePeriodDaysCount)}/día
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">Budget diario actual:</span>
+                        <span className="font-bold text-slate-700 font-mono">
+                          {formatPrice(liveSummary?.totalBudgetArs || 0)}
+                        </span>
+                      </div>
+                    </div>
                   )}
                 </div>
 
@@ -1494,7 +1659,7 @@ export default function MetaAdsPage() {
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                        🎯 CPR Promedio Hoy
+                        🎯 CPR Promedio {isLiveToday ? 'Hoy' : `(${livePeriodShortLabel})`}
                       </span>
                       <div className="p-2 bg-amber-50 text-amber-600 rounded-xl">
                         <Target className="w-4 h-4" />
@@ -1534,12 +1699,12 @@ export default function MetaAdsPage() {
                   )}
                 </div>
 
-                {/* 4. Pacing Presupuesto */}
+                {/* 4. Pacing / Consumo Presupuesto */}
                 <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-3 relative overflow-hidden flex flex-col justify-between">
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                        📊 Presupuesto & Ritmo
+                        📊 Presupuesto & {isLiveToday ? 'Ritmo' : 'Consumo'}
                       </span>
                       <div className="p-2 bg-purple-50 text-purple-600 rounded-xl">
                         <Activity className="w-4 h-4" />
@@ -1550,7 +1715,7 @@ export default function MetaAdsPage() {
                       <div className="text-2xl font-black text-slate-900 tracking-tight">
                         {(liveSummary?.pacingPercent || 0).toLocaleString('es-AR', {maximumFractionDigits: 1})}% <span className="text-xs font-bold text-slate-400">consumido</span>
                       </div>
-                      {livePacingMetrics && (
+                      {isLiveToday && livePacingMetrics && (
                         <div className={`px-2 py-0.5 rounded-lg text-xs font-black font-mono flex items-center gap-1 border ${livePacingMetrics.speedBadge.bg} ${livePacingMetrics.speedBadge.color} ${livePacingMetrics.speedBadge.border}`}>
                           <span>{livePacingMetrics.speedBadge.icon}</span>
                           <span>{livePacingMetrics.pacingSpeed.toFixed(2)}x</span>
@@ -1566,7 +1731,7 @@ export default function MetaAdsPage() {
                     </div>
                   </div>
 
-                  {livePacingMetrics && (
+                  {isLiveToday && livePacingMetrics ? (
                     <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-[11px]">
                       <div className="flex items-center justify-between">
                         <span className="text-slate-500 font-medium">
@@ -1585,12 +1750,31 @@ export default function MetaAdsPage() {
                         </span>
                       </div>
                     </div>
+                  ) : (
+                    <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">
+                          Días consultados:
+                        </span>
+                        <span className="font-black text-slate-900 font-mono">
+                          {livePeriodDaysCount} {livePeriodDaysCount === 1 ? 'día' : 'días'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">
+                          Budget ref. período:
+                        </span>
+                        <span className="font-bold text-slate-700 font-mono">
+                          {formatPrice(liveSummary?.totalPeriodBudgetArs || ((liveSummary?.totalBudgetArs || 0) * livePeriodDaysCount))}
+                        </span>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* Real-time Pacing & Forecasting Hero Panel */}
-              {livePacingMetrics && (
+              {/* Real-time Pacing & Forecasting Hero Panel (solo aplica a Hoy) */}
+              {isLiveToday && livePacingMetrics && (
                 <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-6 relative overflow-hidden">
                   {/* Header & Speed Pill */}
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-100">
@@ -1917,7 +2101,7 @@ export default function MetaAdsPage() {
                           title="Ordenar por Mensajes"
                         >
                           <div className="inline-flex items-center gap-1 justify-end">
-                            <span>Mensajes Hoy</span>
+                            <span>{isLiveToday ? 'Mensajes Hoy' : 'Mensajes'}</span>
                             {liveSortField === 'messages' ? (
                               liveSortOrder === 'desc' ? <ArrowDown className="w-3 h-3 text-indigo-600" /> : <ArrowUp className="w-3 h-3 text-indigo-600" />
                             ) : (
@@ -1925,20 +2109,22 @@ export default function MetaAdsPage() {
                             )}
                           </div>
                         </th>
-                        <th
-                          className="p-4 text-right text-indigo-600 bg-indigo-50/40"
-                          title="Total estimado al cierre del día: mensajes de hoy divididos por la fracción del día transcurrida, manteniendo el ritmo actual (hora argentina)."
-                        >
-                          Proyectado fin del día
-                        </th>
-                        <th className="p-4 text-right">Gasto Hoy (USD)</th>
+                        {isLiveToday && (
+                          <th
+                            className="p-4 text-right text-indigo-600 bg-indigo-50/40"
+                            title="Total estimado al cierre del día: mensajes de hoy divididos por la fracción del día transcurrida, manteniendo el ritmo actual (hora argentina)."
+                          >
+                            Proyectado fin del día
+                          </th>
+                        )}
+                        <th className="p-4 text-right">{isLiveToday ? 'Gasto Hoy (USD)' : 'Gasto (USD)'}</th>
                         <th 
                           className={`p-4 text-right cursor-pointer hover:bg-slate-100 transition-colors ${liveSortField === 'spend' ? 'text-indigo-600 font-black bg-indigo-50/40' : ''}`}
                           onClick={() => handleLiveSort('spend')}
                           title="Ordenar por Gasto en ARS"
                         >
                           <div className="inline-flex items-center gap-1 justify-end">
-                            <span>Gasto Hoy (ARS)</span>
+                            <span>{isLiveToday ? 'Gasto Hoy (ARS)' : 'Gasto (ARS)'}</span>
                             {liveSortField === 'spend' ? (
                               liveSortOrder === 'desc' ? <ArrowDown className="w-3 h-3 text-indigo-600" /> : <ArrowUp className="w-3 h-3 text-indigo-600" />
                             ) : (
@@ -1952,7 +2138,7 @@ export default function MetaAdsPage() {
                           title="Ordenar por CPR (Costo por Mensaje). Actualmente: Más caro a más barato"
                         >
                           <div className="inline-flex items-center gap-1.5 justify-end">
-                            <span>CPR Hoy (ARS)</span>
+                            <span>{isLiveToday ? 'CPR Hoy (ARS)' : 'CPR (ARS)'}</span>
                             {liveSortField === 'cpr' ? (
                               liveSortOrder === 'desc' ? (
                                 <span className="inline-flex items-center gap-0.5 text-rose-600 font-black" title="De más caro a más barato">
@@ -2002,7 +2188,7 @@ export default function MetaAdsPage() {
                     <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
                       {filteredLiveCampaigns.length === 0 ? (
                         <tr>
-                          <td colSpan={11} className="p-8 text-center text-slate-400">
+                          <td colSpan={isLiveToday ? 11 : 10} className="p-8 text-center text-slate-400">
                             No se encontraron campañas para los filtros seleccionados.
                           </td>
                         </tr>
@@ -2101,20 +2287,22 @@ export default function MetaAdsPage() {
                                     {c.messages}
                                   </div>
                                 </td>
-                                <td className="p-4 text-right bg-indigo-50/30">
-                                  {projectedMessages !== null ? (
-                                    <div title="Estimación de mensajes al cierre del día si se mantiene el ritmo actual.">
-                                      <div className="font-black text-indigo-600 text-sm whitespace-nowrap">
-                                        ~{projectedMessages.toLocaleString('es-AR')} msgs
+                                {isLiveToday && (
+                                  <td className="p-4 text-right bg-indigo-50/30">
+                                    {projectedMessages !== null ? (
+                                      <div title="Estimación de mensajes al cierre del día si se mantiene el ritmo actual.">
+                                        <div className="font-black text-indigo-600 text-sm whitespace-nowrap">
+                                          ~{projectedMessages.toLocaleString('es-AR')} msgs
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 font-semibold whitespace-nowrap mt-0.5">
+                                          +{Math.max(0, projectedMessages - c.messages).toLocaleString('es-AR')} restantes hoy
+                                        </div>
                                       </div>
-                                      <div className="text-[10px] text-slate-500 font-semibold whitespace-nowrap mt-0.5">
-                                        +{Math.max(0, projectedMessages - c.messages).toLocaleString('es-AR')} restantes hoy
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <span className="text-slate-400" title={isActiva ? 'Sin datos para proyectar' : 'Campaña pausada'}>—</span>
-                                  )}
-                                </td>
+                                    ) : (
+                                      <span className="text-slate-400" title={isActiva ? 'Sin datos para proyectar' : 'Campaña pausada'}>—</span>
+                                    )}
+                                  </td>
+                                )}
                                 <td className="p-4 text-right font-mono text-slate-600">
                                   {c.currency === 'ARS'
                                     ? <span className="text-[11px] text-slate-400">En ARS</span>
@@ -2148,10 +2336,10 @@ export default function MetaAdsPage() {
                                         />
                                       </div>
                                       <span className="text-[11px] font-black text-slate-700 font-mono">
-                                        {c.budgetConsumedPercent}%
+                                        {Number(c.budgetConsumedPercent || 0).toLocaleString('es-AR', { maximumFractionDigits: 1 })}%
                                       </span>
                                     </div>
-                                    {livePacingMetrics && c.budgetArs > 0 && isActiva && (() => {
+                                    {isLiveToday && livePacingMetrics && c.budgetArs > 0 && isActiva && (() => {
                                       const campExpected = c.budgetArs * livePacingMetrics.elapsedDayFraction;
                                       const campSpeed = campExpected > 0 ? (c.spendArs / campExpected) : 1;
                                       return (
@@ -2218,7 +2406,7 @@ export default function MetaAdsPage() {
                               {/* Sub-tabla de Anuncios Expandible */}
                               {isExpanded && visibleAds.length > 0 && (
                                 <tr className="bg-slate-50/70 border-b border-slate-200/80">
-                                  <td colSpan={11} className="p-3 pl-6 sm:pl-10">
+                                  <td colSpan={isLiveToday ? 11 : 10} className="p-3 pl-6 sm:pl-10">
                                     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden">
                                       <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                                         <div className="flex items-center gap-2">
@@ -2230,7 +2418,7 @@ export default function MetaAdsPage() {
                                           </span>
                                         </div>
                                         <span className="text-[10px] font-medium text-slate-400">
-                                          Solo anuncios activos o con consumo hoy
+                                          {isLiveToday ? 'Solo anuncios activos o con consumo hoy' : 'Anuncios activos o con consumo en el período'}
                                         </span>
                                       </div>
 
@@ -2244,7 +2432,7 @@ export default function MetaAdsPage() {
                                               <th className="py-2.5 px-3 text-right">Msgs</th>
                                               <th className="py-2.5 px-3 text-right">Gasto USD</th>
                                               <th className="py-2.5 px-3 text-right">Gasto ARS</th>
-                                              <th className="py-2.5 px-3 text-right">CPR Hoy</th>
+                                              <th className="py-2.5 px-3 text-right">{isLiveToday ? 'CPR Hoy' : 'CPR'}</th>
                                               <th className="py-2.5 px-3 text-center">Frecuencia</th>
                                               <th className="py-2.5 px-3 text-center">Diagnóstico / Alertas</th>
                                             </tr>
@@ -2309,9 +2497,9 @@ export default function MetaAdsPage() {
                                                         ACTIVO
                                                       </span>
                                                     ) : (
-                                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-black bg-amber-50 text-amber-800 border border-amber-200" title="Pausado hoy tras consumir presupuesto">
+                                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-black bg-amber-50 text-amber-800 border border-amber-200" title={isLiveToday ? 'Pausado hoy tras consumir presupuesto' : 'Pausado con consumo en el período'}>
                                                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                                                        PAUSADO HOY
+                                                        {isLiveToday ? 'PAUSADO HOY' : 'PAUSADO'}
                                                       </span>
                                                     )}
                                                   </td>
@@ -2734,11 +2922,11 @@ export default function MetaAdsPage() {
               {/* Performance snapshot */}
               <div className="grid grid-cols-3 gap-2 text-center text-xs">
                 <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">Mensajes Hoy</span>
+                  <span className="text-[10px] font-bold text-slate-400 block">{isLiveToday ? 'Mensajes Hoy' : `Mensajes (${livePeriodShortLabel})`}</span>
                   <strong className="text-indigo-600 text-base font-black">{previewAd.messages}</strong>
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">Gasto Hoy</span>
+                  <span className="text-[10px] font-bold text-slate-400 block">{isLiveToday ? 'Gasto Hoy' : `Gasto (${livePeriodShortLabel})`}</span>
                   {previewAd.currency === 'ARS' ? (
                     <>
                       <strong className="text-slate-900 text-sm font-mono font-bold">{formatPrice(previewAd.spendArs)}</strong>
@@ -2752,7 +2940,7 @@ export default function MetaAdsPage() {
                   )}
                 </div>
                 <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-100">
-                  <span className="text-[10px] font-bold text-slate-400 block">CPR Hoy</span>
+                  <span className="text-[10px] font-bold text-slate-400 block">{isLiveToday ? 'CPR Hoy' : `CPR (${livePeriodShortLabel})`}</span>
                   <strong className="text-emerald-600 text-sm font-mono font-bold">
                     {previewAd.messages > 0
                       ? (previewAd.currency === 'ARS' ? formatPrice(previewAd.cprArs) : `US$ ${previewAd.costPerActionUsd.toFixed(2)}`)

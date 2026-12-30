@@ -100,3 +100,57 @@ test('multi-account live read combines USD S731.04 with ARS 1-ZONO, 2-ZONO and 3
  const html=renderToStaticMarkup(React.createElement(Component,{campaigns:r.body.campaigns,data:r.body,targets:{},setTarget(){},fresh:true,detailsOpen:false,onDetailsOpenChange(){}}));
  assert.match(html,/S731\.04/);assert.match(html,/1-ZONO/);assert.match(html,/2-ZONO/);assert.match(html,/3-ZONO/);
 });
+
+test('meta-ads-live supports dateFrom/dateTo presets, reuses yesterday window, scales multi-day budget and validates dates', async () => {
+ const zonoBalance=require('../src/lib/metaZonoBalance.mjs');
+ const insightRanges=[];
+ const fetch=async input=>{
+  const u=new URL(input);
+  const p=u.pathname;
+  if(p.endsWith('/insights')){
+   const tr=JSON.parse(u.searchParams.get('time_range'));
+   insightRanges.push({level:u.searchParams.get('level'),since:tr.since,until:tr.until});
+   let spend='10',msgs='2';
+   if(tr.since==='2026-09-13'&&tr.until==='2026-09-13'){spend='40';msgs='8';}
+   else if(tr.since==='2026-08-31'&&tr.until==='2026-09-14'){spend='150';msgs='30';}
+   return {ok:true,json:async()=>({data:[{campaign_id:'c1',campaign_name:'(MEPS)',ad_id:'a1',ad_name:'Ad 1',spend,frequency:'1.2',actions:[{action_type:'onsite_conversion.messaging_conversation_started_7d',value:msgs}]}]})};
+  }
+  if(p.endsWith('/ads'))return {ok:true,json:async()=>({data:[{id:'a1',name:'Ad 1',effective_status:'ACTIVE',campaign:{id:'c1',name:'(MEPS)',effective_status:'ACTIVE',daily_budget:'2000'}}]})};
+  if(p.endsWith('/activities'))return {ok:true,json:async()=>({data:[]})};
+  return {ok:true,json:async()=>({name:'S731.04',currency:'USD',timezone_name:'America/Argentina/Buenos_Aires',account_status:1,spend_cap:'100000',amount_spent:'20000'})};
+ };
+ const fixedNow=Date.parse('2026-09-14T15:00:00Z');
+ class FixedDate extends Date{constructor(...args){super(...(args.length?args:[fixedNow]));}static now(){return fixedNow;}}
+ const route=compile('src/app/api/admin/meta-ads-live/route.ts',{Date:FixedDate,fetch,process:{env:{META_ACCESS_TOKEN:'usd-token',META_AD_ACCOUNT_ID:'act_test'}},require(name){if(name==='next/server')return {NextResponse:{json:(body,options)=>({body,options})}};if(name==='@/lib/meta-ads-review')return lib;if(name==='@/lib/metaZonoBalance.mjs')return zonoBalance;if(name==='@/lib/metaAdAccountLoads')return {extractMetaLoadsFromActivities:()=>[],persistMetaLoads:async()=>({total:0,inserted:0,updated:0})};throw Error(name);}});
+
+ // Invalid date params return 400
+ assert.equal((await route.GET({url:'https://local/api?dateFrom=2026-02-31&dateTo=2026-03-01'})).options.status,400);
+ assert.equal((await route.GET({url:'https://local/api?dateFrom=2026-09-15&dateTo=2026-09-10'})).options.status,400);
+
+ // Yesterday reuses yesterday window (6 insight calls total: today, yesterday, week x 2 levels)
+ insightRanges.length=0;
+ const yRes=await route.GET({url:'https://local/api?exchangeRate=1000&dateFrom=2026-09-13&dateTo=2026-09-13'});
+ assert.equal(insightRanges.length,6);
+ assert.equal(yRes.body.selectedRange.since,'2026-09-13');
+ assert.equal(yRes.body.selectedRange.days,1);
+ assert.equal(yRes.body.selectedRange.isToday,false);
+ assert.equal(yRes.body.summary.totalSpendUsd,40);
+ assert.equal(yRes.body.summary.totalMessages,8);
+ assert.equal(yRes.body.campaigns[0].spendUsd,40);
+ assert.equal(yRes.body.campaigns[0].periods.today.spendUsd,10);
+
+ // 15-day custom range adds selected window (8 insight calls) and scales period budget by 15 days
+ insightRanges.length=0;
+ const r15=await route.GET({url:'https://local/api?exchangeRate=1000&dateFrom=2026-08-31&dateTo=2026-09-14'});
+ assert.equal(insightRanges.length,8);
+ assert.equal(r15.body.selectedRange.days,15);
+ assert.equal(r15.body.selectedRange.isToday,false);
+ assert.equal(r15.body.summary.totalSpendUsd,150);
+ assert.equal(r15.body.summary.totalSpendArs,150000);
+ assert.equal(r15.body.summary.totalMessages,30);
+ // Daily budget = $20 USD * 1000 = 20000 ARS -> 15 days = 300000 ARS -> 150000 / 300000 = 50%
+ assert.equal(r15.body.summary.totalBudgetArs,20000);
+ assert.equal(r15.body.summary.totalPeriodBudgetArs,300000);
+ assert.equal(r15.body.summary.pacingPercent,50);
+ assert.equal(r15.body.campaigns[0].budgetConsumedPercent,50);
+});

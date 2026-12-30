@@ -8,9 +8,10 @@ export function financeDateRange(preset: string, now = new Date()) {
   if (preset === 'ayer') {
     day.setUTCDate(day.getUTCDate() - 1);
     start = end = day.toISOString().slice(0, 10);
-  } else if (preset === '7dias' || preset === '30dias') {
-    // Include today: seven calendar days start six days before today.
-    day.setUTCDate(day.getUTCDate() - (preset === '7dias' ? 6 : 29));
+  } else if (preset === '7dias' || preset === '15dias' || preset === '30dias') {
+    // Include today: N calendar days start N - 1 days before today.
+    const offset = preset === '7dias' ? 6 : preset === '15dias' ? 14 : 29;
+    day.setUTCDate(day.getUTCDate() - offset);
     start = day.toISOString().slice(0, 10);
   } else if (preset === 'semana') {
     day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
