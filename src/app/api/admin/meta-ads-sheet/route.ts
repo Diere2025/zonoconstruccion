@@ -25,6 +25,7 @@ function isoToArDate(isoDate: string): string {
 
 interface MetaGraphInsightRow {
   date_start?: string;
+  campaign_id?: string;
   campaign_name?: string;
   spend?: string | number;
   actions?: Array<{ action_type?: string; value?: string | number }>;
@@ -44,7 +45,7 @@ async function fetchZonoDailyCampaignInsights(
 ): Promise<MetaGraphInsightRow[]> {
   const rows: MetaGraphInsightRow[] = [];
   let url: URL | null = new URL(`https://graph.facebook.com/${version}/${account.id}/insights`);
-  url.searchParams.set('fields', 'date_start,campaign_name,spend,actions,impressions,reach,frequency,ctr,cpm');
+  url.searchParams.set('fields', 'date_start,campaign_id,campaign_name,spend,actions,impressions,reach,frequency,ctr,cpm');
   url.searchParams.set('level', 'campaign');
   url.searchParams.set('time_increment', '1');
   url.searchParams.set('time_range', JSON.stringify({ since: dateFrom, until: dateTo }));
@@ -84,6 +85,7 @@ interface DbMetaCampaignRow {
   date_ar: string;
   account_name: string;
   currency: 'USD' | 'ARS';
+  campaign_id?: string | null;
   campaign_name: string;
   messages: number;
   comments: number;
@@ -108,7 +110,7 @@ async function fetchDbHistory(dateFrom: string, dateTo: string): Promise<DbMetaC
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await supabaseAdmin
       .from('meta_ads_daily_campaigns')
-      .select('record_key,date_ar,account_name,currency,campaign_name,messages,comments,reactions,ctr,cpr_usd,spend_usd,reach,impressions,frequency,cpm,fee_percent,exchange_rate,spend_ars,fee_ars,source')
+      .select('record_key,date_ar,account_name,currency,campaign_id,campaign_name,messages,comments,reactions,ctr,cpr_usd,spend_usd,reach,impressions,frequency,cpm,fee_percent,exchange_rate,spend_ars,fee_ars,source')
       .gte('date_ar', dateFrom)
       .lte('date_ar', dateTo)
       .order('date_ar', { ascending: false })
@@ -228,6 +230,7 @@ export async function GET(request: Request) {
         dateStr: string;
         account: string;
         currency: 'USD' | 'ARS';
+        campaignId: string | null;
         campaign: string;
         messages: number;
         comments: number;
@@ -243,6 +246,7 @@ export async function GET(request: Request) {
         exchangeRate: number;
         spendArs: number;
         feeArs: number;
+        source: string;
       }>();
 
       const sheetBackfillAccountDays = new Set<string>();
@@ -256,6 +260,7 @@ export async function GET(request: Request) {
           dateStr: isoToArDate(r.date_ar),
           account: r.account_name,
           currency: r.currency === 'ARS' ? 'ARS' : 'USD',
+          campaignId: r.campaign_id ? String(r.campaign_id).trim() : null,
           campaign: r.campaign_name,
           messages: Number(r.messages) || 0,
           comments: Number(r.comments) || 0,
@@ -271,11 +276,13 @@ export async function GET(request: Request) {
           exchangeRate: Number(r.exchange_rate) || 0,
           spendArs: Number(r.spend_ars) || 0,
           feeArs: Number(r.fee_ars) || 0,
+          source: r.source || 'sheet_backfill',
         });
       }
 
       const zonoWarnings: string[] = [];
       const toPersist: Array<Record<string, unknown>> = [];
+      const staleRecordKeysToDelete: string[] = [];
 
       if (zonoSettled) {
         zonoSettled.forEach((result, index) => {
@@ -285,10 +292,14 @@ export async function GET(request: Request) {
             zonoWarnings.push(msg);
             return;
           }
+          const accUpper = acc.name.toUpperCase();
+          const freshKeysForAccount = new Set<string>();
+          const freshDatesForAccount = new Set<string>();
+
           for (const row of result.value) {
             const isoDate = String(row.date_start || '').trim();
             if (!isoDate || isoDate < dateFrom || isoDate > dateTo) continue;
-            if (sheetBackfillAccountDays.has(`${acc.name.toUpperCase()}|${isoDate}`)) continue;
+            if (sheetBackfillAccountDays.has(`${accUpper}|${isoDate}`)) continue;
 
             const spendArs = Number(row.spend || 0);
             const actions = Array.isArray(row.actions) ? row.actions : [];
@@ -303,14 +314,20 @@ export async function GET(request: Request) {
             if (spendArs <= 0 && messages <= 0 && impressions <= 0) continue;
 
             const campaign = String(row.campaign_name || '').trim();
-            if (!campaign) continue;
+            const campaignId = String(row.campaign_id || '').trim();
+            if (!campaign && !campaignId) continue;
 
             const feeArs = Math.round(spendArs * ZONO_ARS_FEE_RATE * 100) / 100;
             const ctrVal = Number(row.ctr || 0);
             const cpmVal = Number(row.cpm || 0);
             const ctr = ctrVal > 0 ? `${ctrVal.toFixed(2)}%` : '';
             const cpm = cpmVal > 0 ? `$ ${Math.round(cpmVal).toLocaleString('es-AR')}` : '';
-            const recordKey = `${isoDate}|${acc.name.toUpperCase()}|${campaign.toUpperCase()}`;
+            const recordKey = campaignId
+              ? `${isoDate}|${accUpper}|ID:${campaignId}`
+              : `${isoDate}|${accUpper}|${campaign.toUpperCase()}`;
+
+            freshKeysForAccount.add(recordKey);
+            freshDatesForAccount.add(isoDate);
 
             mergedByKey.set(recordKey, {
               recordKey,
@@ -318,7 +335,8 @@ export async function GET(request: Request) {
               dateStr: isoToArDate(isoDate),
               account: acc.name,
               currency: 'ARS',
-              campaign,
+              campaignId: campaignId || null,
+              campaign: campaign || campaignId,
               messages,
               comments,
               reactions,
@@ -333,6 +351,7 @@ export async function GET(request: Request) {
               exchangeRate: 0,
               spendArs,
               feeArs,
+              source: 'meta_api',
             });
 
             toPersist.push({
@@ -340,7 +359,8 @@ export async function GET(request: Request) {
               date_ar: isoDate,
               account_name: acc.name,
               currency: 'ARS',
-              campaign_name: campaign,
+              campaign_id: campaignId || null,
+              campaign_name: campaign || campaignId,
               messages: Math.round(messages),
               comments: Math.round(comments),
               reactions: Math.round(reactions),
@@ -360,6 +380,21 @@ export async function GET(request: Request) {
               updated_at: new Date().toISOString(),
             });
           }
+
+          // Purge stale meta_api rows (e.g. legacy name-based record_keys before campaign_id or renamed campaigns)
+          // for dates where Meta API returned authoritative data for this account.
+          if (freshDatesForAccount.size > 0) {
+            for (const r of dbRows) {
+              if (r.source !== 'meta_api') continue;
+              if (r.account_name.trim().toUpperCase() !== accUpper) continue;
+              if (!freshDatesForAccount.has(r.date_ar)) continue;
+              if (sheetBackfillAccountDays.has(`${accUpper}|${r.date_ar}`)) continue;
+              if (!freshKeysForAccount.has(r.record_key)) {
+                mergedByKey.delete(r.record_key);
+                staleRecordKeysToDelete.push(r.record_key);
+              }
+            }
+          }
         });
       }
 
@@ -370,6 +405,22 @@ export async function GET(request: Request) {
             .upsert(toPersist, { onConflict: 'record_key' });
         } catch (persistErr) {
           console.warn('[meta-ads] No se pudieron persistir insights diarios de Meta API:', persistErr);
+        }
+      }
+
+      if (staleRecordKeysToDelete.length > 0) {
+        try {
+          const uniqueStale = Array.from(new Set(staleRecordKeysToDelete));
+          for (let i = 0; i < uniqueStale.length; i += 200) {
+            const chunk = uniqueStale.slice(i, i + 200);
+            await supabaseAdmin
+              .from('meta_ads_daily_campaigns')
+              .delete()
+              .eq('source', 'meta_api')
+              .in('record_key', chunk);
+          }
+        } catch (cleanupErr) {
+          console.warn('[meta-ads] No se pudieron depurar record_keys obsoletos de Meta API:', cleanupErr);
         }
       }
 
