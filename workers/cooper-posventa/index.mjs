@@ -1,7 +1,7 @@
 const greetings = [
-  '¡Hola! 👋 *Gracias por tu compra y por confiar en nosotros.* Nos informaron que ya recibiste tu termotanque Cooper.',
-  '¡Hola! 👋 Ya nos confirmaron la entrega de tu termotanque Cooper. *Gracias por elegirnos y confiar en nosotros.*',
-  '¡Hola! 👋 *Muchas gracias por comprar en Zono Construcción.* Nos avisaron que ya tenés tu termotanque Cooper.',
+  '¡Hola! 👋 *Gracias por tu compra y por confiar en nosotros.* Nos informaron que ya recibiste tu termotanque Will.',
+  '¡Hola! 👋 Ya nos confirmaron la entrega de tu termotanque Will. *Gracias por elegirnos y confiar en nosotros.*',
+  '¡Hola! 👋 *Muchas gracias por comprar en Zono Construcción.* Nos avisaron que ya tenés tu termotanque Will.',
 ];
 
 const installation = [
@@ -28,7 +28,7 @@ export function pauseMilliseconds(random = Math.random()) {
 
 const salesGroup = '-5137403838';
 const reportGroup = '-5320088914';
-const minDeliveryDay = '2026-12-14';
+const minDeliveryDay = '2026-12-29';
 const zone = 'America/Argentina/Buenos_Aires';
 const localDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
@@ -71,7 +71,7 @@ export function formatReport(window, results, now = Date.now()) {
     : `Whaticket: ${sentWhaticket} · Telegram: ${sentTelegram}`;
 
   const lines = [
-    `📦 Posventa termotanques Cooper · ${stamp}`,
+    `📦 Posventa termotanques Will · ${stamp}`,
     `Entregas consultadas: ${rangeLabel}`,
     `✅ Enviados: ${totalSent} (${breakdown})`,
   ];
@@ -247,7 +247,7 @@ async function deliver(env, order, target) {
   if (target.type === 'telegram') {
     const seller = order.seller?.trim() || 'Vendedor';
     const text = [
-      'Posventa termotanque Cooper · entrega ' + formatDay(order.day, true),
+      'Posventa termotanque Will · entrega ' + formatDay(order.day, true),
       'Pedido ' + order.code + ' · ' + order.customer,
       seller + ', enviá este mensaje al cliente:',
       'https://wa.me/' + target.phone + '?text=' + encodeURIComponent(message),
@@ -327,7 +327,7 @@ async function deliver(env, order, target) {
         force: false,
       };
       const queued = await whaticket(env, '/messages', {
-        connectionId: original[0].id, campaignName: 'Posventa Cooper ' + order.code,
+        connectionId: original[0].id, campaignName: 'Posventa Will ' + order.code,
         messages: [{ number: ticket.contact.number, body: message, ticketData }],
       });
       if (!queued.ok) throw Error('Whaticket rechazó el envío desde la línea original');

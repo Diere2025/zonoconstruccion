@@ -28,23 +28,23 @@ test('mobile extracts valid Argentine mobile from single or comma-separated phon
   assert.equal(mobile('Sin teléfono'), null);
 });
 
-test('deliveryWindow covers Mon-Sat with 6-day lookback and respects 14/12/2026 floor', () => {
+test('deliveryWindow covers Mon-Sat with 6-day lookback and respects 29/12/2026 floor', () => {
   // Sunday -> null
-  assert.equal(deliveryWindow(Date.parse('2026-12-20T11:30:00Z')), null);
-  // Thursday 17/12 -> floor prevents going before 14/12
-  assert.deepEqual(deliveryWindow(Date.parse('2026-12-17T11:30:00Z')), {
-    from: '2026-12-14',
-    to: '2026-12-16',
+  assert.equal(deliveryWindow(Date.parse('2027-01-03T11:30:00Z')), null);
+  // Wednesday 30/12 -> floor prevents going before 29/12
+  assert.deepEqual(deliveryWindow(Date.parse('2026-12-30T11:30:00Z')), {
+    from: '2026-12-29',
+    to: '2026-12-29',
   });
-  // Saturday 19/12 -> includes Friday 18/12
-  assert.deepEqual(deliveryWindow(Date.parse('2026-12-19T11:30:00Z')), {
-    from: '2026-12-14',
-    to: '2026-12-18',
+  // Saturday 02/01 -> includes 29/12 through 01/01
+  assert.deepEqual(deliveryWindow(Date.parse('2027-01-02T11:30:00Z')), {
+    from: '2026-12-29',
+    to: '2027-01-01',
   });
-  // Monday 21/12 -> full 6-day lookback (15/12 to 20/12)
-  assert.deepEqual(deliveryWindow(Date.parse('2026-12-21T11:30:00Z')), {
-    from: '2026-12-15',
-    to: '2026-12-20',
+  // Tuesday 05/01 -> full 6-day lookback (30/12 to 04/01)
+  assert.deepEqual(deliveryWindow(Date.parse('2027-01-05T11:30:00Z')), {
+    from: '2026-12-30',
+    to: '2027-01-04',
   });
 });
 
@@ -198,9 +198,9 @@ test('the scheduler uses one workflow instance per delivery window', async () =>
       },
     },
   };
-  await worker.scheduled({ scheduledTime: Date.parse('2026-12-20T11:30:00Z') }, env);
-  await worker.scheduled({ scheduledTime: Date.parse('2026-12-19T11:30:00Z') }, env);
-  assert.deepEqual(requested, [{ id: 'cooper-2026-12-18', params: { from: '2026-12-14', to: '2026-12-18' } }]);
+  await worker.scheduled({ scheduledTime: Date.parse('2027-01-03T11:30:00Z') }, env);
+  await worker.scheduled({ scheduledTime: Date.parse('2026-12-30T11:30:00Z') }, env);
+  assert.deepEqual(requested, [{ id: 'cooper-2026-12-29', params: { from: '2026-12-29', to: '2026-12-29' } }]);
 });
 
 test('formatReport formats dates in DD/MM and lists review reasons', () => {
