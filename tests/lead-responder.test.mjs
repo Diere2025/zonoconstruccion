@@ -112,14 +112,18 @@ test('resolveShift assigns Jazmin until 17:30 AR, Ludmila 17:30-22:00 AR, and te
   assert.equal(s6.mode, 'jazmin');
   assert.equal(Boolean(s6.fromOnline), false);
 
-  // Off-hours (07:45 AR or 23:15 AR) ALWAYS uses neutral team signature even if a seller left ZTicket open!
+  // Before 08:30 AR -> ALWAYS neutral team even if a seller opened ZTicket early; from 08:30 AR onwards -> online seller signs!
   const onlineJaz = [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }];
-  const sEarly = resolveShift(Date.parse('2026-12-30T10:45:00Z'), DEFAULT_CONFIG, onlineJaz); // 07:45 AR
-  assert.equal(sEarly.mode, 'team');
-  assert.equal(sEarly.isPersonal, false);
-  const sLate = resolveShift(Date.parse('2026-12-30T02:15:00Z'), DEFAULT_CONFIG, onlineJaz); // 23:15 AR
-  assert.equal(sLate.mode, 'team');
-  assert.equal(sLate.isPersonal, false);
+  const sBefore830 = resolveShift(Date.parse('2026-12-30T11:29:00Z'), DEFAULT_CONFIG, onlineJaz); // 08:29 AR
+  assert.equal(sBefore830.mode, 'team');
+  assert.equal(sBefore830.isPersonal, false);
+  const sAt830 = resolveShift(Date.parse('2026-12-30T11:30:00Z'), DEFAULT_CONFIG, onlineJaz); // 08:30 AR
+  assert.equal(sAt830.mode, 'jazmin');
+  assert.equal(sAt830.isPersonal, true);
+  assert.equal(sAt830.fromOnline, true);
+  const sSunOnline = resolveShift(Date.parse('2027-01-03T15:00:00Z'), DEFAULT_CONFIG, onlineJaz); // Sunday
+  assert.equal(sSunOnline.mode, 'team');
+  assert.equal(sSunOnline.isPersonal, false);
 });
 
 test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 09:00-20:30 AR and supports 8h Insistencia 2 + jitter', () => {
@@ -146,7 +150,7 @@ test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 09:00-20:
   assert.equal(isInsistBusinessHours(skipSun), true);
   assert.equal(new Date(skipSun).toISOString(), '2026-12-28T12:00:00.000Z');
 
-  // New Year holiday schedule: 31/12/2026 closes at 17:00 AR, 01/01/2027 closed all day -> resumes Saturday 02/01/2027 09:00 AR
+  // New Year holiday schedule: 31/12/2026 closes at 17:00 AR, 01/01/2027 closed all day -> insistencias resume Saturday 02/01/2027 09:00 AR
   assert.equal(isInsistBusinessHours(Date.parse('2026-12-31T19:59:00Z')), true); // 16:59 AR
   assert.equal(isInsistBusinessHours(Date.parse('2026-12-31T20:00:00Z')), false); // 17:00 AR
   assert.equal(isInsistBusinessHours(Date.parse('2027-01-01T15:00:00Z')), false); // 12:00 AR holiday
@@ -155,15 +159,15 @@ test('nextInsistWindow shifts night and Sunday timestamps into Mon-Sat 09:00-20:
 
   const shift31Late = resolveShift(Date.parse('2026-12-31T20:05:00Z'), DEFAULT_CONFIG, [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }]);
   assert.equal(shift31Late.mode, 'team');
-  assert.equal(shift31Late.resumeLabel, 'el sábado 02/01 desde las 9 hs');
+  assert.equal(shift31Late.resumeLabel, 'el sábado 02/01 desde las 8:30 hs');
 
   const shift01Jan = resolveShift(Date.parse('2027-01-01T15:00:00Z'), DEFAULT_CONFIG, [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }]);
   assert.equal(shift01Jan.mode, 'team');
-  assert.equal(shift01Jan.resumeLabel, 'el sábado 02/01 desde las 9 hs');
+  assert.equal(shift01Jan.resumeLabel, 'el sábado 02/01 desde las 8:30 hs');
 
   const shiftSunday = resolveShift(Date.parse('2027-01-03T16:00:00Z')); // Sunday 03/01 13:00 AR
   assert.equal(shiftSunday.mode, 'team');
-  assert.equal(shiftSunday.resumeLabel, 'el lunes desde las 9 hs');
+  assert.equal(shiftSunday.resumeLabel, 'el lunes desde las 8:30 hs');
 });
 
 test('mentionsLocalityOrAddress catches localities/addresses while ignoring ad trigger boilerplate', () => {

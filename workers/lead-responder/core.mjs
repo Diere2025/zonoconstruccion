@@ -16,8 +16,8 @@ export const DEFAULT_CONFIG = {
   sales_queue_id: 6,
   shift_cutoff_minute: 17 * 60 + 30, // 17:30 AR
   night_start_minute: 22 * 60,       // 22:00 AR
-  day_start_minute: 9 * 60,          // 09:00 AR
-  insist_start_minute: 9 * 60,       // 09:00 AR
+  day_start_minute: 8 * 60 + 30,     // 08:30 AR (firma personal / asesora conectada)
+  insist_start_minute: 9 * 60,       // 09:00 AR (insistencias)
   insist_end_minute: 20 * 60 + 30,   // 20:30 AR
   insist_min_spacing_seconds: 60,
   insist_max_per_cycle: 1,
@@ -94,10 +94,13 @@ function findNextBusinessResumeLabel(nowMs, cfg) {
   const nextMs = nextInsistWindow(nowMs + 60000, c);
   const nextP = getLocalParts(nextMs);
   const dayName = WEEKDAY_NAMES_ES[nextP.weekday] || 'próximo día hábil';
+  const startH = Math.floor(c.day_start_minute / 60);
+  const startM = c.day_start_minute % 60;
+  const startLabel = startM === 0 ? `${startH} hs` : `${startH}:${String(startM).padStart(2, '0')} hs`;
   if (nowIsHoliday || (nowSpecialClose !== null && nowP.minuteOfDay >= nowSpecialClose)) {
-    return `el ${dayName} ${nextP.shortDateLabel} desde las 9 hs`;
+    return `el ${dayName} ${nextP.shortDateLabel} desde las ${startLabel}`;
   }
-  return `el ${dayName} desde las 9 hs`;
+  return `el ${dayName} desde las ${startLabel}`;
 }
 
 export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUsers = null) {
@@ -106,15 +109,14 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
   const holidayToday = isHolidayDate(p.isoDate, c);
   const specialClose = getSpecialCloseMinute(p.isoDate, c);
 
+  // Outside personal-signature window (before 08:30, after 22:00, Sunday, holiday, or past special early closing) ->
+  // ALWAYS neutral team signature, even if a seller opened ZTicket early or left a tab open.
   const isOffHours =
     p.weekday === 0 ||
     holidayToday ||
     p.minuteOfDay < c.day_start_minute ||
     p.minuteOfDay >= c.night_start_minute ||
     (specialClose !== null && p.minuteOfDay >= specialClose);
-
-  // Outside working hours (before 09:00, after 22:00, Sunday, holiday, or past special early closing) ->
-  // ALWAYS neutral team signature, even if a seller left ZTicket open on their browser/phone.
   if (isOffHours) {
     return {
       mode: 'team',
@@ -125,7 +127,7 @@ export function resolveShift(nowMs = Date.now(), cfg = DEFAULT_CONFIG, onlineUse
     };
   }
 
-  // Within working hours, if ZTicket reports a sole online sales agent in sales_queue_id, prefer that agent!
+  // From 08:30 to 22:00 on business days, if ZTicket reports a sole online sales agent in sales_queue_id, prefer that agent!
   if (Array.isArray(onlineUsers) && onlineUsers.length) {
     const salesOnline = onlineUsers.filter(u =>
       u?.online === true &&
