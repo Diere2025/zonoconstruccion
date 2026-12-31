@@ -331,7 +331,7 @@ export function PublicHome() {
                     cat: "biodigestores" as CategoryId,
                     tag: "15% OFF Combos",
                     title: "BioFort",
-                    img: IMG.bioCombo,
+                    img: IMG.bioComboConv,
                     priceText: catalog.categories.find((c) => c.id === "biodigestores")?.fromLabel,
                   },
                   {
@@ -523,7 +523,7 @@ export function PublicHome() {
                     <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                       <div className="studio-frame w-20 sm:w-24 rounded-xl border border-slate-100 p-2 text-center">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={IMG.tqBeige} alt={`Tanque ${combo.liters}`} className="h-14 sm:h-16 mx-auto object-contain" />
+                        <img src={combo.tankImage} alt={`Tanque ${combo.liters}`} className="h-14 sm:h-16 mx-auto object-contain" />
                         <span className="block text-[10px] font-extrabold text-slate-600 mt-1">
                           {combo.liters} Beige
                         </span>
@@ -622,13 +622,22 @@ export function PublicHome() {
                     onClick={() => setSelectedItem(combo)}
                     className="group cursor-pointer bg-white rounded-2xl border border-emerald-200 hover:border-emerald-500 hover:shadow-lg transition-all p-4 flex flex-col"
                   >
-                    <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
                       <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                         {combo.badge || "15% OFF"}
                       </span>
                       <span className="text-[10px] font-extrabold text-emerald-700 inline-flex items-center gap-1">
                         <Truck className="w-3 h-3" /> Gratis
                       </span>
+                    </div>
+                    <div className="studio-frame rounded-xl aspect-[5/4] w-full flex items-center justify-center p-2 mb-3 border border-slate-100 overflow-hidden">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={combo.image}
+                        alt={combo.title}
+                        loading="lazy"
+                        className="max-w-full max-h-full object-contain transition-transform duration-300 group-hover:scale-105"
+                      />
                     </div>
                     <h3 className="text-base font-black text-slate-900 leading-snug group-hover:text-emerald-700 transition-colors">
                       {combo.title.replace(" (15% OFF)", "")}

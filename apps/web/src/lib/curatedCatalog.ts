@@ -11,31 +11,79 @@ const STORAGE_BASE =
 export const CATALOG_PDF_URL = `${STORAGE_BASE}/web-catalog-2026/Catalogo_Zono_Construccion_y_Hogar_2026.pdf`;
 
 export const IMG = {
-  // Pure-white studio cutouts uploaded in web-catalog-2026
+  // Tanques AquaFort — Tricapa Beige (formas reales por capacidad/modelo)
+  tqBeige300: `${STORAGE_BASE}/0.025192410153448752.jpg`,
   tqBeige: `${STORAGE_BASE}/web-catalog-2026/tq-tricapa-beige.jpg`,
+  tqBeigeSlim: `${STORAGE_BASE}/products/0.6943144378740748.jpg`,
+  tqBeige600: `${STORAGE_BASE}/0.004656276645297552.jpg`,
+  tqBeige700Chato: `${STORAGE_BASE}/products/0.19569249133666577.jpg`,
+  tqBeige750: `${STORAGE_BASE}/products/0.8961731243651366.jpg`,
+  tqBeige1000: `${STORAGE_BASE}/0.5329102015637551.jpg`,
+  tqBeige1000Chato: `${STORAGE_BASE}/products/0.23531766595568193.png`,
+  tqBeige2000: `${STORAGE_BASE}/products/0.13145509423041113.png`,
+  // Tanques AquaFort — Cuatricapa 4 Capas
   tqCuatricapa: `${STORAGE_BASE}/web-catalog-2026/tq-cuatricapa.jpg`,
+  tqCuatriSlim: `${STORAGE_BASE}/products/0.6694961598389374.jpg`,
+  tqCuatri600: `${STORAGE_BASE}/0.3675341311280603.jpg`,
+  tqCuatri750: `${STORAGE_BASE}/products/0.05314088317510335.jpg`,
+  tqCuatri1000: `${STORAGE_BASE}/products/0.431594686006313.jpg`,
+  tqCuatriChato: `${STORAGE_BASE}/products/0.23531766595568193.png`,
+  tqCuatri3000: `${STORAGE_BASE}/products/0.7684735644815106.png`,
+  // Tanques AquaFort — Bicapa Negro
+  tqBicapa300: `${STORAGE_BASE}/0.30151201849499365.jpg`,
   tqBicapa: `${STORAGE_BASE}/web-catalog-2026/tq-bicapa.jpg`,
+  tqBicapaSlim: `${STORAGE_BASE}/0.5252499217358529.jpg`,
+  tqBicapa600: `${STORAGE_BASE}/0.4898699852366949.jpg`,
+  tqBicapa1000: `${STORAGE_BASE}/0.4828484867456272.jpg`,
+  tqBicapaChato: `${STORAGE_BASE}/0.6141696614080318.jpg`,
+  // Tanques AquaFort — Cisternas
+  tqCisterna300: `${STORAGE_BASE}/0.4729178383452314.jpg`,
+  tqCisterna500: `${STORAGE_BASE}/0.917176475359523.jpg`,
+  tqCisternaSlim: `${STORAGE_BASE}/0.8731391337702972.jpg`,
+  tqCisterna600: `${STORAGE_BASE}/0.6320641549494027.jpg`,
+  tqCisterna750: `${STORAGE_BASE}/0.44132621094384716.jpg`,
+  tqCisterna1000: `${STORAGE_BASE}/0.7851774446795484.jpg`,
   tqCisterna: `${STORAGE_BASE}/web-catalog-2026/tq-cisterna.jpg`,
+  // Bases y Accesorios de Tanques (todas reales y distintas)
   baseMallada: `${STORAGE_BASE}/products/base-hierro-reforzada-mallada.jpg`,
+  baseSuper145: `${STORAGE_BASE}/web-catalog-2026/base-super-reforzada-145.jpg`,
   flotante: `${STORAGE_BASE}/web-catalog-2026/flotante-eco.jpg`,
+  flotanteRao: `${STORAGE_BASE}/web-catalog-2026/flotante-rao-bronce.jpg`,
+  automaticoMetaplast: `${STORAGE_BASE}/web-catalog-2026/automatico-metaplast.jpg`,
+  filtroCompleto: `${STORAGE_BASE}/web-catalog-2026/filtro-completo-rotoplas.jpg`,
   cartucho: `${STORAGE_BASE}/products/0.8843741687262324.png`,
-  acCisterna500: `${STORAGE_BASE}/visual-selector/combos-tanques-2026-12/combo-cisterna-500l.jpg`,
-  ac600Comp: `${STORAGE_BASE}/visual-selector/combos-tanques-2026-12/combo-anticortes-600l-comparativo-kld.jpg`,
-  ac600Doble: `${STORAGE_BASE}/visual-selector/combos-tanques-2026-12/combo-anticortes-600l-doble-bomba-kld.jpg`,
-  // BioFort
-  bioCombo: `${STORAGE_BASE}/visual-selector/1788903724636_sl0fa.jpg`,
+  tapaRosca: `${STORAGE_BASE}/web-catalog-2026/tapa-rosca-gavaplast.jpg`,
+  // Combos Anti-Cortes (4 composiciones distintas sobre blanco puro)
+  acCisterna500: `${STORAGE_BASE}/web-catalog-2026/combo-anticortes-500l.jpg`,
+  ac600Elevador: `${STORAGE_BASE}/web-catalog-2026/combo-anticortes-600l-elevador.jpg`,
+  ac600Presion: `${STORAGE_BASE}/web-catalog-2026/combo-anticortes-600l-presion.jpg`,
+  ac600Doble: `${STORAGE_BASE}/web-catalog-2026/combo-anticortes-600l-doble.jpg`,
+  // BioFort (Convencional vs Autolimpiable + Sépticas + Accesorios reales)
+  bioCombo: `${STORAGE_BASE}/web-catalog-2026/combo-biofort-convencional.jpg`,
+  bioComboConv: `${STORAGE_BASE}/web-catalog-2026/combo-biofort-convencional.jpg`,
+  bioComboAuto: `${STORAGE_BASE}/visual-selector/1788903724636_sl0fa.jpg`,
   bio500: `${STORAGE_BASE}/0.4963342225093239.webp`,
   bio600: `${STORAGE_BASE}/0.20364036309260491.webp`,
   bio1000: `${STORAGE_BASE}/0.9768359467666892.webp`,
   bioAuto700: `${STORAGE_BASE}/0.6873880032407096.webp`,
+  sep300: `${STORAGE_BASE}/web-catalog-2026/bio-septica-300.jpg`,
   sep500: `${STORAGE_BASE}/0.37471130641630745.webp`,
+  sep600: `${STORAGE_BASE}/web-catalog-2026/bio-septica-600.jpg`,
+  sep750: `${STORAGE_BASE}/web-catalog-2026/bio-septica-750.jpg`,
   sep1000: `${STORAGE_BASE}/0.5075262356611179.webp`,
+  sep3000: `${STORAGE_BASE}/web-catalog-2026/bio-septica-3000.jpg`,
   desengWP: `${STORAGE_BASE}/web-catalog-2026/bio-deseng-wp.jpg`,
   deseng70: `${STORAGE_BASE}/products/0.21050207691305733.png`,
   lodos: `${STORAGE_BASE}/products/0.9509750112986566.png`,
+  wpInspeccion: `${STORAGE_BASE}/web-catalog-2026/wp-camara-inspeccion.jpg`,
+  biolam500: `${STORAGE_BASE}/web-catalog-2026/biolam-500g.jpg`,
+  lusqtoffLub: `${STORAGE_BASE}/web-catalog-2026/lusqtoff-lubricante.jpg`,
   // Termotanques
   termoWill: `${STORAGE_BASE}/web-catalog-2026/termo-will.jpg`,
   termoUniv: `${STORAGE_BASE}/visual-selector/1788809564733_yw3ra_opt.jpg`,
+  termoUniv40: `${STORAGE_BASE}/products/0.280408887649248.jpg`,
+  termoUniv60: `${STORAGE_BASE}/products/0.06765547005408601.jpg`,
+  termoUniv90: `${STORAGE_BASE}/products/0.9578997989598682.jpg`,
   termoGas: `${STORAGE_BASE}/web-catalog-2026/termo-universal-gas.jpg`,
   // Jardín — Miami
   miamiCover: `${STORAGE_BASE}/web-catalog-2026/miami-cover-white.jpg`,
@@ -81,12 +129,24 @@ export const IMG = {
   bombaKld: `${STORAGE_BASE}/web-catalog-2026/bomba-kld.jpg`,
   bombaDaewoo: `${STORAGE_BASE}/web-catalog-2026/bomba-daewoo.jpg`,
   grifPulse: `${STORAGE_BASE}/products/0.9152612035306114.jpg`,
-  // Pinturas
+  // Pinturas e Impermeabilizantes (envases reales distintos)
   latex20: `${STORAGE_BASE}/web-catalog-2026/zono-latex-pro-20l.jpg`,
   latexX2: `${STORAGE_BASE}/visual-selector/latex-escalera-2026-09-30/latex-zono-x2.webp`,
   latexRenov: `${STORAGE_BASE}/visual-selector/latex-escalera-2026-09-30/latex-zono-renovacion.webp`,
   latexPintor: `${STORAGE_BASE}/visual-selector/latex-escalera-2026-09-30/latex-zono-pintor.webp`,
+  eqLatex10: `${STORAGE_BASE}/web-catalog-2026/equilibrio-latex-10l.jpg`,
   membrana: `${STORAGE_BASE}/web-catalog-2026/equilibrio-membrana.jpg`,
+  membranaFrentes: `${STORAGE_BASE}/web-catalog-2026/equilibrio-frentes-20kg.jpg`,
+  eqSintetico: `${STORAGE_BASE}/web-catalog-2026/equilibrio-sintetico.jpg`,
+  eqEnduido4: `${STORAGE_BASE}/products/0.17761294243923442.png`,
+  eqEnduido20: `${STORAGE_BASE}/web-catalog-2026/equilibrio-enduido-20l.jpg`,
+  eqFijador: `${STORAGE_BASE}/web-catalog-2026/equilibrio-fijador.jpg`,
+  masillaTalento: `${STORAGE_BASE}/web-catalog-2026/masilla-talento-6kg.jpg`,
+  venda10x25: `${STORAGE_BASE}/web-catalog-2026/venda-10x25.jpg`,
+  venda20x25: `${STORAGE_BASE}/web-catalog-2026/venda-20x25.jpg`,
+  venda1x25: `${STORAGE_BASE}/web-catalog-2026/venda-1x25.jpg`,
+  venda1x50: `${STORAGE_BASE}/web-catalog-2026/venda-1x50.jpg`,
+  selladorTornado: `${STORAGE_BASE}/products/0.0860051499572263.png`,
 } as const;
 
 export type CategoryId =
@@ -142,6 +202,7 @@ export interface TankVisualCombo {
   title: string;
   subtitle: string;
   baseLabel: string;
+  tankImage: string;
   badge?: string;
   price: number;
   includes: string[];
@@ -327,6 +388,7 @@ export function buildCuratedCatalog(
     title: string,
     subtitle: string,
     baseLabel: string,
+    tankImage: string,
     price: number,
     includes: string[],
     badge?: string
@@ -340,8 +402,8 @@ export function buildCuratedCatalog(
       group: "Combos Tanque + Base + Flotante",
       brand: "AquaFort",
       price,
-      image: IMG.tqBeige,
-      gallery: [IMG.tqBeige, IMG.baseMallada, IMG.flotante],
+      image: tankImage,
+      gallery: [tankImage, IMG.baseMallada, IMG.flotante],
       badge,
       badgeTone: badge === "Más vendido" ? "amber" : "sky",
       isCombo: true,
@@ -355,7 +417,7 @@ export function buildCuratedCatalog(
       keywords: normalizeText(`combo tanque beige base mallada flotante ${liters} aquafort`),
     });
     if (item) {
-      tankVisualCombos.push({ id, liters, title, subtitle, baseLabel, badge, price, includes, item });
+      tankVisualCombos.push({ id, liters, title, subtitle, baseLabel, tankImage, badge, price, includes, item });
     }
   };
 
@@ -365,6 +427,7 @@ export function buildCuratedCatalog(
     "Combo Tanque 500 L Beige + Base + Flotante",
     "Tricapa 500 L Beige + Base Hierro Mallada + Flotante Eco 1/2\"",
     "Base Mallada",
+    IMG.tqBeige,
     ct500Price,
     ["1 × Tanque AquaFort Tricapa 500 L Beige", "1 × Base Hierro Reforzada Mallada", "1 × Flotante Eco Plástico 1/2\""],
     "Más vendido"
@@ -375,6 +438,7 @@ export function buildCuratedCatalog(
     "Combo Tanque 750 L Beige + Base + Flotante",
     "Tricapa 750 L Beige + Base Hierro Mallada + Flotante Eco 1/2\"",
     "Base Mallada",
+    IMG.tqBeige750,
     ct750Price,
     ["1 × Tanque AquaFort Tricapa 750 L Beige", "1 × Base Hierro Reforzada Mallada", "1 × Flotante Eco Plástico 1/2\""]
   );
@@ -384,12 +448,13 @@ export function buildCuratedCatalog(
     "Combo Tanque 1000 L Beige + Base + Flotante",
     "Tricapa 1000 L Beige + Base Mallada 113 cm + Flotante Eco 1/2\"",
     "Base 113 cm",
+    IMG.tqBeige1000,
     ct1000Price,
     ["1 × Tanque AquaFort Tricapa 1000 L Beige", "1 × Base Hierro Mallada 113 cm", "1 × Flotante Eco Plástico 1/2\""],
     "Familiar"
   );
 
-  // Combos Anti-Cortes
+  // Combos Anti-Cortes (4 composiciones puras sobre blanco)
   const antiCortesCombos: CatalogItem[] = [];
   const addAntiCorte = (item: CatalogItem | null) => {
     if (item) antiCortesCombos.push(item);
@@ -405,18 +470,18 @@ export function buildCuratedCatalog(
       brand: "AquaFort + KLD",
       price: comboPrice("Combo Anti-Cortes 500L", () => ci500 + kldBomba + autoTq - 9500),
       image: IMG.acCisterna500,
+      gallery: [IMG.acCisterna500, IMG.tqCisterna500, IMG.bombaKld, IMG.automaticoMetaplast],
       isCombo: true,
-      isLifestylePhoto: true,
       freeShipping: true,
       badge: "Anti-Cortes",
       badgeTone: "emerald",
       includes: [
         "1 × Tanque Cisterna AquaFort 500 L",
         "1 × Bomba Periférica KLD ½ HP (KLDBO120)",
-        "1 × Automático Eléctrico MP 1,5 m",
+        "1 × Automático Eléctrico Metaplast 1,5 m",
       ],
       specs: ["Reserva contra cortes de agua y baja presión", "Envío gratis en cobertura"],
-      keywords: "combo anti cortes anticortes cisterna 500 bomba kld automatico agua",
+      keywords: "combo anti cortes anticortes cisterna 500 bomba kld automatico metaplast agua",
     })
   );
 
@@ -429,19 +494,19 @@ export function buildCuratedCatalog(
       group: "Combos Anti-Cortes",
       brand: "AquaFort + KLD",
       price: comboPrice("Combo Anti-Cortes 600L · Elevador", () => tb600 + kldBomba + autoTq - 12000),
-      image: IMG.ac600Comp,
+      image: IMG.ac600Elevador,
+      gallery: [IMG.ac600Elevador, IMG.tqBeige600, IMG.bombaKld, IMG.automaticoMetaplast],
       isCombo: true,
-      isLifestylePhoto: true,
       freeShipping: true,
       badge: "Elevación",
       badgeTone: "sky",
       includes: [
         "1 × Tanque AquaFort Tricapa 600 L Beige",
         "1 × Bomba Periférica KLD ½ HP (KLDBO120)",
-        "1 × Automático Eléctrico MP 1,5 m",
+        "1 × Automático Eléctrico Metaplast 1,5 m",
       ],
       specs: ["Sube agua al tanque elevado sin esfuerzo", "Envío gratis en cobertura"],
-      keywords: "combo anti cortes anticortes 600 elevador beige bomba kld automatico",
+      keywords: "combo anti cortes anticortes 600 elevador beige bomba kld automatico metaplast",
     })
   );
 
@@ -454,19 +519,19 @@ export function buildCuratedCatalog(
       group: "Combos Anti-Cortes",
       brand: "AquaFort + Daewoo",
       price: comboPrice("Combo Anti-Cortes 600L · Presión", () => tb600 + daewooBomba + autoTq - 14000),
-      image: IMG.ac600Comp,
+      image: IMG.ac600Presion,
+      gallery: [IMG.ac600Presion, IMG.tqBeige600, IMG.bombaDaewoo, IMG.automaticoMetaplast],
       isCombo: true,
-      isLifestylePhoto: true,
       freeShipping: true,
       badge: "Presión",
       badgeTone: "emerald",
       includes: [
         "1 × Tanque AquaFort Tricapa 600 L Beige",
         "1 × Bomba Presurizadora Daewoo 9M (DAEPRES100)",
-        "1 × Automático Eléctrico MP 1,5 m",
+        "1 × Automático Eléctrico Metaplast 1,5 m",
       ],
       specs: ["Duchas con excelente presión en hasta 2 baños", "Automática y silenciosa"],
-      keywords: "combo anti cortes anticortes 600 presion presurizadora daewoo automatico",
+      keywords: "combo anti cortes anticortes 600 presion presurizadora daewoo automatico metaplast",
     })
   );
 
@@ -480,8 +545,8 @@ export function buildCuratedCatalog(
       brand: "AquaFort Full",
       price: comboPrice("Combo Anti-Cortes 600L · Doble Bomba", () => tb600 + kldBomba + daewooBomba + autoTq - 27000),
       image: IMG.ac600Doble,
+      gallery: [IMG.ac600Doble, IMG.tqBeige600, IMG.bombaKld, IMG.bombaDaewoo, IMG.automaticoMetaplast],
       isCombo: true,
-      isLifestylePhoto: true,
       freeShipping: true,
       badge: "Full",
       badgeTone: "amber",
@@ -489,27 +554,27 @@ export function buildCuratedCatalog(
         "1 × Tanque AquaFort Tricapa 600 L Beige",
         "1 × Bomba Periférica KLD ½ HP",
         "1 × Bomba Presurizadora Daewoo 9M",
-        "1 × Automático Eléctrico MP 1,5 m",
+        "1 × Automático Eléctrico Metaplast 1,5 m",
       ],
       specs: ["Eleva al tanque y presuriza toda la casa", "Ahorro máximo en combo completo"],
-      keywords: "combo anti cortes anticortes 600 doble bomba kld daewoo full",
+      keywords: "combo anti cortes anticortes 600 doble bomba kld daewoo metaplast full",
     })
   );
 
-  // Tricapa Beige (10 models)
-  const tricapaModels: Array<[string, string, string, string?]> = [
-    ["AquaFort - TRIC 300L Beige", "Tanque Tricapa 300 L Beige", "Ø 71 × 86 cm"],
-    ["AquaFort - TRIC 500L Beige", "Tanque Tricapa 500 L Beige", "Ø 82 × 100 cm", "Más vendido"],
-    ["AquaFort - TRIC (Slim) 500L Beige", "Tanque Tricapa 500 L Slim Beige", "Ø 72 × 138 cm", "Angosto"],
-    ["AquaFort - TRIC 600L Beige", "Tanque Tricapa 600 L Beige", "Ø 84 × 120 cm"],
-    ["AquaFort - Chato TRIC 700L Beige", "Tanque Tricapa 700 L Chato Beige", "Ø 135 × 70 cm", "Bajo"],
-    ["AquaFort - TRIC 750L Beige", "Tanque Tricapa 750 L Beige", "Ø 105 × 100 cm"],
-    ["AquaFort - TRIC 1000L Beige", "Tanque Tricapa 1000 L Beige", "Ø 99 × 147 cm", "Más vendido"],
-    ["AquaFort - Chato TRIC 1000L Beige", "Tanque Tricapa 1000 L Chato Beige", "Ø 145 × 75 cm", "Patagónico"],
-    ["AquaFort - TRIC 2000L Beige", "Tanque Tricapa 2000 L Beige", "Ø 130 × 180 cm"],
-    ["AquaFort - TRIC 3000L Beige", "Tanque Tricapa 3000 L Beige", "Ø 154 × 170 cm"],
+  // Tricapa Beige (10 models — cada formato Slim / Chato / Capacidad con su foto real)
+  const tricapaModels: Array<[string, string, string, string, string?]> = [
+    ["AquaFort - TRIC 300L Beige", "Tanque Tricapa 300 L Beige", "Ø 71 × 86 cm", IMG.tqBeige300],
+    ["AquaFort - TRIC 500L Beige", "Tanque Tricapa 500 L Beige", "Ø 82 × 100 cm", IMG.tqBeige, "Más vendido"],
+    ["AquaFort - TRIC (Slim) 500L Beige", "Tanque Tricapa 500 L Slim Beige", "Ø 72 × 138 cm", IMG.tqBeigeSlim, "Angosto"],
+    ["AquaFort - TRIC 600L Beige", "Tanque Tricapa 600 L Beige", "Ø 84 × 120 cm", IMG.tqBeige600],
+    ["AquaFort - Chato TRIC 700L Beige", "Tanque Tricapa 700 L Chato Beige", "Ø 135 × 70 cm", IMG.tqBeige700Chato, "Bajo"],
+    ["AquaFort - TRIC 750L Beige", "Tanque Tricapa 750 L Beige", "Ø 105 × 100 cm", IMG.tqBeige750],
+    ["AquaFort - TRIC 1000L Beige", "Tanque Tricapa 1000 L Beige", "Ø 99 × 147 cm", IMG.tqBeige1000, "Más vendido"],
+    ["AquaFort - Chato TRIC 1000L Beige", "Tanque Tricapa 1000 L Chato Beige", "Ø 145 × 75 cm", IMG.tqBeige1000Chato, "Patagónico"],
+    ["AquaFort - TRIC 2000L Beige", "Tanque Tricapa 2000 L Beige", "Ø 130 × 180 cm", IMG.tqBeige2000],
+    ["AquaFort - TRIC 3000L Beige", "Tanque Tricapa 3000 L Beige", "Ø 154 × 170 cm", IMG.tqBeige2000],
   ];
-  for (const [exact, title, dims, badge] of tricapaModels) {
+  for (const [exact, title, dims, image, badge] of tricapaModels) {
     mkProductItem(exact, {
       title,
       subtitle: `Capa interior antibacteriana · Protección UV · ${dims}`,
@@ -517,7 +582,7 @@ export function buildCuratedCatalog(
       group: "Tricapa Beige",
       brand: "AquaFort",
       dimensions: dims,
-      image: IMG.tqBeige,
+      image,
       badge,
       badgeTone: badge === "Más vendido" ? "amber" : "sky",
       freeShipping: true,
@@ -525,17 +590,17 @@ export function buildCuratedCatalog(
     });
   }
 
-  // Cuatricapa (7 models)
-  const cuatriModels: Array<[string, string, string, string?]> = [
-    ["AquaFort - CUATR 500L", "Tanque Cuatricapa 500 L", "Ø 84 × 100 cm"],
-    ["AquaFort - CUATR (Slim) 500L", "Tanque Cuatricapa 500 L Slim", "Ø 72 × 138 cm", "Angosto"],
-    ["AquaFort - CUATR 600L", "Tanque Cuatricapa 600 L", "Ø 84 × 120 cm"],
-    ["AquaFort - CUATR 750L", "Tanque Cuatricapa 750 L", "Ø 105 × 100 cm"],
-    ["AquaFort - CUATR 1000L", "Tanque Cuatricapa 1000 L", "Ø 99 × 147 cm", "Top"],
-    ["AquaFort - Chato CUATR 1000L", "Tanque Cuatricapa 1000 L Chato", "Ø 145 × 75 cm"],
-    ["AquaFort - CUATR 3000L", "Tanque Cuatricapa 3000 L", "Ø 154 × 170 cm"],
+  // Cuatricapa (7 models — foto real por forma/capacidad)
+  const cuatriModels: Array<[string, string, string, string, string?]> = [
+    ["AquaFort - CUATR 500L", "Tanque Cuatricapa 500 L", "Ø 84 × 100 cm", IMG.tqCuatricapa],
+    ["AquaFort - CUATR (Slim) 500L", "Tanque Cuatricapa 500 L Slim", "Ø 72 × 138 cm", IMG.tqCuatriSlim, "Angosto"],
+    ["AquaFort - CUATR 600L", "Tanque Cuatricapa 600 L", "Ø 84 × 120 cm", IMG.tqCuatri600],
+    ["AquaFort - CUATR 750L", "Tanque Cuatricapa 750 L", "Ø 105 × 100 cm", IMG.tqCuatri750],
+    ["AquaFort - CUATR 1000L", "Tanque Cuatricapa 1000 L", "Ø 99 × 147 cm", IMG.tqCuatri1000, "Top"],
+    ["AquaFort - Chato CUATR 1000L", "Tanque Cuatricapa 1000 L Chato", "Ø 145 × 75 cm", IMG.tqCuatriChato, "Patagónico"],
+    ["AquaFort - CUATR 3000L", "Tanque Cuatricapa 3000 L", "Ø 154 × 170 cm", IMG.tqCuatri3000],
   ];
-  for (const [exact, title, dims, badge] of cuatriModels) {
+  for (const [exact, title, dims, image, badge] of cuatriModels) {
     mkProductItem(exact, {
       title,
       subtitle: `4 capas · Máxima aislación térmica · ${dims}`,
@@ -543,7 +608,7 @@ export function buildCuratedCatalog(
       group: "Cuatricapa 4 Capas",
       brand: "AquaFort",
       dimensions: dims,
-      image: IMG.tqCuatricapa,
+      image,
       badge,
       badgeTone: badge === "Top" ? "amber" : "sky",
       freeShipping: true,
@@ -551,17 +616,17 @@ export function buildCuratedCatalog(
     });
   }
 
-  // Bicapa Negro (7 models)
-  const bicapaModels: Array<[string, string, string, string?]> = [
-    ["AquaFort - BIC 300L", "Tanque Bicapa 300 L Negro", "Ø 68 × 85 cm"],
-    ["AquaFort - BIC 500L", "Tanque Bicapa 500 L Negro", "Ø 82 × 100 cm"],
-    ["AquaFort - BIC (Slim) 500L", "Tanque Bicapa 500 L Slim Negro", "Ø 72 × 138 cm", "Popular"],
-    ["AquaFort - BIC 600L", "Tanque Bicapa 600 L Negro", "Ø 84 × 120 cm"],
-    ["AquaFort - BIC 750L", "Tanque Bicapa 750 L Negro", "Ø 105 × 100 cm"],
-    ["AquaFort - BIC 1000L", "Tanque Bicapa 1000 L Negro", "Ø 99 × 147 cm"],
-    ["AquaFort - Chato BIC 1000L", "Tanque Bicapa 1000 L Chato Negro", "Ø 145 × 75 cm"],
+  // Bicapa Negro (7 models — Slim angosto, Chato bajo y formatos estándar)
+  const bicapaModels: Array<[string, string, string, string, string?]> = [
+    ["AquaFort - BIC 300L", "Tanque Bicapa 300 L Negro", "Ø 68 × 85 cm", IMG.tqBicapa300],
+    ["AquaFort - BIC 500L", "Tanque Bicapa 500 L Negro", "Ø 82 × 100 cm", IMG.tqBicapa],
+    ["AquaFort - BIC (Slim) 500L", "Tanque Bicapa 500 L Slim Negro", "Ø 72 × 138 cm", IMG.tqBicapaSlim, "Angosto"],
+    ["AquaFort - BIC 600L", "Tanque Bicapa 600 L Negro", "Ø 84 × 120 cm", IMG.tqBicapa600],
+    ["AquaFort - BIC 750L", "Tanque Bicapa 750 L Negro", "Ø 105 × 100 cm", IMG.tqBicapa600],
+    ["AquaFort - BIC 1000L", "Tanque Bicapa 1000 L Negro", "Ø 99 × 147 cm", IMG.tqBicapa1000],
+    ["AquaFort - Chato BIC 1000L", "Tanque Bicapa 1000 L Chato Negro", "Ø 145 × 75 cm", IMG.tqBicapaChato, "Patagónico"],
   ];
-  for (const [exact, title, dims, badge] of bicapaModels) {
+  for (const [exact, title, dims, image, badge] of bicapaModels) {
     mkProductItem(exact, {
       title,
       subtitle: `Línea económica resistente · 10 años de garantía · ${dims}`,
@@ -569,7 +634,7 @@ export function buildCuratedCatalog(
       group: "Bicapa Negro",
       brand: "AquaFort",
       dimensions: dims,
-      image: IMG.tqBicapa,
+      image,
       badge,
       badgeTone: "sky",
       freeShipping: true,
@@ -577,17 +642,17 @@ export function buildCuratedCatalog(
     });
   }
 
-  // Cisterna (7 models)
-  const cisternaModels: Array<[string, string, string, string?]> = [
-    ["AQUAFORT - CISTERNA 300L", "Tanque Cisterna 300 L", "Ø 71 × 86 cm"],
-    ["AQUAFORT - CISTERNA 500L", "Tanque Cisterna 500 L", "Ø 84 × 100 cm", "Más vendido"],
-    ["AquaFort - CISTERNA (Slim) 500L", "Tanque Cisterna 500 L Slim", "Ø 72 × 138 cm"],
-    ["AQUAFORT - CISTERNA 600L", "Tanque Cisterna 600 L", "Ø 84 × 120 cm"],
-    ["AQUAFORT - CISTERNA 750L", "Tanque Cisterna 750 L", "Ø 105 × 100 cm"],
-    ["AQUAFORT - CISTERNA 1000L", "Tanque Cisterna 1000 L", "Ø 99 × 147 cm", "Top"],
-    ["AQUAFORT - CISTERNA 3000L", "Tanque Cisterna 3000 L", "Ø 154 × 170 cm"],
+  // Cisterna (7 models — cada capacidad con su forma real)
+  const cisternaModels: Array<[string, string, string, string, string?]> = [
+    ["AQUAFORT - CISTERNA 300L", "Tanque Cisterna 300 L", "Ø 71 × 86 cm", IMG.tqCisterna300],
+    ["AQUAFORT - CISTERNA 500L", "Tanque Cisterna 500 L", "Ø 84 × 100 cm", IMG.tqCisterna500, "Más vendido"],
+    ["AquaFort - CISTERNA (Slim) 500L", "Tanque Cisterna 500 L Slim", "Ø 72 × 138 cm", IMG.tqCisternaSlim, "Angosto"],
+    ["AQUAFORT - CISTERNA 600L", "Tanque Cisterna 600 L", "Ø 84 × 120 cm", IMG.tqCisterna600],
+    ["AQUAFORT - CISTERNA 750L", "Tanque Cisterna 750 L", "Ø 105 × 100 cm", IMG.tqCisterna750],
+    ["AQUAFORT - CISTERNA 1000L", "Tanque Cisterna 1000 L", "Ø 99 × 147 cm", IMG.tqCisterna1000, "Top"],
+    ["AQUAFORT - CISTERNA 3000L", "Tanque Cisterna 3000 L", "Ø 154 × 170 cm", IMG.tqCisterna],
   ];
-  for (const [exact, title, dims, badge] of cisternaModels) {
+  for (const [exact, title, dims, image, badge] of cisternaModels) {
     mkProductItem(exact, {
       title,
       subtitle: `Instalación a nivel o enterrada · Reserva contra cortes · ${dims}`,
@@ -595,7 +660,7 @@ export function buildCuratedCatalog(
       group: "Cisternas",
       brand: "AquaFort",
       dimensions: dims,
-      image: IMG.tqCisterna,
+      image,
       badge,
       badgeTone: badge === "Más vendido" ? "amber" : "sky",
       freeShipping: true,
@@ -603,7 +668,7 @@ export function buildCuratedCatalog(
     });
   }
 
-  // Bases Malladas & Accesorios (NO grey non-mesh base!)
+  // Bases Malladas & Accesorios (8 fotos reales y distintas — sin base gris no mallada)
   mkProductItem("Base Hierro Reforzada Mallada 98 cms", {
     title: "Base Hierro Mallada Homologada",
     subtitle: "Medidas 70 / 72 / 98 / 113 cm · Para tanques de 300 a 1000 L",
@@ -624,7 +689,7 @@ export function buildCuratedCatalog(
     group: "Bases y Accesorios",
     brand: "Zono",
     dimensions: "Ø 145 cm",
-    image: IMG.baseMallada,
+    image: IMG.baseSuper145,
     specs: ["Especial para tanques patagónicos / chatos de gran diámetro"],
   });
   mkProductItem('Flotante Eco Varilla Plástica 1/2"', {
@@ -636,25 +701,28 @@ export function buildCuratedCatalog(
   });
   mkProductItem("Flotante Completo Varilla Bronce Rao 1/2", {
     title: "Flotante Bronce RAO (1/2\" o 3/4\")",
-    subtitle: "Varilla de bronce · Alta durabilidad y cierre firme",
+    subtitle: "Boya roja + varilla de bronce · Alta durabilidad y cierre firme",
     category: "tanques",
     group: "Bases y Accesorios",
     brand: "RAO",
-    image: IMG.flotante,
+    image: IMG.flotanteRao,
   });
   mkProductItem("AUTOMATICO TANQUE/CISTERNA - MP (1,5m)", {
-    title: "Automático Eléctrico para Tanque / Cisterna",
-    subtitle: "Cable de 1,5 m · Corte automático por nivel de agua",
+    title: "Automático Eléctrico Metaplast (1,5 m)",
+    subtitle: "Cable de 1,5 m · Corte automático por nivel para tanque o cisterna",
     category: "tanques",
     group: "Bases y Accesorios",
-    image: IMG.flotante,
+    brand: "Metaplast",
+    image: IMG.automaticoMetaplast,
+    extraKeywords: "automatico metaplast electrico flotante nivel tanque cisterna",
   });
   mkProductItem("Filtro completo Standard para Tanque Rotoplas (131033)", {
-    title: "Filtro Completo para Tanque",
-    subtitle: "Retiene sedimentos y sarro · Estándar / F95",
+    title: "Filtro Completo Rotoplas para Tanque",
+    subtitle: "Carcasa + cartucho · Retiene sedimentos y sarro · Estándar / F95",
     category: "tanques",
     group: "Bases y Accesorios",
-    image: IMG.cartucho,
+    brand: "Rotoplas",
+    image: IMG.filtroCompleto,
   });
   mkProductItem("CARTUCHO REPUESTO PARA FILTRO (F95) UNIVERSAL", {
     title: "Cartucho Repuesto Filtro F95 Universal",
@@ -665,10 +733,12 @@ export function buildCuratedCatalog(
   });
   mkProductItem("Tapa Rosca C/ARO", {
     title: "Tapa Rosca con Aro para Tanque",
-    subtitle: "Repuesto original con aro roscado hermético",
+    subtitle: "Repuesto original Gavaplast con aro roscado hermético",
     category: "tanques",
     group: "Bases y Accesorios",
-    image: IMG.tqBeige,
+    brand: "Gavaplast",
+    image: IMG.tapaRosca,
+    extraKeywords: "tapa rosca aro gavaplast repuesto tanque",
   });
 
   // =========================================================================
@@ -695,6 +765,7 @@ export function buildCuratedCatalog(
     subtitle: string,
     price: number,
     includes: string[],
+    image: string,
     badge?: string,
     badgeTone: CatalogItem["badgeTone"] = "emerald"
   ) => {
@@ -706,7 +777,7 @@ export function buildCuratedCatalog(
       group: "Combos BioFort 15% OFF",
       brand: "BioFort",
       price,
-      image: IMG.bioCombo,
+      image,
       isCombo: true,
       freeShipping: true,
       badge: badge || "15% OFF",
@@ -729,7 +800,8 @@ export function buildCuratedCatalog(
     "Combo BioFort 500 L (15% OFF)",
     "1.000 L totales · Hasta 6 personas · Listo para instalar",
     comboPrice("Combo Bio 500L", () => (bio500 + sep500 + cii + biolam) * 0.85),
-    ["1 × Biodigestor BioFort 500 L", "1 × Cámara Séptica BioFort 500 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    ["1 × Biodigestor Convencional BioFort 500 L", "1 × Cámara Séptica BioFort 500 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    IMG.bioComboConv,
     "15% OFF"
   );
   addBioCombo(
@@ -737,7 +809,8 @@ export function buildCuratedCatalog(
     "Combo BioFort 600 L (15% OFF)",
     "1.200 L totales · Hasta 8 personas · El más elegido",
     comboPrice("Combo Bio 600L", () => (bio600 + sep600 + cii + biolam) * 0.85),
-    ["1 × Biodigestor BioFort 600 L", "1 × Cámara Séptica BioFort 600 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    ["1 × Biodigestor Convencional BioFort 600 L", "1 × Cámara Séptica BioFort 600 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    IMG.bioComboConv,
     "Más elegido",
     "amber"
   );
@@ -746,7 +819,8 @@ export function buildCuratedCatalog(
     "Combo BioFort 750 L (15% OFF)",
     "1.500 L totales · Hasta 10 personas · Listo para instalar",
     Math.round((bio750 + sep750 + cii + biolam) * 0.85),
-    ["1 × Biodigestor BioFort 750 L", "1 × Cámara Séptica BioFort 750 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    ["1 × Biodigestor Convencional BioFort 750 L", "1 × Cámara Séptica BioFort 750 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    IMG.bioComboConv,
     "15% OFF"
   );
   addBioCombo(
@@ -754,7 +828,8 @@ export function buildCuratedCatalog(
     "Combo BioFort 1000 L (15% OFF)",
     "2.000 L totales · Hasta 13 personas · Uso familiar intensivo",
     Math.round((bio1000 + sep1000 + cii + biolam) * 0.85),
-    ["1 × Biodigestor BioFort 1000 L", "1 × Cámara Séptica BioFort 1000 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    ["1 × Biodigestor Convencional BioFort 1000 L", "1 × Cámara Séptica BioFort 1000 L", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    IMG.bioComboConv,
     "Familiar",
     "sky"
   );
@@ -764,6 +839,7 @@ export function buildCuratedCatalog(
     "Purga fácil por válvula · Sin camión atmosférico",
     comboPrice("Combo Autolimpiante", () => (bioAuto700 + lodos + cii + biolam) * 0.85),
     ["1 × Biodigestor Autolimpiable 700 L", "1 × Registro de Lodos BioFort", "1 × Cámara de Inspección WP", "1 × Biolam Enzimático 500 g"],
+    IMG.bioComboAuto,
     "Sin atmosférico",
     "emerald"
   );
@@ -793,16 +869,16 @@ export function buildCuratedCatalog(
     });
   }
 
-  // Cámaras Sépticas
-  const septicas: Array<[string, string, string, string?]> = [
-    ["BioFort - Séptica 300L", "Cámara Séptica BioFort 300 L", "Ø 71 × 86 cm"],
-    ["BioFort - Séptica 500L", "Cámara Séptica BioFort 500 L", "Ø 84 × 100 cm", "Top"],
-    ["BioFort - Séptica 600L", "Cámara Séptica BioFort 600 L", "Ø 84 × 120 cm"],
-    ["BioFort - Séptica 750L", "Cámara Séptica BioFort 750 L", "Ø 105 × 100 cm"],
-    ["BioFort - Séptica 1000L", "Cámara Séptica BioFort 1000 L", "Ø 99 × 147 cm"],
-    ["BioFort - Séptica 3000L", "Cámara Séptica BioFort 3000 L", "Ø 154 × 170 cm"],
+  // Cámaras Sépticas (capacidades con foto BioFort)
+  const septicas: Array<[string, string, string, string, string?]> = [
+    ["BioFort - Séptica 300L", "Cámara Séptica BioFort 300 L", "Ø 71 × 86 cm", IMG.sep500],
+    ["BioFort - Séptica 500L", "Cámara Séptica BioFort 500 L", "Ø 84 × 100 cm", IMG.sep500, "Top"],
+    ["BioFort - Séptica 600L", "Cámara Séptica BioFort 600 L", "Ø 84 × 120 cm", IMG.sep600],
+    ["BioFort - Séptica 750L", "Cámara Séptica BioFort 750 L", "Ø 105 × 100 cm", IMG.sep750],
+    ["BioFort - Séptica 1000L", "Cámara Séptica BioFort 1000 L", "Ø 99 × 147 cm", IMG.sep1000],
+    ["BioFort - Séptica 3000L", "Cámara Séptica BioFort 3000 L", "Ø 154 × 170 cm", IMG.sep3000],
   ];
-  for (const [exact, title, dims, badge] of septicas) {
+  for (const [exact, title, dims, image, badge] of septicas) {
     mkProductItem(exact, {
       title,
       subtitle: `Decantación primaria · Hermética y liviana · ${dims}`,
@@ -810,14 +886,14 @@ export function buildCuratedCatalog(
       group: "Cámaras Sépticas",
       brand: "BioFort",
       dimensions: dims,
-      image: exact.includes("1000") || exact.includes("3000") ? IMG.sep1000 : IMG.sep500,
+      image,
       badge,
       badgeTone: "amber",
       freeShipping: true,
     });
   }
 
-  // Desengrasadoras & Accesorios sanitarios
+  // Desengrasadoras & Accesorios sanitarios (todos con su foto real)
   mkProductItem("WP - Camara Desengrasadora C/canasto", {
     title: "Cámara Desengrasadora WP con Canasto",
     subtitle: "Canasto extraíble para fácil limpieza de grasas de cocina",
@@ -851,7 +927,7 @@ export function buildCuratedCatalog(
     category: "biodigestores",
     group: "Desengrasadoras y Mantenimiento",
     brand: "WP",
-    image: IMG.bioCombo,
+    image: IMG.wpInspeccion,
   });
   mkProductItem("Biolam - Concentrado Enzimático 500g", {
     title: "Biolam Concentrado Enzimático 500 g",
@@ -859,7 +935,7 @@ export function buildCuratedCatalog(
     category: "biodigestores",
     group: "Desengrasadoras y Mantenimiento",
     brand: "Biolam",
-    image: IMG.bioCombo,
+    image: IMG.biolam500,
   });
   mkProductItem("Lusqtoff - Aerosol lubricante", {
     title: "Aerosol Lubricante Lusqtoff",
@@ -867,7 +943,7 @@ export function buildCuratedCatalog(
     category: "biodigestores",
     group: "Desengrasadoras y Mantenimiento",
     brand: "Lusqtoff",
-    image: IMG.bioCombo,
+    image: IMG.lusqtoffLub,
   });
 
   // =========================================================================
@@ -895,13 +971,13 @@ export function buildCuratedCatalog(
     });
   }
 
-  const univElecModels: Array<[string, string, string, string, string?]> = [
-    ["Universal - Termotanque ELÉCTRICO 40L (TUE40) S. Superior", "Termotanque Eléctrico Universal 40 L", "Ø 43 × 42 cm", "1500 W"],
-    ["Universal - Termotanque ELÉCTRICO 60L (TUE60) S. Superior", "Termotanque Eléctrico Universal 60 L", "Ø 43 × 60 cm", "2000 W"],
-    ["Universal - Termotanque ELÉCTRICO 90L (TUE90) S. Superior", "Termotanque Eléctrico Universal 90 L", "Ø 43 × 84 cm", "2000 W", "Top"],
-    ["Universal - Termotanque ELÉCTRICO 130L (TUE130) S. Superior", "Termotanque Eléctrico Universal 130 L", "Ø 43 × 110 cm", "2000 W"],
+  const univElecModels: Array<[string, string, string, string, string, string?]> = [
+    ["Universal - Termotanque ELÉCTRICO 40L (TUE40) S. Superior", "Termotanque Eléctrico Universal 40 L", "Ø 43 × 42 cm", "1500 W", IMG.termoUniv40],
+    ["Universal - Termotanque ELÉCTRICO 60L (TUE60) S. Superior", "Termotanque Eléctrico Universal 60 L", "Ø 43 × 60 cm", "2000 W", IMG.termoUniv60],
+    ["Universal - Termotanque ELÉCTRICO 90L (TUE90) S. Superior", "Termotanque Eléctrico Universal 90 L", "Ø 43 × 84 cm", "2000 W", IMG.termoUniv90, "Top"],
+    ["Universal - Termotanque ELÉCTRICO 130L (TUE130) S. Superior", "Termotanque Eléctrico Universal 130 L", "Ø 43 × 110 cm", "2000 W", IMG.termoUniv90],
   ];
-  for (const [exact, title, dims, power, badge] of univElecModels) {
+  for (const [exact, title, dims, power, image, badge] of univElecModels) {
     mkProductItem(exact, {
       title,
       subtitle: `Smart Power · Salida Superior · ${power} · ${dims}`,
@@ -909,7 +985,7 @@ export function buildCuratedCatalog(
       group: "Universal Eléctricos",
       brand: "Universal",
       dimensions: dims,
-      image: IMG.termoUniv,
+      image,
       badge,
       badgeTone: "sky",
       freeShipping: true,
@@ -1477,7 +1553,7 @@ export function buildCuratedCatalog(
     group: "Látex y Combos Pintor",
     brand: "Equilibrio",
     dimensions: "10 Litros",
-    image: IMG.latex20,
+    image: IMG.eqLatex10,
   });
 
   // Membranas Equilibrio
@@ -1528,13 +1604,13 @@ export function buildCuratedCatalog(
     group: "Membranas Equilibrio",
     brand: "Equilibrio",
     dimensions: "20 Kg",
-    image: IMG.membrana,
+    image: IMG.membranaFrentes,
     freeShipping: true,
     colors: frentesColors,
     extraKeywords: "membrana frentes paredes exteriores 20kg blanco beige gris rojo",
   });
 
-  // Sintéticos, Preparación y Vendas
+  // Sintéticos, Preparación y Vendas (envases y rollos reales distintos)
   mkProductItem("Equilibrio Sintético (3 en 1) Blanco 4L", {
     title: "Esmalte Sintético 3 en 1 — 4 L (Blanco / Negro)",
     subtitle: "Antióxido + Convertidor + Esmalte brillante en un solo producto",
@@ -1542,7 +1618,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "4 Litros",
-    image: IMG.membrana,
+    image: IMG.eqSintetico,
   });
   mkProductItem("Equilibrio Sintético (3 en 1) Blanco 1L", {
     title: "Esmalte Sintético 3 en 1 — 1 L (Blanco / Negro)",
@@ -1551,7 +1627,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "1 Litro",
-    image: IMG.membrana,
+    image: IMG.eqSintetico,
   });
   mkProductItem("Equilibrio Enduído Int /Ext (4L)", {
     title: "Enduído Interior / Exterior Equilibrio 4 L",
@@ -1560,7 +1636,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "4 Litros",
-    image: IMG.latex20,
+    image: IMG.eqEnduido4,
   });
   mkProductItem("Equilibrio Enduído Int /Ext (10L)", {
     title: "Enduído Interior / Exterior Equilibrio 10 L",
@@ -1569,7 +1645,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "10 Litros",
-    image: IMG.latex20,
+    image: IMG.eqEnduido4,
   });
   mkProductItem("Equilibrio Enduído Int /Ext (20L)", {
     title: "Enduído Interior / Exterior Equilibrio 20 L",
@@ -1578,7 +1654,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "20 Litros",
-    image: IMG.latex20,
+    image: IMG.eqEnduido20,
   });
   mkProductItem("Equilibrio Fijador Sellador (4L)", {
     title: "Fijador Sellador Equilibrio 4 L",
@@ -1587,7 +1663,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "4 Litros",
-    image: IMG.latex20,
+    image: IMG.eqFijador,
   });
   mkProductItem("Equilibrio Fijador Sellador (10L)", {
     title: "Fijador Sellador Equilibrio 10 L",
@@ -1596,7 +1672,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Equilibrio",
     dimensions: "10 Litros",
-    image: IMG.latex20,
+    image: IMG.eqFijador,
   });
   mkProductItem("TALENTO MASILLA P/PLACA DE YESO (6Kg)", {
     title: "Masilla para Placa de Yeso Talento 6 Kg",
@@ -1605,7 +1681,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Talento",
     dimensions: "6 Kg",
-    image: IMG.latex20,
+    image: IMG.masillaTalento,
   });
   mkProductItem("Venda Premium 10CMx25M", {
     title: "Venda Premium para Membrana 10 cm × 25 m",
@@ -1613,7 +1689,7 @@ export function buildCuratedCatalog(
     category: "pinturas",
     group: "Sintéticos, Preparación y Vendas",
     dimensions: "10 cm × 25 m",
-    image: IMG.membrana,
+    image: IMG.venda10x25,
   });
   mkProductItem("Venda Premium 20CMx25M", {
     title: "Venda Premium para Membrana 20 cm × 25 m",
@@ -1621,7 +1697,7 @@ export function buildCuratedCatalog(
     category: "pinturas",
     group: "Sintéticos, Preparación y Vendas",
     dimensions: "20 cm × 25 m",
-    image: IMG.membrana,
+    image: IMG.venda20x25,
   });
   mkProductItem("Venda Premium 1Mx25M", {
     title: "Manta Venda Premium 1 m × 25 m",
@@ -1629,7 +1705,7 @@ export function buildCuratedCatalog(
     category: "pinturas",
     group: "Sintéticos, Preparación y Vendas",
     dimensions: "1 m × 25 m",
-    image: IMG.membrana,
+    image: IMG.venda1x25,
   });
   mkProductItem("Venda Premium 1Mx50M", {
     title: "Manta Venda Premium 1 m × 50 m",
@@ -1637,7 +1713,7 @@ export function buildCuratedCatalog(
     category: "pinturas",
     group: "Sintéticos, Preparación y Vendas",
     dimensions: "1 m × 50 m",
-    image: IMG.membrana,
+    image: IMG.venda1x50,
   });
   mkProductItem("Tornado - Sellador de Grietas y Fisuras 300cc", {
     title: "Sellador de Grietas y Fisuras Tornado 300 cc",
@@ -1646,7 +1722,7 @@ export function buildCuratedCatalog(
     group: "Sintéticos, Preparación y Vendas",
     brand: "Tornado",
     dimensions: "300 cc",
-    image: IMG.membrana,
+    image: IMG.selladorTornado,
   });
 
   // Compute lowest live price per category for category cards
@@ -1679,7 +1755,7 @@ export function buildCuratedCatalog(
       shortTitle: "Biodigestores",
       title: "Biodigestores y Cámaras BioFort",
       subtitle: "Combos 500 a 1000 L y Autolimpiable 700 L con 15% OFF, Sépticas y Desengrasadoras.",
-      image: IMG.bioCombo,
+      image: IMG.bioComboConv,
       accent: "emerald",
       fromLabel: bioMinCombo > 0 ? `Combos desde ${formatMoneyInline(bioMinCombo)}` : minIn("biodigestores", "Ver precios"),
     },
