@@ -1851,6 +1851,204 @@ test('interpretLead uses gemini-3-flash-preview with thinkingLevel=low and autom
   assert.equal(res.requestedSize, '50');
 });
 
+test('interpretLead falls back through gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> OpenAI on 429, and runCycle hands off hasExtraText when all AI fail', async (t) => {
+  const urls = [];
+  const fakeFetcher = async (url) => {
+    urls.push(String(url));
+    if (urls.length <= 3) return new Response('quota exceeded', { status: 429 });
+    return Response.json({
+      status: 'completed',
+      output: [{
+        content: [{
+          type: 'output_text',
+          text: JSON.stringify({
+            rule_id: 'will_electrico_8386',
+            requested_size: '80',
+            mentions_locality: false,
+            needs_human: false,
+            is_generic_greeting: false,
+            confidence: 0.92,
+            reason: 'Fallback OpenAI OK',
+          }),
+        }],
+      }],
+    });
+  };
+  const aiRes = await interpretLead(
+    { GEMINI_API_KEY: 'gem-key', OPENAI_API_KEY: 'oai-key' },
+    {
+      lineName: 'Linea 8386',
+      clientMessages: [{ mediaType: 'text', body: 'Hola tienen de 80 litros?' }],
+      adReferral: null,
+      rules: RULES,
+    },
+    fakeFetcher
+  );
+  assert.equal(urls.length, 4);
+  assert.match(urls[0], /gemini-3-flash-preview/);
+  assert.match(urls[1], /gemini-3\.5-flash-lite/);
+  assert.match(urls[2], /gemini-3\.1-flash-lite/);
+  assert.equal(urls[3], 'https://api.openai.com/v1/responses');
+  assert.equal(aiRes.provider, 'openai');
+  assert.equal(aiRes.fallbackFrom, 'gemini-3-flash-preview');
+
+  // If ALL AI providers fail on a lead with extra text beyond the ad trigger, hand off safely instead of blind welcome
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url);
+    if (u.hostname === 'generativelanguage.googleapis.com') return new Response('429', { status: 429 });
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) return Response.json({ quickMessages: [] });
+    if (u.pathname.endsWith('/tickets')) return Response.json({ tickets: [mkTicket({ id: 'extra-fail-1', numericId: 39001 })], hasMore: false });
+    if (u.pathname.endsWith('/messages')) {
+      return Response.json({
+        messages: [{
+          id: 'm1',
+          fromMe: false,
+          body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿 | sirve para agua de pozo con sarro?',
+          createdAt: new Date(Date.now() - 120000).toISOString(),
+        }],
+      });
+    }
+    return Response.json({});
+  });
+  const summary = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    GEMINI_API_KEY: 'gem-key',
+    _inlineRules: RULES,
+  }, { dryRunOverride: true, persistInDryRun: false });
+  assert.equal(summary.welcomed, 0);
+  assert.equal(summary.handedOff, 1);
+  assert.equal(summary.decisions[0].reason, 'ai_unavailable_extra_text');
+});
+
+test('per-line insistence queue sends 1 per distinct WhatsApp line with priority order while enforcing per-line cooldown', async (t) => {
+  const sentPaths = [];
+  const sleepCalls = [];
+  t.mock.method(globalThis, 'setTimeout', (cb, ms) => { sleepCalls.push(ms); queueMicrotask(cb); });
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) return Response.json({ quickMessages: [] });
+    if (u.pathname.endsWith('/tickets')) return Response.json({ tickets: [], hasMore: false });
+    if (u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({ messages: [{ id: 'b0', fromMe: true, createdAt: '2026-12-29T02:00:00Z' }] });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      sentPaths.push(u.pathname);
+      return Response.json({ ok: true, id: 'm-' + sentPaths.length, ack: 1, status: 'closed' });
+    }
+    return Response.json({ ok: true });
+  });
+
+  const businessNowMs = Date.parse('2026-12-29T13:00:00Z'); // 10:00 AR
+  const tracked = [
+    // Line 4: has a cold I2 (older due), a bot I1, AND an off-hours Equipo Zono (newer due) -> off-hours MUST win priority!
+    { ticket_id: 'l4-cold-i2', numeric_id: 34001, whatsapp_id: 4, state: 'insist1_sent', rule_id: 'will_electrico_8386', insist1_sent_at: '2026-12-28T20:00:00Z', next_action_at: '2026-12-29T12:00:00Z', bot_message_ids: ['b0'] },
+    { ticket_id: 'l4-bot-i1', numeric_id: 34002, whatsapp_id: 4, state: 'welcomed', rule_id: 'will_electrico_8386', signed_seller_name: 'Jazmín', welcome_sent_at: '2026-12-29T08:00:00Z', next_action_at: '2026-12-29T12:05:00Z', bot_message_ids: ['b0'] },
+    { ticket_id: 'l4-offhours', numeric_id: 34003, whatsapp_id: 4, state: 'welcomed', rule_id: 'will_electrico_8386', signed_seller_name: 'Equipo Zono', welcome_sent_at: '2026-12-29T03:00:00Z', next_action_at: '2026-12-29T12:15:00Z', bot_message_ids: ['b0'] },
+    // Line 8: manual seller followup -> sends in the SAME cycle as Line 4!
+    { ticket_id: 'l8-manual', numeric_id: 34004, whatsapp_id: 8, state: 'welcomed', product_key: 'manual_seller_followup', welcome_sent_at: '2026-12-29T08:00:00Z', next_action_at: '2026-12-29T12:10:00Z', bot_message_ids: ['b0'] },
+    // Line 5: on cooldown (sent 20s ago) -> MUST wait, does NOT block lines 4 and 8!
+    { ticket_id: 'l5-recent', numeric_id: 34005, whatsapp_id: 5, state: 'insist1_sent', insist1_sent_at: '2026-12-29T12:59:40Z', next_action_at: '2026-12-29T21:00:00Z', bot_message_ids: ['b0'] },
+    { ticket_id: 'l5-due', numeric_id: 34006, whatsapp_id: 5, state: 'welcomed', rule_id: 'will_electrico_8386', welcome_sent_at: '2026-12-29T08:00:00Z', next_action_at: '2026-12-29T12:01:00Z', bot_message_ids: ['b0'] },
+  ];
+
+  const res = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: businessNowMs,
+    _inlineConfig: { enabled: true, dry_run: false, insist_max_per_cycle: 1, insist_max_total_per_cycle: 8, insist_min_spacing_seconds: 60, insist_inter_line_delay_ms: 3000 },
+    _inlineRules: RULES,
+    _inlineTrackedRows: tracked,
+  });
+
+  assert.equal(res.insist1Sent, 2);
+  assert.equal(res.insist2Sent, 0);
+  assert.equal(res.insistQueued, 3); // l4-bot-i1, l4-cold-i2, l5-due
+  assert.equal(sentPaths.length, 2);
+  assert.equal(sentPaths[0].includes('l4-offhours'), true);
+  assert.equal(sentPaths[1].includes('l8-manual'), true);
+  assert.equal(sleepCalls.includes(3000), true);
+});
+
+test('runCycle paginates Supabase active followups beyond 1000 rows so newest replied leads are never missed', async (t) => {
+  const handedOffIds = [];
+  const page1 = Array.from({ length: 1000 }, (_, i) => ({
+    ticket_id: `old-${i}`,
+    numeric_id: 30000 + i,
+    whatsapp_id: 4,
+    state: 'welcomed',
+    welcome_sent_at: '2026-12-29T12:00:00Z',
+    next_action_at: '2026-12-31T15:00:00Z',
+    updated_at: '2026-12-29T12:00:00Z',
+    bot_message_ids: ['b0'],
+  }));
+  const page2 = [{
+    ticket_id: 'new-1001',
+    numeric_id: 33999,
+    whatsapp_id: 4,
+    state: 'welcomed',
+    welcome_sent_at: '2026-12-30T23:00:00Z',
+    next_action_at: '2026-12-31T15:00:00Z',
+    updated_at: '2026-12-30T23:00:00Z',
+    bot_message_ids: ['b0'],
+  }];
+
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    if (u.hostname === 'sb.test') {
+      if (u.pathname.endsWith('/rpc/claim_zticket_lead_run')) return Response.json('run-1');
+      if (u.pathname.endsWith('/zticket_lead_config')) return Response.json([{ id: true, enabled: true, dry_run: false, bot_user_id: 6, bot_queue_id: 9, sales_queue_id: 6 }]);
+      if (u.pathname.endsWith('/zticket_lead_rules')) return Response.json(RULES);
+      if (u.pathname.endsWith('/zticket_lead_automation') && method === 'GET') {
+        if (u.searchParams.get('offset') === '0') return Response.json(page1);
+        if (u.searchParams.get('offset') === '1000') return Response.json(page2);
+        return Response.json([]);
+      }
+      return Response.json([]);
+    }
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) return Response.json({ quickMessages: [] });
+    if (u.pathname.endsWith('/tickets')) {
+      if (u.searchParams.get('status') === 'open,pending' || u.searchParams.get('userIds') === '6') {
+        return Response.json({
+          tickets: [{ id: 'new-1001', numericId: 33999, status: 'open', userId: 6, queueId: 9, whatsappId: 4, unreadMessages: 1, updatedAt: '2026-12-30T23:05:00Z' }],
+          hasMore: false,
+        });
+      }
+      return Response.json({ tickets: [], hasMore: false });
+    }
+    if (u.pathname.endsWith('/tickets/new-1001/messages')) {
+      return Response.json({
+        messages: [
+          { id: 'b0', fromMe: true, createdAt: '2026-12-30T23:00:00Z' },
+          { id: 'c1', fromMe: false, body: 'Soy de Adrogué', createdAt: '2026-12-30T23:05:00Z' },
+        ],
+      });
+    }
+    if (method === 'PATCH' && u.pathname.includes('/tickets/')) {
+      handedOffIds.push(u.pathname);
+      return Response.json({ ok: true, queueId: 6, userId: 3, autoAssigned: true });
+    }
+    return Response.json({});
+  });
+
+  const res = await runCycle({
+    SUPABASE_URL: 'https://sb.test',
+    SUPABASE_SERVICE_ROLE_KEY: 'sb-key',
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: Date.parse('2026-12-30T23:10:00Z'),
+  });
+
+  assert.equal(res.handedOffReplied, 1);
+  assert.equal(handedOffIds.length, 1);
+  assert.equal(handedOffIds[0].includes('new-1001'), true);
+});
+
 
 
 

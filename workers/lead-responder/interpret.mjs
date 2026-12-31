@@ -1,11 +1,12 @@
 // Lightweight structured AI classifier for ZTicket leads.
-// Primary provider: Google Gemini API (GEMINI_API_KEY, default gemini-3-flash-preview + fallback gemini-3.5-flash-lite).
-// Optional fallback: OpenAI Responses API (OPENAI_API_KEY) if GEMINI_API_KEY is not configured.
+// Primary provider: Google Gemini API (GEMINI_API_KEY, default gemini-3-flash-preview with fallbacks 3.5-flash-lite -> 3.1-flash-lite).
+// Optional fallback: OpenAI Responses API (OPENAI_API_KEY) if GEMINI_API_KEY is missing or all Gemini models fail (e.g. HTTP 429/503).
 // Only invoked for free text / extra client context beyond a pure ad trigger.
 // Never invents prices or shipping promises; strictly chooses from active rules or hands off to human.
 
 export const DEFAULT_AI_MODEL = 'gemini-3-flash-preview';
 export const FALLBACK_AI_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_FALLBACK_CHAIN = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 export const DEFAULT_AI_THINKING_LEVEL = 'low';
 export const DEFAULT_OPENAI_MODEL = 'gpt-4.1-mini';
 export const DEFAULT_AI_MIN_CONFIDENCE = 0.85;
@@ -139,23 +140,32 @@ async function callGeminiOnce(env, { input, activeRuleIds, model, thinkingLevel 
 
 async function callGemini(env, { input, activeRuleIds, model, thinkingLevel }, fetcher) {
   const targetModel = /^gemini-/i.test(String(model || '')) ? model : DEFAULT_AI_MODEL;
-  try {
-    const parsed = await callGeminiOnce(env, { input, activeRuleIds, model: targetModel, thinkingLevel }, fetcher);
-    return normalizeResult(parsed, activeRuleIds, 'gemini', targetModel);
-  } catch (primaryErr) {
-    if (targetModel === FALLBACK_AI_MODEL) throw primaryErr;
-    const parsed = await callGeminiOnce(
-      env,
-      { input, activeRuleIds, model: FALLBACK_AI_MODEL, thinkingLevel: null },
-      fetcher
-    );
-    return normalizeResult(parsed, activeRuleIds, 'gemini', FALLBACK_AI_MODEL, {
-      fallbackFrom: targetModel,
-    });
+  const modelsToTry = [targetModel, ...GEMINI_FALLBACK_CHAIN.filter(m => m !== targetModel)];
+  let lastErr = null;
+
+  for (let idx = 0; idx < modelsToTry.length; idx++) {
+    const candidateModel = modelsToTry[idx];
+    try {
+      const parsed = await callGeminiOnce(
+        env,
+        { input, activeRuleIds, model: candidateModel, thinkingLevel: idx === 0 ? thinkingLevel : null },
+        fetcher
+      );
+      return normalizeResult(
+        parsed,
+        activeRuleIds,
+        'gemini',
+        candidateModel,
+        idx > 0 ? { fallbackFrom: targetModel } : {}
+      );
+    } catch (err) {
+      lastErr = err;
+    }
   }
+  throw lastErr || Error('Gemini lead classifier falló');
 }
 
-async function callOpenAi(env, { input, activeRuleIds, model }, fetcher) {
+async function callOpenAi(env, { input, activeRuleIds, model, fallbackFrom = null }, fetcher) {
   const targetModel = /^gpt-/i.test(String(model || '')) ? model : DEFAULT_OPENAI_MODEL;
   const res = await fetcher('https://api.openai.com/v1/responses', {
     method: 'POST',
@@ -188,7 +198,13 @@ async function callOpenAi(env, { input, activeRuleIds, model }, fetcher) {
     .filter(c => c.type === 'output_text')
     .map(c => c.text)
     .join('');
-  return normalizeResult(JSON.parse(text), activeRuleIds, 'openai', targetModel);
+  return normalizeResult(
+    JSON.parse(text),
+    activeRuleIds,
+    'openai',
+    targetModel,
+    fallbackFrom ? { fallbackFrom } : {}
+  );
 }
 
 export async function interpretLead(
@@ -217,7 +233,18 @@ export async function interpretLead(
   };
 
   if (env.GEMINI_API_KEY) {
-    return callGemini(env, { input, activeRuleIds, model, thinkingLevel }, fetcher);
+    try {
+      return await callGemini(env, { input, activeRuleIds, model, thinkingLevel }, fetcher);
+    } catch (geminiErr) {
+      if (env.OPENAI_API_KEY) {
+        return callOpenAi(
+          env,
+          { input, activeRuleIds, model: DEFAULT_OPENAI_MODEL, fallbackFrom: model || DEFAULT_AI_MODEL },
+          fetcher
+        );
+      }
+      throw geminiErr;
+    }
   }
   return callOpenAi(env, { input, activeRuleIds, model }, fetcher);
 }

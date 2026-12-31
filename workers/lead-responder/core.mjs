@@ -21,6 +21,8 @@ export const DEFAULT_CONFIG = {
   insist_end_minute: 20 * 60 + 30,   // 20:30 AR
   insist_min_spacing_seconds: 60,
   insist_max_per_cycle: 1,
+  insist_max_total_per_cycle: 8,
+  insist_inter_line_delay_ms: 3000,
   close_on_insist1: true,
   manual_insist2_enabled: true,
   manual_followup_tag: 'En seguimiento',

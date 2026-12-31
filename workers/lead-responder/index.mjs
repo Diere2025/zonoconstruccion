@@ -66,6 +66,93 @@ function createDb(env) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+async function dbSelectAll(db, basePath, pageSize = 1000) {
+  const sep = basePath.includes('?') ? '&' : '?';
+  const out = [];
+  for (let offset = 0; offset < 25000; offset += pageSize) {
+    const batch = await db(`${basePath}${sep}limit=${pageSize}&offset=${offset}`);
+    if (!Array.isArray(batch) || !batch.length) break;
+    out.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return out;
+}
+
+async function dbFetchByTicketIds(db, ticketIds) {
+  const unique = [...new Set((ticketIds || []).filter(Boolean))];
+  if (!unique.length) return [];
+  const out = [];
+  for (let i = 0; i < unique.length; i += 80) {
+    const slice = unique.slice(i, i + 80);
+    const inList = slice.map(id => encodeURIComponent(id)).join(',');
+    const batch = await db(`zticket_lead_automation?select=*&ticket_id=in.(${inList})`);
+    if (Array.isArray(batch)) out.push(...batch);
+  }
+  return out;
+}
+
+async function runWithConcurrency(items, concurrency, fn) {
+  const limit = Math.max(1, concurrency);
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++];
+      await fn(current);
+    }
+  });
+  await Promise.all(workers);
+}
+
+function getInsistPriority(row) {
+  if (row.state === 'welcomed' && /^equipo\s+zono$/i.test(String(row.signed_seller_name || ''))) {
+    return 1; // Off-hours morning personalized intro (highest response rate)
+  }
+  if (row.product_key === 'manual_seller_followup' || row.product_key === 'manual_seller_insist1') {
+    return 2; // Warm seller followups (En seguimiento / manual Insistencia 1 -> I2)
+  }
+  if (row.state === 'welcomed') {
+    return 3; // Fresh bot Insistencia 1
+  }
+  return 4; // Cold bot Insistencia 2
+}
+
+async function fetchLiveActiveTicketIndex(env, config) {
+  const byId = new Map();
+  let okPages = 0;
+
+  async function pullPages(paramsBase, maxPages) {
+    let cursor;
+    for (let page = 0; page < maxPages; page++) {
+      const res = await zticket(env, '/tickets', {
+        params: {
+          ...paramsBase,
+          onlyActiveLines: 'true',
+          limit: '100',
+          cursorUpdatedAt: cursor?.updatedAt,
+          cursorId: cursor?.id,
+        },
+      }).catch(() => ({ ok: false }));
+      if (!res?.ok) break;
+      okPages++;
+      const batch = res.result?.tickets || [];
+      for (const t of batch) {
+        if (!t?.id || t.isGroup) continue;
+        byId.set(t.id, t);
+      }
+      const last = batch[batch.length - 1];
+      if (!res.result?.hasMore || !last || cursor?.id === last.id) break;
+      cursor = last;
+    }
+  }
+
+  const tasks = [pullPages({ status: 'open,pending' }, 2)];
+  if (config.bot_user_id) {
+    tasks.push(pullPages({ status: 'open', userIds: String(config.bot_user_id) }, 3));
+  }
+  await Promise.all(tasks);
+  return { available: okPages > 0, byId };
+}
+
 async function sendMessageWithAck(env, ticketId, payload) {
   const res = await zticket(env, `/tickets/${ticketId}/messages`, { method: 'POST', body: payload });
   if (!res.ok) throw Error(`ZTicket envío falló (HTTP ${res.status})`);
@@ -254,10 +341,28 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     const candidates = await fetchCandidateTickets(env, config.enabled_whatsapp_ids || [4], {
       includeOpen: dryRun && includeOpenInDryRun,
     });
-    const trackedRows = db
-      ? await db('zticket_lead_automation?select=*')
-      : (env._inlineTrackedRows || []);
-    const trackedById = new Map(trackedRows.map(r => [r.ticket_id, r]));
+    const recentInsistFloorIso = new Date(nowMs - 15 * 60000).toISOString();
+    const [activeTrackedRows, recentInsistRows] = db
+      ? await Promise.all([
+          dbSelectAll(
+            db,
+            'zticket_lead_automation?select=*&state=in.(welcomed,insist1_sent,insist2_sent,pending_debounce)&order=created_at.asc'
+          ),
+          db(
+            `zticket_lead_automation?select=whatsapp_id,insist1_sent_at,insist2_sent_at&or=(insist1_sent_at.gte.${encodeURIComponent(recentInsistFloorIso)},insist2_sent_at.gte.${encodeURIComponent(recentInsistFloorIso)})&limit=300`
+          ).catch(() => []),
+        ])
+      : [(env._inlineTrackedRows || []), []];
+
+    const trackedById = new Map(activeTrackedRows.map(r => [r.ticket_id, r]));
+    if (db) {
+      const missingCandidateIds = candidates
+        .slice(0, maxTickets)
+        .map(t => t.id)
+        .filter(id => !trackedById.has(id));
+      const historicalCandidates = await dbFetchByTicketIds(db, missingCandidateIds);
+      for (const r of historicalCandidates) trackedById.set(r.ticket_id, r);
+    }
 
     const detectFloorMs = config.detect_from ? Date.parse(config.detect_from) : 0;
 
@@ -344,7 +449,17 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
             }
           } catch (aiErr) {
             aiMeta = { error: String(aiErr.message).slice(0, 120) };
-            // On AI failure: keep deterministic welcome only if rules already matched cleanly; unmatched stays handoff.
+            // Safety guard: if the lead wrote extra text/questions beyond the ad trigger and ALL AI providers failed,
+            // hand off to sales instead of sending a blind generic welcome without reading their question.
+            if (decision.action === 'welcome' && decision.hasExtraText) {
+              decision = {
+                action: 'handoff',
+                reason: 'ai_unavailable_extra_text',
+                detail: aiMeta.error,
+                rule: decision.rule || null,
+                aiMeta,
+              };
+            }
           }
         }
 
@@ -646,21 +761,101 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
 
     // 2. Process active follow-ups (welcomed -> insist1 -> insist2 -> silent auto_close)
     // Pass A: handle client replies, human interventions, and silent auto-closes immediately (never blocked by insistence queue).
-    // Collect due insistencias into a strict FIFO queue so they NEVER overlap or burst.
-    const activeFollowups = trackedRows.filter(r => ['welcomed', 'insist1_sent', 'insist2_sent'].includes(r.state));
+    // Uses a lightweight live ticket index when activeFollowups is large so cycles finish in seconds instead of scanning 600+ sleeping tickets.
+    const activeFollowups = activeTrackedRows.filter(r => ['welcomed', 'insist1_sent', 'insist2_sent'].includes(r.state));
     const dueInsistQueue = [];
-    let lastInsistSentMs = 0;
-    for (const r of trackedRows) {
+    const lastInsistSentMsByLine = new Map();
+    for (const r of [...activeTrackedRows, ...recentInsistRows]) {
+      const lineKey = String(r.whatsapp_id ?? 'default');
       for (const ts of [r.insist1_sent_at, r.insist2_sent_at]) {
         const ms = ts ? Date.parse(ts) : 0;
-        if (Number.isFinite(ms) && ms > lastInsistSentMs) lastInsistSentMs = ms;
+        if (Number.isFinite(ms) && ms > (lastInsistSentMsByLine.get(lineKey) || 0)) {
+          lastInsistSentMsByLine.set(lineKey, ms);
+        }
       }
     }
 
+    const liveIndex = (db && activeFollowups.length > 25)
+      ? await fetchLiveActiveTicketIndex(env, config)
+      : { available: false, byId: new Map() };
+
+    const inspectedStatusByTicketId = new Map();
+    const handledInPassA = new Set();
+
+    async function handleTrackedClientReply(row, shift) {
+      summary.handedOff++;
+      summary.handedOffReplied++;
+      if (!dryRun) {
+        const isManualFlow = row.product_key === 'manual_seller_insist1' || row.product_key === 'manual_seller_followup';
+        const isManualOtherLine = isManualFlow && !(config.enabled_whatsapp_ids || [4]).includes(Number(row.whatsapp_id));
+        let assignedUserId = row.assigned_user_id ?? null;
+        if (isManualOtherLine) {
+          const liveTicketRes = await zticket(env, `/tickets/${row.ticket_id}`).catch(() => null);
+          const liveTicket = liveTicketRes?.ok ? liveTicketRes.result : null;
+          if (liveTicket && config.bot_queue_id && Number(liveTicket.queueId) === Number(config.bot_queue_id)) {
+            const handed = await handoffToSales(env, row.ticket_id, config, shift);
+            assignedUserId = handed.assignedUserId;
+          } else if (liveTicket?.userId != null) {
+            assignedUserId = Number(liveTicket.userId);
+          }
+        } else {
+          const handed = await handoffToSales(env, row.ticket_id, config, shift);
+          assignedUserId = handed.assignedUserId;
+        }
+        if (db) {
+          await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+            method: 'PATCH',
+            body: { state: 'handed_off', assigned_user_id: assignedUserId, handoff_reason: 'lead_replied', next_action_at: null, updated_at: nowIso },
+          });
+        }
+      }
+    }
+
+    async function handleTrackedHumanIntervened(row) {
+      if (!dryRun && db) {
+        await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
+          method: 'PATCH',
+          body: { state: 'skipped_manual', handoff_reason: 'human_intervened', next_action_at: null, updated_at: nowIso },
+        });
+      }
+    }
+
+    const passACandidates = [];
     for (const row of activeFollowups) {
+      const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
+      const isAutoCloseRow = row.state === 'insist2_sent' || (row.state === 'welcomed' && row.product_key === 'generic_greeting');
+      const isAutoCloseDue = isAutoCloseRow && nowMs >= dueMs;
+
+      if (!liveIndex.available || isAutoCloseDue) {
+        passACandidates.push({ row, dueMs, isAutoCloseRow });
+        continue;
+      }
+
+      const liveTicket = liveIndex.byId.get(row.ticket_id);
+      if (liveTicket) {
+        const hasUnread = Number(liveTicket.unreadMessages || 0) > 0;
+        const isPending = liveTicket.status === 'pending';
+        const movedToOtherUser =
+          row.state === 'welcomed' &&
+          row.product_key !== 'manual_seller_followup' &&
+          liveTicket.userId != null &&
+          Number(liveTicket.userId) !== Number(config.bot_user_id);
+        const ticketUpdatedMs = Date.parse(liveTicket.updatedAt || '');
+        const rowUpdatedMs = Date.parse(row.updated_at || '');
+        const hasNewerActivity =
+          Number.isFinite(ticketUpdatedMs) &&
+          (!Number.isFinite(rowUpdatedMs) || ticketUpdatedMs > rowUpdatedMs + 5000);
+
+        if (hasUnread || isPending || movedToOtherUser || hasNewerActivity) {
+          passACandidates.push({ row, dueMs, isAutoCloseRow });
+        }
+      }
+    }
+
+    await runWithConcurrency(passACandidates, 5, async ({ row, dueMs, isAutoCloseRow }) => {
       try {
         const msgRes = await zticket(env, `/tickets/${row.ticket_id}/messages`);
-        if (!msgRes.ok) continue;
+        if (!msgRes.ok) return;
         const messages = msgRes.result?.messages || [];
         const refSinceMs = Date.parse(row.insist2_sent_at || row.insist1_sent_at || row.welcome_sent_at || row.created_at);
         const live = inspectTrackedConversation({
@@ -668,52 +863,22 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           botMessageIds: row.bot_message_ids || [],
           sinceMs: refSinceMs,
         });
+        inspectedStatusByTicketId.set(row.ticket_id, live.status);
 
         const shift = resolveShift(nowMs, config, usersList);
         if (live.status === 'client_replied') {
-          summary.handedOff++;
-          summary.handedOffReplied++;
-          if (!dryRun) {
-            const isManualFlow = row.product_key === 'manual_seller_insist1' || row.product_key === 'manual_seller_followup';
-            const isManualOtherLine = isManualFlow && !(config.enabled_whatsapp_ids || [4]).includes(Number(row.whatsapp_id));
-            let assignedUserId = row.assigned_user_id ?? null;
-            if (isManualOtherLine) {
-              // On non-bot lines ZTicket already reopens the ticket in Ventas; only route if stuck in bot_queue_id
-              const liveTicketRes = await zticket(env, `/tickets/${row.ticket_id}`).catch(() => null);
-              const liveTicket = liveTicketRes?.ok ? liveTicketRes.result : null;
-              if (liveTicket && config.bot_queue_id && Number(liveTicket.queueId) === Number(config.bot_queue_id)) {
-                const handed = await handoffToSales(env, row.ticket_id, config, shift);
-                assignedUserId = handed.assignedUserId;
-              } else if (liveTicket?.userId != null) {
-                assignedUserId = Number(liveTicket.userId);
-              }
-            } else {
-              const handed = await handoffToSales(env, row.ticket_id, config, shift);
-              assignedUserId = handed.assignedUserId;
-            }
-            if (db) {
-              await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
-                method: 'PATCH',
-                body: { state: 'handed_off', assigned_user_id: assignedUserId, handoff_reason: 'lead_replied', next_action_at: null, updated_at: nowIso },
-              });
-            }
-          }
-          continue;
+          handledInPassA.add(row.ticket_id);
+          await handleTrackedClientReply(row, shift);
+          return;
         }
         if (live.status === 'human_intervened') {
-          if (!dryRun && db) {
-            await db(`zticket_lead_automation?ticket_id=eq.${encodeURIComponent(row.ticket_id)}`, {
-              method: 'PATCH',
-              body: { state: 'skipped_manual', handoff_reason: 'human_intervened', next_action_at: null, updated_at: nowIso },
-            });
-          }
-          continue;
+          handledInPassA.add(row.ticket_id);
+          await handleTrackedHumanIntervened(row);
+          return;
         }
 
-        const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
-        if (nowMs < dueMs) continue;
-
-        if (row.state === 'insist2_sent' || (row.state === 'welcomed' && row.product_key === 'generic_greeting')) {
+        if (nowMs >= dueMs && isAutoCloseRow) {
+          handledInPassA.add(row.ticket_id);
           summary.autoClosed++;
           if (!dryRun) {
             await patchTicketSafe(env, row.ticket_id, { status: 'closed' });
@@ -730,32 +895,59 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
               });
             }
           }
-        } else if (row.state === 'welcomed' || row.state === 'insist1_sent') {
-          if (!isInsistBusinessHours(nowMs, config)) continue;
-          dueInsistQueue.push({ row, dueMs, shift });
         }
       } catch (err) {
         summary.errors++;
         summary.decisions.push({ numericId: row.numeric_id, action: 'followup_error', error: err.message });
       }
+    });
+
+    if (isInsistBusinessHours(nowMs, config)) {
+      const shiftNow = resolveShift(nowMs, config, usersList);
+      for (const row of activeFollowups) {
+        if (handledInPassA.has(row.ticket_id)) continue;
+        if (row.state !== 'welcomed' && row.state !== 'insist1_sent') continue;
+        if (row.state === 'welcomed' && row.product_key === 'generic_greeting') continue;
+        const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
+        if (nowMs < dueMs) continue;
+        dueInsistQueue.push({ row, dueMs, shift: shiftNow, priority: getInsistPriority(row) });
+      }
     }
 
-    // Pass B: Serialized FIFO insistence queue — enforces global cooldown (insist_min_spacing_seconds)
-    // and per-cycle cap (insist_max_per_cycle, default 1 per 2-min cron) so insistencias queue cleanly one by one.
-    dueInsistQueue.sort((a, b) => (a.dueMs - b.dueMs) || (Number(a.row.numeric_id) - Number(b.row.numeric_id)));
+    // Pass B: Per-line prioritized insistence queue.
+    // Anti-spam cooldown (insist_min_spacing_seconds) and per-cycle cap (insist_max_per_cycle) apply PER WhatsApp line
+    // so separate phone numbers don't block each other, with a small inter-line stagger (insist_inter_line_delay_ms).
+    dueInsistQueue.sort(
+      (a, b) =>
+        (a.priority - b.priority) ||
+        (a.dueMs - b.dueMs) ||
+        (Number(a.row.numeric_id) - Number(b.row.numeric_id))
+    );
     const minSpacingMs = Math.max(15, Number(config.insist_min_spacing_seconds ?? 60)) * 1000;
-    const maxPerCycle = Math.max(1, Number(config.insist_max_per_cycle ?? 1));
-    let insistSentThisCycle = 0;
+    const maxPerLinePerCycle = Math.max(1, Number(config.insist_max_per_cycle ?? 1));
+    const maxTotalPerCycle = Math.max(maxPerLinePerCycle, Number(config.insist_max_total_per_cycle ?? 8));
+    const interLineDelayMs = Math.max(0, Number(config.insist_inter_line_delay_ms ?? 3000));
+    const sentByLineThisCycle = new Map();
+    let totalInsistSentThisCycle = 0;
 
     for (const item of dueInsistQueue) {
       const { row, shift } = item;
+      const lineKey = String(row.whatsapp_id ?? 'default');
       const currentMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
-      const elapsedSinceLast = lastInsistSentMs ? (currentMs - lastInsistSentMs) : Infinity;
-      if (insistSentThisCycle >= maxPerCycle || elapsedSinceLast < minSpacingMs) {
+      const sentOnLine = sentByLineThisCycle.get(lineKey) || 0;
+      const lastSentOnLine = lastInsistSentMsByLine.get(lineKey) || 0;
+      const elapsedSinceLastOnLine = lastSentOnLine ? (currentMs - lastSentOnLine) : Infinity;
+
+      if (
+        sentOnLine >= maxPerLinePerCycle ||
+        totalInsistSentThisCycle >= maxTotalPerCycle ||
+        elapsedSinceLastOnLine < minSpacingMs
+      ) {
         summary.insistQueued++;
         summary.decisions.push({
           numericId: row.numeric_id,
           contact: row.contact_name,
+          line: row.line_name || lineKey,
           action: 'insist_queued',
           pendingStage: row.state === 'welcomed' ? 'insist1' : 'insist2',
         });
@@ -763,6 +955,32 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
       }
 
       try {
+        // Pre-send safety check: always verify latest messages right before sending if Pass A didn't already check this ticket
+        if (!inspectedStatusByTicketId.has(row.ticket_id)) {
+          const msgRes = await zticket(env, `/tickets/${row.ticket_id}/messages`);
+          if (!msgRes.ok) continue;
+          const messages = msgRes.result?.messages || [];
+          const refSinceMs = Date.parse(row.insist2_sent_at || row.insist1_sent_at || row.welcome_sent_at || row.created_at);
+          const live = inspectTrackedConversation({
+            messages,
+            botMessageIds: row.bot_message_ids || [],
+            sinceMs: refSinceMs,
+          });
+          inspectedStatusByTicketId.set(row.ticket_id, live.status);
+          if (live.status === 'client_replied') {
+            await handleTrackedClientReply(row, shift);
+            continue;
+          }
+          if (live.status === 'human_intervened') {
+            await handleTrackedHumanIntervened(row);
+            continue;
+          }
+        }
+
+        if (totalInsistSentThisCycle > 0 && interLineDelayMs > 0) {
+          await sleep(interLineDelayMs);
+        }
+
         const rule = rulesById.get(row.rule_id) || null;
         const sentAtMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
         const sentAtIso = new Date(sentAtMs).toISOString();
@@ -776,8 +994,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           });
           const next2 = nextInsistWindow(sentAtMs + Number(config.insist2_delay_hours) * 3600000, config, row.numeric_id);
           summary.insist1Sent++;
-          insistSentThisCycle++;
-          lastInsistSentMs = sentAtMs;
+          sentByLineThisCycle.set(lineKey, sentOnLine + 1);
+          totalInsistSentThisCycle++;
+          lastInsistSentMsByLine.set(lineKey, sentAtMs);
           if (!dryRun) {
             const sent = await sendMessageWithAck(env, row.ticket_id, {
               body: text,
@@ -806,8 +1025,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           const i2 = buildInsist2Message({ rule, numericId: row.numeric_id, quickMessages: qm.items, manualMode: isManual });
           const closeAt = sentAtMs + Number(config.auto_close_delay_hours) * 3600000;
           summary.insist2Sent++;
-          insistSentThisCycle++;
-          lastInsistSentMs = sentAtMs;
+          sentByLineThisCycle.set(lineKey, sentOnLine + 1);
+          totalInsistSentThisCycle++;
+          lastInsistSentMsByLine.set(lineKey, sentAtMs);
           if (!dryRun) {
             const sent = await sendMessageWithAck(env, row.ticket_id, {
               body: i2.body,
@@ -850,6 +1070,14 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         maxPagesPerStatus: 2,
         maxItems: 35,
       });
+
+      if (db) {
+        const missingManualIds = recentManualCandidates
+          .map(t => t.id)
+          .filter(id => !trackedById.has(id));
+        const historicalManual = await dbFetchByTicketIds(db, missingManualIds);
+        for (const r of historicalManual) trackedById.set(r.ticket_id, r);
+      }
 
       for (const ticket of recentManualCandidates) {
         const existing = trackedById.get(ticket.id);
