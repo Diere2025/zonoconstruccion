@@ -30,13 +30,14 @@ async function paymentDetail(db:SupabaseClient,supplierId:string,paymentId:strin
  if(!current)throw new OperationError('Este pago ya no está disponible.',404);
  const {amount,currency,created_at,cash_transaction_id,signature,allocations}=current;
  const documentIds=allocations.map(a=>a.purchase_id);
- const [movement,documents,opening]=await Promise.all([
-  cash_transaction_id?db.from('cash_transactions').select('id,type,movement_code,concept,notes,financial_accounts(name),financial_operations!cash_transactions_operation_id_fkey(detail)')
+ const [movement,documents,opening,paymentMeta]=await Promise.all([
+  cash_transaction_id?db.from('cash_transactions').select('id,type,amount,currency,movement_code,concept,notes,financial_accounts(name),financial_operations!cash_transactions_operation_id_fkey(detail)')
    .eq('id',cash_transaction_id).maybeSingle():Promise.resolve({data:null,error:null}),
   documentIds.length?db.from('supplier_purchases').select('id,invoice_number,document_type')
    .eq('supplier_id',supplierId).in('id',documentIds):Promise.resolve({data:[],error:null}),
   all<{target_key:string;amount:number|string}>(db.from('supplier_opening_applications').select('target_key,amount')
    .eq('supplier_id',supplierId).eq('source_key',sourceKey).order('target_key')),
+  db.from('supplier_payments').select('source_amount,source_currency,exchange_rate,exchange_rate_source').eq('id',paymentId).maybeSingle(),
  ]);
  for(const result of [movement,documents])if(result.error)throw result.error;
  const parts=opening.length?await all<{item_key:string;reference:string}>(db.from('supplier_opening_parts').select('item_key,reference')
@@ -72,6 +73,12 @@ async function paymentDetail(db:SupabaseClient,supplierId:string,paymentId:strin
  return {
   code:movement.data?movementCode(movement.data):'PAG-'+paymentId.toUpperCase(),
   amount,currency,date:created_at,signature,included:scope.data?.included===true,movementId:movement.data?.id,
+  movementAmount:movement.data?.amount??null,
+  movementCurrency:movement.data?.currency??null,
+  sourceAmount:paymentMeta?.data?.source_amount??null,
+  sourceCurrency:paymentMeta?.data?.source_currency??null,
+  exchangeRate:paymentMeta?.data?.exchange_rate??null,
+  exchangeRateSource:paymentMeta?.data?.exchange_rate_source??null,
   automaticApplication:operationDetail?.supplier_allocation_mode==='oldest_first',
   bankLinked:operationDetail?.supplier_link_source==='bank_classification',
   concept:movement.data?.concept,

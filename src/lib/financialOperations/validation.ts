@@ -34,11 +34,22 @@ export function validateOperation(input: unknown): asserts input is OperationInp
   for (const [key,value] of Object.entries(p.detail)) {
     // Bank captures persist this boolean alongside the editable reference.
     if (key === 'automatic' && typeof value === 'boolean') continue;
-    if (!['period','payroll_kind','beneficiary','reference','organism','supplier_kind','supplier_name','supplier_allocation_mode'].includes(key) || typeof value !== 'string' || value.length > 240) throw new OperationError('Detalle específico inválido.');
+    if (!['period','payroll_kind','beneficiary','reference','organism','supplier_kind','supplier_name','supplier_allocation_mode','supplier_credit_currency','exchange_rate','exchange_rate_source'].includes(key) || typeof value !== 'string' || value.length > 240) throw new OperationError('Detalle específico inválido.');
   }
   if (p.operation_type === 'internal_transfer' && (!isUuid(p.destination_account_id) || p.destination_account_id === p.account_id)) throw new OperationError('Elegí dos cuentas distintas.');
   if (p.detail.supplier_kind && (p.operation_type !== 'supplier_payment' || !['registered','eventual'].includes(p.detail.supplier_kind))) throw new OperationError('Variante de proveedor inválida.');
   if(p.detail.supplier_allocation_mode&&(p.operation_type!=='supplier_payment'||p.detail.supplier_kind==='eventual'||!['oldest_first','documents'].includes(p.detail.supplier_allocation_mode)))throw new OperationError('Forma de aplicar el pago a proveedor inválida.');
+  if (p.detail.supplier_credit_currency && (p.operation_type !== 'supplier_payment' || p.detail.supplier_kind === 'eventual' || !['ARS','USD'].includes(p.detail.supplier_credit_currency))) throw new OperationError('Moneda de acreditación del proveedor inválida.');
+  if (p.detail.exchange_rate_source && (p.operation_type !== 'supplier_payment' || p.detail.supplier_kind === 'eventual')) throw new OperationError('Fuente de cotización inválida.');
+  let creditLimitCents = amount;
+  if (p.detail.exchange_rate !== undefined && p.detail.exchange_rate !== '') {
+    if (p.operation_type !== 'supplier_payment' || p.detail.supplier_kind === 'eventual') throw new OperationError('Cotización incompatible con la operación.');
+    if (!/^\d+(?:\.\d{1,4})?$/.test(p.detail.exchange_rate) || Number(p.detail.exchange_rate) <= 0 || Number(p.detail.exchange_rate) >= 1e9) throw new OperationError('Indicá una cotización válida (positiva, hasta 4 decimales).');
+    creditLimitCents = Math.round((Number(p.amount) / Number(p.detail.exchange_rate)) * 100);
+    if (creditLimitCents <= 0) throw new OperationError('El importe convertido en USD debe ser mayor a cero.');
+  } else if (p.detail.supplier_credit_currency === 'USD') {
+    throw new OperationError('Indicá la cotización para convertir el pago en ARS a USD.');
+  }
   if (p.operation_type === 'supplier_payment') {
     if (p.detail.supplier_kind === 'eventual') {
       if (p.supplier_id || (p.allocations?.length || 0) > 0) throw new OperationError('La compra eventual no lleva proveedor registrado ni imputaciones.');
@@ -58,7 +69,7 @@ export function validateOperation(input: unknown): asserts input is OperationInp
   if (allocations.length > 100 || new Set(allocations.map(row=>row.purchase_id)).size !== allocations.length) throw new OperationError('No repitas documentos.');
   let allocated = 0;
   for (const row of allocations) { if (!isUuid(row.purchase_id)) throw new OperationError('Documento inválido.'); allocated += moneyValue(row.amount); }
-  if (allocated > amount) throw new OperationError('Las imputaciones superan el pago.');
+  if (allocated > creditLimitCents) throw new OperationError('Las imputaciones superan el pago.');
   if (allocations.length && p.operation_type !== 'supplier_payment') throw new OperationError('Las imputaciones corresponden a pagos de proveedor.');
   if (p.voucher_ids !== undefined && (!Array.isArray(p.voucher_ids) || p.voucher_ids.length > 20 || p.voucher_ids.some(id=>!isUuid(id)))) throw new OperationError('Comprobantes inválidos.');
 }

@@ -291,3 +291,12 @@ test('eventual personnel concepts map to payroll_payment and retain their catalo
  assert.equal(types.inferOperationType({category:'Eventuales',type:'egreso'}),'payroll_payment');
  assert.equal(types.inferOperationType({category:'Eventuales',type:'egreso',financial_operations:{operation_type:'general'}}),'general');
 });
+
+test('supplier payment ARS to USD conversion validates exchange rate and caps allocations against converted USD amount',()=>{
+ const usdPay={...base,operation_type:'supplier_payment',supplier_id:id(3),amount:'165500.00',detail:{supplier_allocation_mode:'documents',supplier_credit_currency:'USD',exchange_rate:'1655',exchange_rate_source:'BNA Venta'}};
+ validation.validateOperation({...usdPay,allocations:[{purchase_id:id(4),amount:'100.00'}]});
+ assert.throws(()=>validation.validateOperation({...usdPay,allocations:[{purchase_id:id(4),amount:'100.01'}]}),/superan el pago/);
+ assert.throws(()=>validation.validateOperation({...usdPay,detail:{supplier_credit_currency:'USD'}}),/cotización/);
+ assert.throws(()=>validation.validateOperation({...usdPay,detail:{supplier_credit_currency:'USD',exchange_rate:'0'}}),/cotización válida/);
+ assert.throws(()=>validation.validateOperation({...usdPay,detail:{supplier_credit_currency:'EUR',exchange_rate:'1655'}}),/Moneda de acreditación/);
+});

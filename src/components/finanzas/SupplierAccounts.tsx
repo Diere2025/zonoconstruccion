@@ -87,7 +87,7 @@ export default function SupplierAccounts() {
   const [choice, setChoice] = useState<LedgerEntry | null>(null);
   const [choiceNotes, setChoiceNotes] = useState('');
   const [page, setPage] = useState(0);
-  const [paying,setPaying]=useState<{supplierId:string;purchaseId?:string;amount?:string;currency?:string}|null>(null);
+  const [paying,setPaying]=useState<{supplierId:string;purchaseId?:string;amount?:string;currency?:string;creditCurrency?:'ARS'|'USD'}|null>(null);
   const [viewingPayment,setViewingPayment]=useState<{id:string;code:string}|null>(null);
   const [revision,setRevision]=useState(0);
   const [scrapPending,setScrapPending]=useState<PendingScrapItem[]>([]);
@@ -261,7 +261,7 @@ export default function SupplierAccounts() {
         {ledgerLoading&&!detail ? <p className="p-6 text-sm text-slate-500">Cargando…</p> : !detail ? <p role="alert" className="p-3 text-sm text-rose-700">{ledgerError}</p> : <>
           <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-bold">{selected?.name}</h4>
             <div className="flex flex-wrap items-center gap-2">
-              {supplierExtensionsEnabled&&<button type="button" disabled={!detail.start} onClick={()=>setPaying({supplierId})} className="rounded-lg bg-brand-600 px-3 py-2 text-sm text-white disabled:opacity-50">Registrar pago al proveedor</button>}
+              {supplierExtensionsEnabled&&<button type="button" disabled={!detail.start} onClick={()=>setPaying({supplierId,creditCurrency:(detail.balance_usd>0&&detail.balance_ars<=0)||currency==='USD'?'USD':undefined})} className="rounded-lg bg-brand-600 px-3 py-2 text-sm text-white disabled:opacity-50">Registrar pago al proveedor</button>}
               <details className="relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))e.currentTarget.open=false;}}>
                 <summary className="cursor-pointer rounded-lg border px-3 py-2 text-sm">Más acciones</summary>
                 <div className="absolute right-0 z-10 mt-1 min-w-52 rounded-lg border bg-white p-1 text-sm shadow-lg">
@@ -377,11 +377,11 @@ export default function SupplierAccounts() {
           </>}
           </div>
           {paying&&<OperationEditor key={paying.supplierId+':'+(paying.purchaseId||'advance')} kind="supplier_payment" initialSupplierId={paying.supplierId}
-            initialPurchaseId={paying.purchaseId} initialAmount={paying.amount} initialCurrency={paying.currency} onClose={()=>setPaying(null)}
+            initialPurchaseId={paying.purchaseId} initialAmount={paying.amount} initialCurrency={paying.currency} initialCreditCurrency={paying.creditCurrency} onClose={()=>setPaying(null)}
             onSaved={()=>{setPaying(null);void refreshSupplier(paying.supplierId).catch(e=>setError(e.message));}}/>}
         </>}
       </div>}
     {viewingPayment&&<SupplierPaymentDetail key={viewingPayment.id} supplierId={supplierId} paymentId={viewingPayment.id}
-      code={viewingPayment.code} onClose={()=>setViewingPayment(null)} onChanged={()=>refreshSupplier(supplierId)}/>}
+      code={viewingPayment.code} suppliers={suppliers.map(s=>({id:s.id,name:s.name}))} onClose={()=>setViewingPayment(null)} onChanged={()=>refreshSupplier(supplierId)}/>}
   </section>;
 }

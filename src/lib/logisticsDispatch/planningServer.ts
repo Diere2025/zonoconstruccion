@@ -62,7 +62,13 @@ export async function savePlanning(db:any,actor:string,body:any){
  if(!body.dispatchId&&!/^[0-9a-f-]{36}$/i.test(body.requestKey||''))throw error('Falta la identificación de la solicitud.');
  const floor=body.dispatchId||sourceCode?0:prefetchedFloor;
  const payload={dispatchId:body.dispatchId||null,version:body.version,requestKey:body.requestKey,sourceCode,planned,actual,status,tariffSnapshot,estimate,legacy};
- body.sendToAdministration=status==='completed'&&old?.status!=='in_progress'&&!old?.planned?.historicalImport;let taskArgs:any={};
+ let hasTerms=false;
+ if(status==='completed'&&body.dispatchId&&old?.status==='in_progress'){
+  const termCheck=await db.from('logistics_freight_settlement_terms').select('dispatch_id').eq('dispatch_id',body.dispatchId).maybeSingle();
+  if(termCheck.error)throw termCheck.error;
+  hasTerms=Boolean(termCheck.data);
+ }
+ body.sendToAdministration=status==='completed'&&!hasTerms&&!old?.planned?.historicalImport;let taskArgs:any={};
  if(body.sendToAdministration){const row={dispatch_id:body.dispatchId,status,planned,actual,tariff_snapshot:tariffSnapshot,logistics_dispatches:{code:old?((await db.from('logistics_dispatches').select('code').eq('id',body.dispatchId).single()).data?.code):sourceCode,carrier_name:carrier.name}};try{const fee=approveLiquidation(row,{basis:planned.agreedAmount!==null?'agreed':'calculated',base:planned.agreedAmount,additions:[],notes:actual.notes});taskArgs={p_fee:fee,p_summary:closureMessage(row,fee)};}catch(e:any){if(!/datos tarifarios pendientes|importe positivo/.test(e.message))throw e;body.sendToAdministration=false;}}
  const command=body.sendToAdministration?'save_logistics_plan_with_payment_task':['in_progress','completed'].includes(status)&&!old?.planned?.historicalImport?'save_logistics_plan_with_review_task':'save_logistics_dispatch_plan';
  const result=await db.rpc(command,{p_actor:actor,p_payload:payload,p_floor:floor,...taskArgs});if(result.error)throw error(result.error.message,result.error.code==='40001'?409:400);return result.data;

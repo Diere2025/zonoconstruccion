@@ -361,6 +361,46 @@ export async function POST(request: Request) {
       }
 
       return NextResponse.json({ ...(typeof data === 'object' && data ? data : { id: body.id }), sheetSynced, sheetSyncWarning });
+    } else if (body.action === 'splitPayment') {
+      if (!isUuid(body.cashTransactionId) || typeof body.reason !== 'string' || body.reason.trim().length < 3 || body.reason.length > 2000
+        || !Array.isArray(body.splits) || body.splits.length < 1 || body.splits.length > 20) {
+        return failure(new Error('Datos de desglose inválidos.'), 400);
+      }
+      const normalizedSplits = [];
+      for (const line of body.splits) {
+        if (!line || !isUuid(line.supplierId)) return failure(new Error('Elegí un proveedor válido en cada línea del desglose.'), 400);
+        const sourceAmount = Number(line.sourceAmount);
+        if (!Number.isFinite(sourceAmount) || sourceAmount <= 0) return failure(new Error('Cada línea del desglose debe tener un importe positivo.'), 400);
+        const creditCurrency = line.creditCurrency === 'USD' ? 'USD' : 'ARS';
+        let exchangeRate: string | undefined;
+        let creditAmount: string | undefined;
+        if (creditCurrency === 'USD') {
+          const fx = Number(line.exchangeRate);
+          if (!Number.isFinite(fx) || fx <= 0 || fx >= 1e9) return failure(new Error('Indicá una cotización válida para las líneas en USD.'), 400);
+          exchangeRate = fx.toFixed(4).replace(/\.?0+$/, '');
+          if (line.creditAmount !== undefined && line.creditAmount !== null && line.creditAmount !== '') {
+            const usd = Number(line.creditAmount);
+            if (!Number.isFinite(usd) || usd <= 0) return failure(new Error('Importe USD inválido.'), 400);
+            creditAmount = usd.toFixed(2);
+          }
+        }
+        normalizedSplits.push({
+          supplier_id: line.supplierId,
+          source_amount: sourceAmount.toFixed(2),
+          credit_currency: creditCurrency,
+          ...(exchangeRate ? { exchange_rate: exchangeRate, exchange_rate_source: String(line.exchangeRateSource || 'BNA Venta').slice(0, 80) } : {}),
+          ...(creditAmount ? { credit_amount: creditAmount } : {}),
+          ...(typeof line.notes === 'string' && line.notes.trim() ? { notes: line.notes.trim().slice(0, 240) } : {}),
+        });
+      }
+      const { data, error } = await db.rpc('split_supplier_payment_imputations', {
+        p_actor: user.id,
+        p_cash_transaction_id: body.cashTransactionId,
+        p_splits: normalizedSplits,
+        p_reason: body.reason.trim(),
+      });
+      if (error) throw error;
+      return NextResponse.json({ ok: true, result: data });
     } else return failure(new Error('Operación inválida.'), 400);
     return NextResponse.json({ ok: true });
   } catch (error) { return failure(error,(error as {status?:number})?.status===400?400:500); }

@@ -135,6 +135,25 @@ const documentId=n=>'10000000-0000-0000-0000-'+String(n).padStart(12,'0');
   assert.equal(settingsWrites[0].value.inactivity_months,9);
   assert.equal(settingsWrites[1].table,'supplier_account_visibility_overrides');
   assert.equal(settingsWrites[1].value.visibility,'hidden');
+  let splitRpc;
+  db.rpc = async (name, values) => { splitRpc = { name, values }; return { data: { created_payment_ids: [documentId(99)] }, error: null }; };
+  const splitBody = {
+    action: 'splitPayment',
+    supplierId,
+    cashTransactionId: documentId(50),
+    reason: 'Desglose ARS y USD',
+    splits: [
+      { supplierId, sourceAmount: 50000, creditCurrency: 'ARS' },
+      { supplierId: documentId(2), sourceAmount: 165500, creditCurrency: 'USD', exchangeRate: 1655, exchangeRateSource: 'BNA Venta' }
+    ]
+  };
+  assert.equal((await api.POST(request(splitBody))).status, 200);
+  assert.equal(splitRpc.name, 'split_supplier_payment_imputations');
+  assert.equal(splitRpc.values.p_splits.length, 2);
+  assert.equal(splitRpc.values.p_splits[1].credit_currency, 'USD');
+  assert.equal(splitRpc.values.p_splits[1].exchange_rate, '1655');
+  assert.equal((await api.POST(request({ ...splitBody, reason: 'ok' }))).status, 400);
+  assert.equal((await api.POST(request({ ...splitBody, splits: [{ supplierId, sourceAmount: 100, creditCurrency: 'USD', exchangeRate: 0 }] }))).status, 400);
   console.log('Multi-order API payload, duplicate selection and legacy clients: OK');
   console.log('Supplier account API authentication, invalid openings and document ownership: OK');
 })().catch(e => { console.error(e); process.exitCode = 1; });

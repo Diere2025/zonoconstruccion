@@ -25,7 +25,7 @@ import {needsSupplierVoucher} from '@/lib/financialOperations/voucherStatus';
 import type {SupplierOption} from '@/lib/financialOperations/supplierFrequency';
 import { treasuryToday } from '@/lib/treasuryTransactionTime';
 import type { FinancialConcept } from '@/lib/financialConcepts';
-import { fieldClass,PersonnelFields,SupplierFields,TaxFields,type EmployeeOption,type PurchaseOption } from './OperationFields';
+import { fieldClass,PersonnelFields,SupplierFields,SupplierUsdConversionBox,TaxFields,type EmployeeOption,type PurchaseOption } from './OperationFields';
 import {defaultCashAccount} from '@/lib/financialOperations/cashDefaults';
 import OperationHelp from './OperationHelp';
 import {isSpecialType} from '@/lib/financialOperations/specialized';
@@ -73,7 +73,7 @@ function RegisteredApplications({reference}:{reference:MovementReference}) {
    {!payment&&!other.length&&<p>Sin vínculos registrados.</p>}
  </section>;
 }
-type Props={initialPayroll?:{employeeId:string;period:string};initialSupplierId?:string;initialPurchaseId?:string;initialAmount?:string;initialCurrency?:string;inline?:boolean;compact?:boolean;onMoreOperations?:()=>void;operationId?:string;initialAction?:string;initialResourceId?:string;linkedTransactionId?:string;kind:OperationType;payrollKind?:string;transactionId?:string;sourceAccountId?:string;duplicate?:boolean;linkSupplier?:boolean;mode?:'save'|'link';onClose:()=>void;onSaved:()=>void;requestOverride?:typeof request;preview?:boolean;realDataPreview?:boolean;readOnly?:boolean};
+type Props={initialPayroll?:{employeeId:string;period:string};initialSupplierId?:string;initialPurchaseId?:string;initialAmount?:string;initialCurrency?:string;initialCreditCurrency?:'ARS'|'USD';inline?:boolean;compact?:boolean;onMoreOperations?:()=>void;operationId?:string;initialAction?:string;initialResourceId?:string;linkedTransactionId?:string;kind:OperationType;payrollKind?:string;transactionId?:string;sourceAccountId?:string;duplicate?:boolean;linkSupplier?:boolean;mode?:'save'|'link';onClose:()=>void;onSaved:()=>void;requestOverride?:typeof request;preview?:boolean;realDataPreview?:boolean;readOnly?:boolean};
 function defaults(kind:OperationType,payrollKind?:string):OperationInput {
  return {operation_type:kind,effective_date:treasuryToday(),account_id:'',direction:kind==='customer_collection'?'ingreso':'egreso',amount:'',payment_method_id:'',concept:'',
   category:kind==='supplier_payment'?'Proveedores':kind==='customer_collection'?'Cobranza':kind==='payroll_payment'?'Sueldos':kind==='tax_payment'?'Impuestos':kind==='internal_transfer'?'Movimiento de cuentas':kind==='operating_expense'?'Gastos Operativos':'',
@@ -83,7 +83,7 @@ export default function OperationEditor(props:Props){
  if(isSpecialType(props.kind))return <SpecialOperationEditor {...props} kind={props.kind}/>;
  return <CoreEditor {...props}/>;
 }
-function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialAmount,initialCurrency,inline=false,compact=false,onMoreOperations,kind,payrollKind,transactionId,sourceAccountId,duplicate=false,linkSupplier=false,mode:initialMode='save',onClose,onSaved,requestOverride,preview=false,realDataPreview=false,readOnly=false}:Props) {
+function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialAmount,initialCurrency,initialCreditCurrency,inline=false,compact=false,onMoreOperations,kind,payrollKind,transactionId,sourceAccountId,duplicate=false,linkSupplier=false,mode:initialMode='save',onClose,onSaved,requestOverride,preview=false,realDataPreview=false,readOnly=false}:Props) {
  const api=requestOverride || request;
  const [supplierApplication,setSupplierApplication]=useState(linkSupplier);
  const [supplierDraft,setSupplierDraft]=useState<OperationInput|null>(null);
@@ -103,6 +103,20 @@ function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialA
  const [supplierPurchases,setSupplierPurchases]=useState<Record<string,PurchaseOption[]>>({});
  const [loadedRouteSheets,setLoadedRouteSheets]=useState<Array<{id:string;run_number:number;delivery_date:string}>|null>(null);
  const [recentConceptIds,setRecentConceptIds]=useState<string[]>([]);
+ const [bnaLoading,setBnaLoading]=useState(false),[bnaError,setBnaError]=useState(''),[bnaSource,setBnaSource]=useState('BNA Venta');
+ const fetchBnaRate=useCallback(async()=>{
+  if(preview)return;
+  setBnaLoading(true);setBnaError('');
+  try{
+   const data=await api('/api/admin/exchange-rate');
+   if(data?.venta){
+    setBnaSource(data.source||'BNA Venta');
+    setValue(v=>({...v,detail:{...v.detail,supplier_credit_currency:'USD',exchange_rate:String(data.venta),exchange_rate_source:data.source||'BNA Venta'}}));
+   }
+  }catch(e){
+   setBnaError(e instanceof Error?e.message:'No se pudo consultar BNA Venta. Ingresá la cotización manualmente.');
+  }finally{setBnaLoading(false);}
+ },[api,preview]);
  useEffect(()=>{setRecentConceptIds(readRecentConcepts());},[]);
  const dialog=useRef<HTMLDivElement>(null);
  const [managingPeople,setManagingPeople]=useState(false);
@@ -158,7 +172,9 @@ function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialA
     } else {
       const available=h.financialAccounts.filter((a:Account)=>a.is_active&&!a.is_custody);
       const account=defaultCashAccount(initialCurrency?available.filter((a:Account)=>a.currency===initialCurrency):available);
-      setValue(v=>({...v,account_id:account?.id || '',...(v.employee_id?{person_id:h.employees.find((e:EmployeeOption)=>e.id===v.employee_id)?.person_id}:{}),...(kind==='internal_transfer'?transferDefaults(available,sourceAccountId):{})}));
+      const shouldConvertUsd=kind==='supplier_payment'&&initialCreditCurrency==='USD'&&account?.currency==='ARS';
+      setValue(v=>({...v,account_id:account?.id || '',...(shouldConvertUsd?{detail:{...v.detail,supplier_credit_currency:'USD',exchange_rate_source:'BNA Venta'}}:{}),...(v.employee_id?{person_id:h.employees.find((e:EmployeeOption)=>e.id===v.employee_id)?.person_id}:{}),...(kind==='internal_transfer'?transferDefaults(available,sourceAccountId):{})}));
+      if(shouldConvertUsd)void fetchBnaRate();
     }
    }catch(e){if(active){setLoadFailed(true);setError(e instanceof Error?e.message:'No se pudo abrir el formulario.');}}
    finally{if(active)setLoading(false);}
@@ -185,14 +201,18 @@ function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialA
  },[api,helpers?.pendingPurchases,preview,supplierPurchases,value.operation_type,value.supplier_id]);
  const change=(patch:Partial<OperationInput>)=>{setError('');setSavedNotice('');setValue(v=>({...v,...patch}));};
  const account=helpers?.financialAccounts.find(a=>a.id===value.account_id);
+ const convertingSupplierUsd=value.operation_type==='supplier_payment'&&value.detail.supplier_kind!=='eventual'&&account?.currency==='ARS'&&value.detail.supplier_credit_currency==='USD';
+ const effectiveSupplierCurrency=convertingSupplierUsd?'USD':account?.currency;
+ const effectiveSupplierAmount=convertingSupplierUsd?(Number(value.amount)>0&&Number(value.detail.exchange_rate)>0?(Math.round((Number(value.amount)/Number(value.detail.exchange_rate))*100)/100).toFixed(2):''):undefined;
+ const exchangeRateControl=useMemo(()=>({loading:bnaLoading,error:bnaError,source:bnaSource,onRefresh:()=>void fetchBnaRate()}),[bnaLoading,bnaError,bnaSource,fetchBnaRate]);
  const isTransfer=value.operation_type==='internal_transfer';
  const isRefund=isCustomerRefundConcept(options?.concepts.find(c=>c.id===value.financial_concept_id));
  const purchases=useMemo(()=>{
   const fromSupplier=value.supplier_id?supplierPurchases[value.supplier_id]||[]:[];
   const merged=[...extraPurchases,...(helpers?.pendingPurchases || []),...fromSupplier];
   const seen=new Set<string>();
-  return merged.filter(p=>{if(seen.has(p.id)||p.currency!==account?.currency)return false;seen.add(p.id);return true;});
- },[account?.currency,extraPurchases,helpers?.pendingPurchases,supplierPurchases,value.supplier_id]);
+  return merged.filter(p=>{if(seen.has(p.id)||p.currency!==effectiveSupplierCurrency)return false;seen.add(p.id);return true;});
+ },[effectiveSupplierCurrency,extraPurchases,helpers?.pendingPurchases,supplierPurchases,value.supplier_id]);
  const compactConcepts=useMemo(()=>(options?.concepts||[]).filter(c=>c.movement_type!=='Mov. Financiero'&&c.category!=='Movimiento de cuentas'),[options?.concepts]);
  const modalConcepts=useMemo(()=>(options?.concepts||[]).filter(c=>value.operation_type==='general'||(options?.conceptTypes||[]).some(t=>t.financial_concept_id===c.id&&t.operation_type===value.operation_type)),[options?.concepts,options?.conceptTypes,value.operation_type]);
  const routeSheetOptions=helpers?.routeSheets?.length?helpers.routeSheets:(loadedRouteSheets||[]);
@@ -236,8 +256,8 @@ function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialA
    onSaved();
   }catch(e){setError(e instanceof Error?e.message:'No se pudo guardar.');}finally{setBusy(false);}
  }
- const additionalFields=helpers&&options?<>{compact&&value.operation_type==='supplier_payment'&&<>{!value.supplier_id&&<SupplierPicker suppliers={helpers.suppliers} value="" onChange={id=>change({supplier_id:id,allocations:[]})}/>}<p className="text-xs text-slate-500">El pago se aplica primero a la deuda más antigua; el excedente queda a cuenta.</p>{value.supplier_id&&<details className="rounded-lg border p-3"><summary className="cursor-pointer text-sm">Ver aplicación del pago</summary><div className="mt-3"><SupplierDocuments value={value} onChange={setValue} purchases={purchases.filter(p=>p.supplier_id===value.supplier_id)} currency={account?.currency} supplierName={helpers.suppliers.find(s=>s.id===value.supplier_id)?.name||'Proveedor'}/></div></details>}</>}
-    {!compact&&value.operation_type==='supplier_payment' && <SupplierFields value={value} onChange={setValue} suppliers={helpers.suppliers} purchases={purchases} currency={account?.currency} registeredOnly={supplierApplication}/>}
+ const additionalFields=helpers&&options?<>{compact&&value.operation_type==='supplier_payment'&&<>{!value.supplier_id&&<SupplierPicker suppliers={helpers.suppliers} value="" onChange={id=>change({supplier_id:id,allocations:[]})}/>}<SupplierUsdConversionBox value={value} onChange={setValue} currency={account?.currency} exchangeRate={exchangeRateControl}/><p className="text-xs text-slate-500">El pago se aplica primero a la deuda más antigua; el excedente queda a cuenta.</p>{value.supplier_id&&<details className="rounded-lg border p-3"><summary className="cursor-pointer text-sm">Ver aplicación del pago</summary><div className="mt-3"><SupplierDocuments value={value} onChange={setValue} purchases={purchases.filter(p=>p.supplier_id===value.supplier_id)} currency={effectiveSupplierCurrency} effectiveAmount={effectiveSupplierAmount} supplierName={helpers.suppliers.find(s=>s.id===value.supplier_id)?.name||'Proveedor'}/></div></details>}</>}
+    {!compact&&value.operation_type==='supplier_payment' && <SupplierFields value={value} onChange={setValue} suppliers={helpers.suppliers} purchases={purchases} currency={account?.currency} registeredOnly={supplierApplication} exchangeRate={exchangeRateControl}/>}
     {value.operation_type==='payroll_payment' && <PersonnelFields value={value} onChange={setValue} employees={helpers.employees} onManage={preview?undefined:()=>setManagingPeople(true)}/>}
     {value.operation_type==='tax_payment' && <TaxFields value={value} onChange={setValue}/>}
     {value.operation_type==='customer_collection'&&<div className="space-y-2"><span className="text-xs font-semibold">Pedido o cliente</span><div className="flex gap-2"><button type="button" disabled={busy} className={fieldClass+' text-left'} onClick={()=>{setChoosingOrder(true);setQuery('');setOrders([]);}}>{chosenOrder?(chosenOrder.legacy_code||chosenOrder.id.slice(0,8))+' · '+chosenOrder.customer_name:chosenClient?chosenClient.business_name+' · Saldo a favor':'Seleccionar pedido o cliente'}</button>{(chosenOrder||chosenClient)&&<button type="button" disabled={busy} className="rounded border px-3 text-xs" onClick={()=>{setChosenOrder(null);setChosenClient(null);change({order_id:undefined,client_id:undefined,client_payment_id:undefined});}}>Quitar</button>}</div>{value.client_payment_id&&<div className="flex justify-between text-xs"><span>Cobro existente vinculado</span><button type="button" onClick={()=>change({client_payment_id:undefined})}>Quitar vínculo</button></div>}</div>}
@@ -285,7 +305,7 @@ function CoreEditor({initialPayroll,initialSupplierId,initialPurchaseId,initialA
     </div>}
     <div className={inline?'grid min-w-0 items-end gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto]':'grid gap-3 sm:grid-cols-2'}>
      <label className="block min-w-0 text-xs font-semibold text-slate-700"><span className="mb-1 block">Fecha</span><ErpDateInput className={fieldClass} type="date" required disabled={mode==='link'} value={value.effective_date} onChange={e=>change({effective_date:e.target.value})}/></label>
-     <AccountPicker label={isTransfer?'Cuenta origen':inline?'Caja':'Cuenta'} accounts={helpers.financialAccounts.filter(a=>a.is_active&&!a.is_custody)} value={value.account_id} disabled={mode==='link'||busy} onChange={id=>change({account_id:id,allocations:[],client_payment_id:undefined})}/>
+     <AccountPicker label={isTransfer?'Cuenta origen':inline?'Caja':'Cuenta'} accounts={helpers.financialAccounts.filter(a=>a.is_active&&!a.is_custody)} value={value.account_id} disabled={mode==='link'||busy} onChange={id=>{const nextAcc=helpers.financialAccounts.find(a=>a.id===id);const nextDetail={...value.detail};if(nextAcc?.currency!=='ARS'){delete nextDetail.supplier_credit_currency;delete nextDetail.exchange_rate;delete nextDetail.exchange_rate_source;}change({account_id:id,allocations:[],client_payment_id:undefined,detail:nextDetail});}}/>
      {isTransfer&&<AccountPicker label="Cuenta destino" accounts={helpers.financialAccounts.filter(a=>a.is_active&&!a.is_custody&&a.id!==value.account_id&&a.currency===account?.currency)} value={value.destination_account_id||''} disabled={busy} onChange={id=>change({destination_account_id:id})}/>}
      {!compact&&value.operation_type==='general' && <label className="block min-w-0 text-xs font-semibold text-slate-700"><span className="mb-1 block">Dirección</span><AdaptiveSelect searchLabel="Dirección" className={fieldClass} disabled={mode==='link'||isRefund} value={value.direction} onChange={e=>change({direction:e.target.value as OperationInput['direction']})}><option value="ingreso">Ingreso</option><option value="egreso">Egreso</option></AdaptiveSelect></label>}
      <label className="block min-w-0 text-xs font-semibold text-slate-700"><span className="mb-1 block">Importe {account?.currency}</span><input aria-label="Importe" className={fieldClass} type="number" required min="0.01" step="0.01" disabled={mode==='link'} value={value.amount} onChange={e=>change({amount:e.target.value})}/></label>
