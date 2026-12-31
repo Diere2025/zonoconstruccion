@@ -2049,6 +2049,61 @@ test('runCycle paginates Supabase active followups beyond 1000 rows so newest re
   assert.equal(handedOffIds[0].includes('new-1001'), true);
 });
 
+test('isSystemOrHiddenMessage ignores native WhatsApp Business greetings and auto call-reject notices without hiding real seller messages', () => {
+  const now = Date.parse('2026-12-31T17:00:00Z');
+  const older = '2026-12-31T16:50:00Z';
+  const rules3690 = [{
+    id: 'escalera_16_4592',
+    enabled: true,
+    priority: 10,
+    whatsapp_ids: [8, 10],
+    product_key: 'escalera_16',
+    quick_message_shortcut: 'escalera16',
+    ad_source_ids: ['120250933774500032'],
+    trigger_patterns: ['escalera'],
+    tag_name: 'Escalera',
+    fallback_body: 'Escalera 16',
+  }];
+  const cfg = { ...DEFAULT_CONFIG, enabled_whatsapp_ids: [8, 10] };
+
+  // 1. Native WA Business auto-greeting sent right after client message must NOT cause classifyLead to skip
+  const d1 = classifyLead({
+    ticket: mkTicket({ whatsappId: 10, queueId: 9 }),
+    messages: [
+      { id: 'c1', fromMe: false, body: '¡Hola! Quiero más información', adReferral: { sourceId: '120250933774500032' }, createdAt: older },
+      { id: 'A50DA62646D3', fromMe: true, userId: null, body: 'Hola, somos Zono Construcción! 👋\n🎁 Catálogo de Whatsapp: wa.me/c/5491140473690', createdAt: '2026-12-31T16:51:00Z' },
+    ],
+    rules: rules3690,
+    nowMs: now,
+    config: cfg,
+  });
+  assert.equal(d1.action, 'welcome');
+  assert.equal(d1.rule.id, 'escalera_16_4592');
+
+  // 2. Native WA Business greeting or auto call-reject after bot welcome must NOT trigger human_intervened
+  const live = inspectTrackedConversation({
+    messages: [
+      { id: 'b1', fromMe: true, body: 'Ficha', createdAt: '2026-12-31T16:52:00Z' },
+      { id: 'A50DA626', fromMe: true, userId: null, body: 'Hola, somos Zono Construcción! 👋\n🎁 Catálogo de Whatsapp: wa.me/c/5491140473690', createdAt: '2026-12-31T16:55:00Z' },
+      { id: 'auto-call', fromMe: true, userId: null, body: '*Mensaje Automático:*\nLas llamadas de voz y video están deshabilitadas.', createdAt: '2026-12-31T16:56:00Z' },
+    ],
+    botMessageIds: ['b1'],
+    sinceMs: Date.parse('2026-12-31T16:52:00Z'),
+  });
+  assert.equal(live.status, 'silent');
+
+  // 3. Real seller message (userId != null) still triggers human_intervened
+  const liveHuman = inspectTrackedConversation({
+    messages: [
+      { id: 'b1', fromMe: true, body: 'Ficha', createdAt: '2026-12-31T16:52:00Z' },
+      { id: 'h1', fromMe: true, userId: 3, body: 'Hola, somos Zono Construcción! 👋 Catálogo de Whatsapp: wa.me/c/5491140473690', createdAt: '2026-12-31T16:55:00Z' },
+    ],
+    botMessageIds: ['b1'],
+    sinceMs: Date.parse('2026-12-31T16:52:00Z'),
+  });
+  assert.equal(liveHuman.status, 'human_intervened');
+});
+
 
 
 

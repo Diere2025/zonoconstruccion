@@ -459,8 +459,26 @@ export function extractRequestedCapacity(rawText, productKey) {
   return { capacity: null, unsupported: false };
 }
 
+export function isNativeAutoResponderMessage(m) {
+  if (!m || !m.fromMe) return false;
+  if (m.userId != null) return false; // Never ignore real messages sent by a ZTicket user
+  const body = String(m.body || '').trim();
+  if (!body) return false;
+  return (
+    /cat[aá]logo\s+de\s+whatsapp:\s*wa\.me\/c\//i.test(body) ||
+    /\*mensaje\s+autom[aá]tico:\*\s*las\s+llamadas\s+de\s+voz\s+y\s+video\s+est[aá]n\s+deshabil/i.test(body)
+  );
+}
+
 export function isSystemOrHiddenMessage(m) {
-  return !m || m.isDeleted || m.isNote || m.mediaType === 'systemEvent' || /^sys-/i.test(String(m.id || ''));
+  return (
+    !m ||
+    m.isDeleted ||
+    m.isNote ||
+    m.mediaType === 'systemEvent' ||
+    /^sys-/i.test(String(m.id || '')) ||
+    isNativeAutoResponderMessage(m)
+  );
 }
 
 export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), config = DEFAULT_CONFIG }) {
