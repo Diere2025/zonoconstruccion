@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -97,6 +97,7 @@ export function PublicHome() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedItem, setSelectedItem] = useState<CatalogItem | null>(null);
   const [tolixColor, setTolixColor] = useState<"negro" | "blanco" | "rojo">("negro");
+  const didDeepLinkRef = useRef(false);
 
   const addItem = useCartStore((state) => state.addItem);
   const setCartOpen = useCartStore((state) => state.setCartOpen);
@@ -148,6 +149,18 @@ export function PublicHome() {
     () => buildCuratedCatalog(products, visualTreeRaw),
     [products, visualTreeRaw]
   );
+
+  useEffect(() => {
+    if (didDeepLinkRef.current || loading || catalog.items.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const prodId = params.get("producto");
+    if (!prodId) return;
+    const match = catalog.items.find((item) => item.id === prodId);
+    if (match) {
+      didDeepLinkRef.current = true;
+      setSelectedItem(match);
+    }
+  }, [loading, catalog.items]);
 
   const normalizedQuery = useMemo(() => normalizeText(searchQuery), [searchQuery]);
 
