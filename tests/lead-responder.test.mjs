@@ -2104,6 +2104,65 @@ test('isSystemOrHiddenMessage ignores native WhatsApp Business greetings and aut
   assert.equal(liveHuman.status, 'human_intervened');
 });
 
+test('per-line welcome pacing caps welcomes at 2/line/cycle with 10s stagger, honors line_hold_until, and stops line on HTTP 409', async (t) => {
+  const sleepCalls = [];
+  const postedPaths = [];
+  t.mock.method(globalThis, 'setTimeout', (cb, ms) => { sleepCalls.push(ms); queueMicrotask(cb); });
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const method = opts?.method || 'GET';
+    const u = new URL(url);
+    if (u.pathname.endsWith('/users')) return Response.json({ users: [{ id: 3, name: 'Jazmín', online: true, queueIds: [6] }] });
+    if (u.pathname.endsWith('/quick-messages')) return Response.json({ quickMessages: [] });
+    if (u.pathname.endsWith('/tickets')) {
+      return Response.json({
+        tickets: [
+          mkTicket({ id: 'w-1', numericId: 35001, whatsappId: 4 }),
+          mkTicket({ id: 'w-2', numericId: 35002, whatsappId: 4 }),
+          mkTicket({ id: 'w-3', numericId: 35003, whatsappId: 4 }),
+          mkTicket({ id: 'w-held', numericId: 35004, whatsappId: 10 }),
+        ],
+        hasMore: false,
+      });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'GET') {
+      return Response.json({
+        messages: [{ id: 'c1', fromMe: false, body: '¡Hola! Quiero consultar precios y envío de los Termotanques Eléctricos WILL. 🚿', createdAt: '2026-12-31T14:00:00Z' }],
+      });
+    }
+    if (u.pathname.endsWith('/messages') && method === 'POST') {
+      postedPaths.push(u.pathname);
+      return Response.json({ ok: true, id: 'm-' + postedPaths.length, ack: 1 });
+    }
+    return Response.json({ ok: true });
+  });
+
+  const summary = await runCycle({
+    ZTICKET_BASE_URL: 'https://zticket.zono.com.ar',
+    ZTICKET_INTEGRATION_TOKEN: 'test-token',
+    _nowMs: Date.parse('2027-01-01T19:00:00Z'), // 01/01 16:00 AR (before 02/01 09:00 AR hold end)
+    _inlineConfig: {
+      enabled: true,
+      dry_run: false,
+      enabled_whatsapp_ids: [4, 10],
+      welcome_max_per_line_per_cycle: 2,
+      welcome_inter_ticket_delay_ms: 10000,
+      line_hold_until: { '10': '2027-01-02T12:00:00Z' },
+    },
+    _inlineRules: RULES,
+    _inlineTrackedRows: [
+      { ticket_id: 'held-insist', numeric_id: 35010, whatsapp_id: 10, state: 'welcomed', rule_id: 'will_electrico_8386', welcome_sent_at: '2026-12-31T12:00:00Z', next_action_at: '2026-12-31T15:00:00Z', bot_message_ids: ['b0'] },
+    ],
+  });
+
+  assert.equal(summary.welcomed, 2);
+  assert.equal(summary.welcomeQueued, 1);
+  assert.equal(summary.insist1Sent, 0);
+  assert.equal(sleepCalls.includes(10000), true);
+  assert.equal(postedPaths.some(p => p.includes('w-3')), false);
+  assert.equal(postedPaths.some(p => p.includes('w-held')), false);
+  assert.equal(postedPaths.some(p => p.includes('held-insist')), false);
+});
+
 
 
 

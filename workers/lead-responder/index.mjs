@@ -8,6 +8,7 @@ import {
   formatDailyReport,
   inspectTrackedConversation,
   isInsistBusinessHours,
+  isLineOnHold,
   isSystemOrHiddenMessage,
   matchesInsist1Message,
   nextInsistWindow,
@@ -310,6 +311,7 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     quickMessagesSupported: false,
     scanned: 0,
     welcomed: 0,
+    welcomeQueued: 0,
     insist1Sent: 0,
     insist2Sent: 0,
     insistQueued: 0,
@@ -365,11 +367,23 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     }
 
     const detectFloorMs = config.detect_from ? Date.parse(config.detect_from) : 0;
+    const maxWelcomesPerLine = Math.max(1, Number(config.welcome_max_per_line_per_cycle ?? 2));
+    const welcomeInterTicketDelayMs = Math.max(0, Number(config.welcome_inter_ticket_delay_ms ?? 10000));
+    const welcomeInterLineDelayMs = Math.max(0, Number(config.welcome_inter_line_delay_ms ?? 2000));
+    const welcomedByLineThisCycle = new Map();
+    const disconnectedLinesThisCycle = new Set();
+    let totalWelcomesThisCycle = 0;
 
     for (const ticket of candidates.slice(0, maxTickets)) {
       const inBotQueue = Boolean(config.bot_queue_id && Number(ticket.queueId) === Number(config.bot_queue_id));
       // Never touch pending tickets already routed to another human department (e.g. Ventas=6, Cotizaciones Envíos=8)
       if (!dryRun && config.bot_queue_id && ticket.queueId && !inBotQueue) continue;
+
+      const lineKey = String(ticket.whatsappId ?? 'default');
+      if (disconnectedLinesThisCycle.has(lineKey) || isLineOnHold(ticket.whatsappId, nowMs, config)) {
+        summary.skipped++;
+        continue;
+      }
 
       const existing = trackedById.get(ticket.id);
       const reopenedInBotQueue = Boolean(
@@ -553,6 +567,25 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         }
 
         if (decision.action === 'generic_greeting') {
+          const sentOnLineForWelcome = welcomedByLineThisCycle.get(lineKey) || 0;
+          if (!dryRun && sentOnLineForWelcome >= maxWelcomesPerLine) {
+            summary.welcomeQueued++;
+            summary.decisions.push({
+              numericId: ticket.numericId,
+              contact: ticket.contact?.name,
+              line: ticket.whatsapp?.name || lineKey,
+              action: 'welcome_queued',
+              reason: 'per_line_welcome_cap',
+            });
+            continue;
+          }
+          if (!dryRun) {
+            if (sentOnLineForWelcome > 0 && welcomeInterTicketDelayMs > 0) {
+              await sleep(welcomeInterTicketDelayMs);
+            } else if (totalWelcomesThisCycle > 0 && welcomeInterLineDelayMs > 0) {
+              await sleep(welcomeInterLineDelayMs);
+            }
+          }
           const built = buildGenericGreetingMessage({ shift, quickMessages: qm.items });
           const closeAt = nowMs + Number(config.auto_close_delay_hours) * 3600000;
           const plan = {
@@ -573,6 +606,8 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           };
           summary.decisions.push(plan);
           summary.welcomed++;
+          welcomedByLineThisCycle.set(lineKey, sentOnLineForWelcome + 1);
+          totalWelcomesThisCycle++;
 
           if (!dryRun) {
             const sent = await sendMessageWithAck(env, ticket.id, {
@@ -640,6 +675,25 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         }
 
         if (decision.action === 'welcome') {
+          const sentOnLineForWelcome = welcomedByLineThisCycle.get(lineKey) || 0;
+          if (!dryRun && sentOnLineForWelcome >= maxWelcomesPerLine) {
+            summary.welcomeQueued++;
+            summary.decisions.push({
+              numericId: ticket.numericId,
+              contact: ticket.contact?.name,
+              line: ticket.whatsapp?.name || lineKey,
+              action: 'welcome_queued',
+              reason: 'per_line_welcome_cap',
+            });
+            continue;
+          }
+          if (!dryRun) {
+            if (sentOnLineForWelcome > 0 && welcomeInterTicketDelayMs > 0) {
+              await sleep(welcomeInterTicketDelayMs);
+            } else if (totalWelcomesThisCycle > 0 && welcomeInterLineDelayMs > 0) {
+              await sleep(welcomeInterLineDelayMs);
+            }
+          }
           const built = buildWelcomeMessages({
             rule: decision.rule,
             matchedSize: decision.matchedSize,
@@ -674,6 +728,8 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           };
           summary.decisions.push(plan);
           summary.welcomed++;
+          welcomedByLineThisCycle.set(lineKey, sentOnLineForWelcome + 1);
+          totalWelcomesThisCycle++;
 
           if (!dryRun) {
             const botIds = [];
@@ -754,6 +810,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           }
         }
       } catch (err) {
+        if (/HTTP 409/i.test(String(err.message || ''))) {
+          disconnectedLinesThisCycle.add(lineKey);
+        }
         summary.errors++;
         summary.decisions.push({ numericId: ticket.numericId, action: 'error', error: err.message });
       }
@@ -897,6 +956,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           }
         }
       } catch (err) {
+        if (/HTTP 409/i.test(String(err.message || ''))) {
+          disconnectedLinesThisCycle.add(lineKey);
+        }
         summary.errors++;
         summary.decisions.push({ numericId: row.numeric_id, action: 'followup_error', error: err.message });
       }
@@ -908,6 +970,8 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
         if (handledInPassA.has(row.ticket_id)) continue;
         if (row.state !== 'welcomed' && row.state !== 'insist1_sent') continue;
         if (row.state === 'welcomed' && row.product_key === 'generic_greeting') continue;
+        if (isLineOnHold(row.whatsapp_id, nowMs, config)) continue;
+        if (disconnectedLinesThisCycle.has(String(row.whatsapp_id ?? 'default'))) continue;
         const dueMs = row.next_action_at ? Date.parse(row.next_action_at) : Infinity;
         if (nowMs < dueMs) continue;
         dueInsistQueue.push({ row, dueMs, shift: shiftNow, priority: getInsistPriority(row) });
@@ -933,6 +997,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
     for (const item of dueInsistQueue) {
       const { row, shift } = item;
       const lineKey = String(row.whatsapp_id ?? 'default');
+      if (disconnectedLinesThisCycle.has(lineKey) || isLineOnHold(row.whatsapp_id, nowMs, config)) {
+        continue;
+      }
       const currentMs = Number.isFinite(env._nowMs) ? env._nowMs : Date.now();
       const sentOnLine = sentByLineThisCycle.get(lineKey) || 0;
       const lastSentOnLine = lastInsistSentMsByLine.get(lineKey) || 0;
@@ -1053,6 +1120,9 @@ export async function runCycle(env, { dryRunOverride = null, includeOpenInDryRun
           }
         }
       } catch (err) {
+        if (/HTTP 409/i.test(String(err.message || ''))) {
+          disconnectedLinesThisCycle.add(lineKey);
+        }
         summary.errors++;
         summary.decisions.push({ numericId: row.numeric_id, action: 'followup_error', error: err.message });
       }

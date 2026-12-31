@@ -23,6 +23,10 @@ export const DEFAULT_CONFIG = {
   insist_max_per_cycle: 1,
   insist_max_total_per_cycle: 8,
   insist_inter_line_delay_ms: 3000,
+  welcome_max_per_line_per_cycle: 2,
+  welcome_inter_ticket_delay_ms: 10000,
+  welcome_inter_line_delay_ms: 2000,
+  line_hold_until: {},
   close_on_insist1: true,
   manual_insist2_enabled: true,
   manual_followup_tag: 'En seguimiento',
@@ -459,6 +463,15 @@ export function extractRequestedCapacity(rawText, productKey) {
   return { capacity: null, unsupported: false };
 }
 
+export function isLineOnHold(whatsappId, nowMs = Date.now(), cfg = DEFAULT_CONFIG) {
+  const holds = cfg?.line_hold_until;
+  if (!holds || typeof holds !== 'object') return false;
+  const raw = holds[String(whatsappId)];
+  if (!raw) return false;
+  const untilMs = Date.parse(raw);
+  return Number.isFinite(untilMs) && nowMs < untilMs;
+}
+
 export function isNativeAutoResponderMessage(m) {
   if (!m || !m.fromMe) return false;
   if (m.userId != null) return false; // Never ignore real messages sent by a ZTicket user
@@ -489,6 +502,9 @@ export function classifyLead({ ticket, messages, rules, nowMs = Date.now(), conf
   }
   if (Array.isArray(c.enabled_whatsapp_ids) && c.enabled_whatsapp_ids.length && !c.enabled_whatsapp_ids.includes(Number(ticket.whatsappId))) {
     return { action: 'skip', reason: 'line_not_enabled' };
+  }
+  if (isLineOnHold(ticket.whatsappId, nowMs, c)) {
+    return { action: 'skip', reason: 'line_on_hold' };
   }
 
   const allTags = [...(ticket.tags || []), ...(ticket.contact?.tags || [])]
