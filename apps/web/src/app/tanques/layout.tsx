@@ -2,13 +2,13 @@ import type { Metadata } from "next";
 import Script from "next/script";
 
 export const metadata: Metadata = {
-  title: "Tanques de Agua | Venta Directa de Fábrica - ZonoHome",
+  title: "Tanques de Agua AquaFort | Venta Directa de Fábrica - Zono Construcción y Hogar",
   description:
-    "Comprá tanques de agua con el mejor precio directo de fábrica. Envíos a todo el país. BioFort y AquaFort. Asesoramiento gratuito por WhatsApp.",
-  keywords: "tanques de agua, tanque 500 litros, tanque 1000 litros, venta tanques, tanques buenos aires, tanques paso del rey, biofort, aquafort",
+    "Comprá tanques de agua AquaFort y biodigestores BioFort al mejor precio directo de fábrica. Envío gratis CABA, GBA y La Plata. Asesoramiento por WhatsApp.",
+  keywords: "tanques de agua, tanque 500 litros, tanque 1000 litros, venta tanques, tanques buenos aires, tanques paso del rey, biofort, aquafort, zono",
   openGraph: {
-    title: "Tanques de Agua | Precio de Fábrica - ZonoHome",
-    description: "Comprá tanques de agua con el mejor precio directo de fábrica. Envíos a todo el país.",
+    title: "Tanques de Agua AquaFort | Precio de Fábrica - Zono Construcción y Hogar",
+    description: "Comprá tanques de agua directos de fábrica con 15 años de garantía escrita.",
     type: "website",
   },
 };

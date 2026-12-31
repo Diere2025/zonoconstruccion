@@ -13,7 +13,7 @@ const WHATSAPP_NUMBER = "5491157694181";
 
 // Generar link de WhatsApp con mensaje precargado
 function getWhatsAppLink(productName?: string, userName?: string) {
-  let msg = "¡Hola! 👋 Te contacto desde la *Landing de Tanques* de ZonoHome.";
+  let msg = "¡Hola! Te contacto desde la *Landing de Tanques* de Zono Construcción y Hogar.";
   if (productName) msg += `\n\nMe interesa: *${productName}*`;
   if (userName) msg += `\nMi nombre es: ${userName}`;
   msg += "\n\n¿Podrían asesorarme con precio y disponibilidad?";
@@ -66,7 +66,14 @@ export default function TanquesLanding() {
       const { data } = await query;
 
       if (data) {
-        const withImages = data.filter(p => p.is_active !== false && p.image_url && p.image_url.trim() !== '');
+        const withImages = data.filter(
+          (p) =>
+            p.is_active !== false &&
+            !p.is_discontinued &&
+            p.image_url &&
+            p.image_url.trim() !== "" &&
+            !/gris/i.test(p.name)
+        );
         
         // Herencia de precios para variantes (ciegos toman precio del principal)
         const productsWithParentPrices = withImages.map(p => {
@@ -204,12 +211,12 @@ export default function TanquesLanding() {
                     alt={heroProduct.name || "Tanques de Agua"}
                     width={600}
                     height={600}
-                    className="relative rounded-[2rem] shadow-2xl object-contain bg-white p-6"
+                    className="relative rounded-[2rem] shadow-2xl object-contain studio-frame p-6"
                     unoptimized
                     priority
                   />
                 ) : (
-                  <div className="w-full aspect-square max-w-[600px] relative rounded-[2rem] shadow-2xl bg-white flex items-center justify-center">
+                  <div className="w-full aspect-square max-w-[600px] relative rounded-[2rem] shadow-2xl studio-frame flex items-center justify-center">
                     <p className="text-slate-300 font-bold">Cargando...</p>
                   </div>
                 )}
@@ -281,7 +288,7 @@ export default function TanquesLanding() {
                         onClick={() => handleCTA(product)}
                       >
                         {/* Imagen */}
-                        <div className="relative aspect-square p-6 bg-white flex items-center justify-center overflow-hidden">
+                        <div className="relative aspect-square p-6 studio-frame flex items-center justify-center overflow-hidden">
                           {product.dimensions && (
                             <span className="absolute top-3 left-3 bg-brand-600/90 text-white text-[9px] font-black px-3 py-1 rounded-lg uppercase tracking-widest z-10">
                               {product.dimensions}

@@ -4,26 +4,26 @@
 
 @theme {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  
-  --color-brand-50: #eff6ff;
-  --color-brand-100: #dbeafe;
-  --color-brand-200: #bfdbfe;
-  --color-brand-500: #3b82f6;
-  --color-brand-600: #2563eb;
-  --color-brand-700: #1d4ed8;
-  --color-brand-800: #1e40af;
-  --color-brand-900: #1e3a8a;
-  --color-brand-950: #172554;
 
-  --color-sidebar-bg: #0f172a;
-  --color-sidebar-border: #1e293b;
-  --color-sidebar-active: #2563eb;
+  --color-brand-50: #f0f9ff;
+  --color-brand-100: #e0f2fe;
+  --color-brand-200: #bae6fd;
+  --color-brand-400: #38bdf8;
+  --color-brand-500: #29abe2;
+  --color-brand-600: #0284c7;
+  --color-brand-700: #0369a1;
+  --color-brand-800: #132c4a;
+  --color-brand-900: #0d1f33;
+  --color-brand-950: #091524;
 
-  --color-accent-500: #f59e0b;
-  
+  --color-zono-navy: #0d1f33;
+  --color-zono-sky: #29abe2;
+  --color-zono-red: #c8102e;
+  --color-zono-green: #059669;
+
   --color-background: #f8fafc;
   --color-foreground: #0f172a;
-  
+
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
@@ -39,8 +39,6 @@
     --card: #ffffff;
     --card-foreground: #0f172a;
     --border: #e2e8f0;
-    --muted: #64748b;
-    --muted-foreground: #94a3b8;
   }
 
   .dark {
@@ -49,8 +47,6 @@
     --card: #0f172a;
     --card-foreground: #f8fafc;
     --border: #1e293b;
-    --muted: #94a3b8;
-    --muted-foreground: #64748b;
   }
 
   * {
@@ -62,255 +58,58 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
-  /* Tabular numbers for financial and stock figures */
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 }
 
 @layer components {
-  /* Enterprise Card Component */
-  .card-enterprise {
-    @apply bg-white rounded-2xl border border-slate-200/80 shadow-xs transition-all duration-200;
-  }
-
-  .card-enterprise-hover {
-    @apply bg-white rounded-2xl border border-slate-200/80 shadow-xs transition-all duration-200 hover:border-slate-300 hover:shadow-md hover:-translate-y-0.5;
-  }
-
-  /* Glassmorphism Header */
   .glass {
-    @apply bg-white/85 backdrop-blur-md border-b border-slate-200/80;
+    @apply bg-white/90 backdrop-blur-md border-b border-slate-200/80;
   }
-  
+
   .dark .glass {
-    @apply bg-slate-950/85 backdrop-blur-md border-b border-slate-800/80;
+    @apply bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80;
   }
 
-  /* Status Badges with luminous indicator dot */
-  .badge-status {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tracking-normal transition-all;
+  /* Keeps pure-white studio cutouts seamless in both light and dark themes */
+  .studio-frame {
+    background-color: #ffffff !important;
+    color: #334155 !important;
   }
 
-  .badge-success {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tracking-normal transition-all bg-emerald-50 text-emerald-700 border border-emerald-200/80;
-  }
-
-  .badge-warning {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tracking-normal transition-all bg-amber-50 text-amber-700 border border-amber-200/80;
-  }
-
-  .badge-danger {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tracking-normal transition-all bg-rose-50 text-rose-700 border border-rose-200/80;
-  }
-
-  .badge-info {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tracking-normal transition-all bg-blue-50 text-blue-700 border border-blue-200/80;
-  }
-
-  .badge-neutral {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tracking-normal transition-all bg-slate-100 text-slate-700 border border-slate-200;
-  }
-
-  /* Form Inputs Standard */
-  .input-standard {
-    @apply w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-medium placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all duration-150;
-  }
-
-  .select-standard {
-    @apply w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all duration-150 cursor-pointer;
-  }
-
-  .product-card {
-    @apply bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden transition-all duration-200 hover:shadow-md hover:border-slate-300;
+  .zono-accent-bar {
+    background: linear-gradient(90deg, #c8102e 0%, #c8102e 32%, #29abe2 32%, #29abe2 100%);
   }
 }
 
-/* Custom Scrollbars */
-.custom-sidebar-scrollbar::-webkit-scrollbar {
-  width: 4px;
-}
-.custom-sidebar-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-.custom-sidebar-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 9999px;
-}
-.custom-sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
-}
-
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: #f1f5f9;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 9999px;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
-}
-
-/* Print Remitos Styles */
-@media print {
-  @page {
-    size: A4 portrait;
-    margin: 5mm;
-  }
-  
-  body {
-    background: #ffffff !important;
-    color: #000000 !important;
-    font-size: 8.5pt !important;
-  }
-
-  /* Hide layout sidebar, header, normal page content and other non-print modules */
-  aside, header, footer, nav, .no-print, #ruteo-page-content {
-    display: none !important;
-  }
-
-  /* Reset layout constraints on all ancestral wrapper elements */
-  html, body, main, body > div.min-h-screen {
-    height: auto !important;
-    min-height: 0 !important;
-    max-height: none !important;
-    overflow: visible !important;
-    display: block !important;
-    position: static !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    border: none !important;
-    background: transparent !important;
-    box-shadow: none !important;
-  }
-
-  /* Only show print container */
-  #print-remitos-root, #print-remitos-root * {
-    display: block !important;
-  }
-
-  #print-remitos-root {
-    display: block !important;
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
-    width: 100% !important;
-    height: auto !important;
-    z-index: 999999 !important;
-  }
-
-  .print-page-break {
-    page-break-after: always !important;
-    break-after: page !important;
-  }
-}
-
-#print-remitos-root {
+.no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
 
-/* Theme compatibility for existing neutral surfaces. Print retains the light palette. */
+/* Dark mode compatibility for neutral surfaces across sub-pages (/presupuesto, /tanques) */
 @media screen {
   html.dark { color-scheme: dark; }
   html.dark body { background: var(--background); color: var(--foreground); }
-  html.dark :is(.bg-white, .card-enterprise, .card-enterprise-hover, .product-card, .input-standard, .select-standard) { background-color: #0f172a; }
+  html.dark :is(.bg-white, .product-card) { background-color: #0f172a; }
+  html.dark .studio-frame { background-color: #ffffff !important; color: #334155 !important; }
+  html.dark .studio-frame span { color: #334155 !important; }
   html.dark :is(.bg-slate-50, .bg-gray-50, .bg-background) { background-color: #020617; }
   html.dark :is(.bg-slate-100, .bg-gray-100) { background-color: #1e293b; }
-  html.dark :is(.bg-slate-200, .bg-gray-200) { background-color: #334155; }
-  html.dark :is(.text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800, .text-foreground, .input-standard, .select-standard) { color: #f1f5f9; }
+  html.dark :is(.text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800) { color: #f1f5f9; }
   html.dark :is(.text-slate-700, .text-slate-600, .text-gray-700, .text-gray-600) { color: #cbd5e1; }
   html.dark :is(.text-slate-500, .text-gray-500) { color: #94a3b8; }
-  html.dark :is(.border-slate-100, .border-slate-200, .border-gray-200, .border-slate-300, .card-enterprise, .card-enterprise-hover, .input-standard, .select-standard) { border-color: #334155; }
-  html.dark :is(.text-brand-900) { color: #bfdbfe; }
-  html.dark :is(.hover\:bg-slate-100:hover, .hover\:bg-slate-50:hover, .hover\:bg-gray-50:hover) { background-color: #334155; }
-}
-
-@media screen {
-  html.dark .bg-slate-50 { background-color: color-mix(in srgb, var(--color-slate-500) 12%, #0f172a); }
-  html.dark .bg-slate-100 { background-color: color-mix(in srgb, var(--color-slate-500) 12%, #0f172a); }
-  html.dark .bg-gray-50 { background-color: color-mix(in srgb, var(--color-gray-500) 12%, #0f172a); }
-  html.dark .bg-gray-100 { background-color: color-mix(in srgb, var(--color-gray-500) 12%, #0f172a); }
-  html.dark .bg-blue-50 { background-color: color-mix(in srgb, var(--color-blue-500) 12%, #0f172a); }
-  html.dark .bg-blue-100 { background-color: color-mix(in srgb, var(--color-blue-500) 12%, #0f172a); }
-  html.dark .text-blue-600 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .text-blue-700 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .text-blue-800 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .text-blue-900 { color: var(--color-blue-300, #93c5fd); }
-  html.dark .bg-emerald-50 { background-color: color-mix(in srgb, var(--color-emerald-500) 12%, #0f172a); }
-  html.dark .bg-emerald-100 { background-color: color-mix(in srgb, var(--color-emerald-500) 12%, #0f172a); }
-  html.dark .text-emerald-600 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .text-emerald-700 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .text-emerald-800 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .text-emerald-900 { color: var(--color-emerald-300, #93c5fd); }
-  html.dark .bg-amber-50 { background-color: color-mix(in srgb, var(--color-amber-500) 12%, #0f172a); }
-  html.dark .bg-amber-100 { background-color: color-mix(in srgb, var(--color-amber-500) 12%, #0f172a); }
-  html.dark .text-amber-600 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .text-amber-700 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .text-amber-800 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .text-amber-900 { color: var(--color-amber-300, #93c5fd); }
-  html.dark .bg-rose-50 { background-color: color-mix(in srgb, var(--color-rose-500) 12%, #0f172a); }
-  html.dark .bg-rose-100 { background-color: color-mix(in srgb, var(--color-rose-500) 12%, #0f172a); }
-  html.dark .text-rose-600 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .text-rose-700 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .text-rose-800 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .text-rose-900 { color: var(--color-rose-300, #93c5fd); }
-  html.dark .bg-red-50 { background-color: color-mix(in srgb, var(--color-red-500) 12%, #0f172a); }
-  html.dark .bg-red-100 { background-color: color-mix(in srgb, var(--color-red-500) 12%, #0f172a); }
-  html.dark .text-red-600 { color: var(--color-red-300, #93c5fd); }
-  html.dark .text-red-700 { color: var(--color-red-300, #93c5fd); }
-  html.dark .text-red-800 { color: var(--color-red-300, #93c5fd); }
-  html.dark .text-red-900 { color: var(--color-red-300, #93c5fd); }
-  html.dark .bg-green-50 { background-color: color-mix(in srgb, var(--color-green-500) 12%, #0f172a); }
-  html.dark .bg-green-100 { background-color: color-mix(in srgb, var(--color-green-500) 12%, #0f172a); }
-  html.dark .text-green-600 { color: var(--color-green-300, #93c5fd); }
-  html.dark .text-green-700 { color: var(--color-green-300, #93c5fd); }
-  html.dark .text-green-800 { color: var(--color-green-300, #93c5fd); }
-  html.dark .text-green-900 { color: var(--color-green-300, #93c5fd); }
-  html.dark .bg-orange-50 { background-color: color-mix(in srgb, var(--color-orange-500) 12%, #0f172a); }
-  html.dark .bg-orange-100 { background-color: color-mix(in srgb, var(--color-orange-500) 12%, #0f172a); }
-  html.dark .text-orange-600 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .text-orange-700 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .text-orange-800 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .text-orange-900 { color: var(--color-orange-300, #93c5fd); }
-  html.dark .bg-indigo-50 { background-color: color-mix(in srgb, var(--color-indigo-500) 12%, #0f172a); }
-  html.dark .bg-indigo-100 { background-color: color-mix(in srgb, var(--color-indigo-500) 12%, #0f172a); }
-  html.dark .text-indigo-600 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .text-indigo-700 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .text-indigo-800 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .text-indigo-900 { color: var(--color-indigo-300, #93c5fd); }
-  html.dark .bg-purple-50 { background-color: color-mix(in srgb, var(--color-purple-500) 12%, #0f172a); }
-  html.dark .bg-purple-100 { background-color: color-mix(in srgb, var(--color-purple-500) 12%, #0f172a); }
-  html.dark .text-purple-600 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .text-purple-700 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .text-purple-800 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .text-purple-900 { color: var(--color-purple-300, #93c5fd); }
-  html.dark .bg-yellow-50 { background-color: color-mix(in srgb, var(--color-yellow-500) 12%, #0f172a); }
-  html.dark .bg-yellow-100 { background-color: color-mix(in srgb, var(--color-yellow-500) 12%, #0f172a); }
-  html.dark .text-yellow-600 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .text-yellow-700 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .text-yellow-800 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .text-yellow-900 { color: var(--color-yellow-300, #93c5fd); }
-  html.dark .bg-cyan-50 { background-color: color-mix(in srgb, var(--color-cyan-500) 12%, #0f172a); }
-  html.dark .bg-cyan-100 { background-color: color-mix(in srgb, var(--color-cyan-500) 12%, #0f172a); }
-  html.dark .text-cyan-600 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .text-cyan-700 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .text-cyan-800 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .text-cyan-900 { color: var(--color-cyan-300, #93c5fd); }
-  html.dark .bg-teal-50 { background-color: color-mix(in srgb, var(--color-teal-500) 12%, #0f172a); }
-  html.dark .bg-teal-100 { background-color: color-mix(in srgb, var(--color-teal-500) 12%, #0f172a); }
-  html.dark .text-teal-600 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .text-teal-700 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .text-teal-800 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .text-teal-900 { color: var(--color-teal-300, #93c5fd); }
-  html.dark .bg-brand-50 { background-color: color-mix(in srgb, var(--color-brand-500) 12%, #0f172a); }
-  html.dark .bg-brand-100 { background-color: color-mix(in srgb, var(--color-brand-500) 12%, #0f172a); }
-  html.dark .text-brand-600 { color: var(--color-brand-300, #93c5fd); }
-  html.dark .text-brand-700 { color: var(--color-brand-300, #93c5fd); }
-  html.dark .text-brand-800 { color: var(--color-brand-300, #93c5fd); }
-  html.dark .text-brand-900 { color: var(--color-brand-300, #93c5fd); }
+  html.dark :is(.border-slate-100, .border-slate-200, .border-gray-200, .border-slate-300) { border-color: #1e293b; }
+  html.dark :is(.hover\:bg-slate-100:hover, .hover\:bg-slate-50:hover) { background-color: #1e293b; }
+  html.dark .bg-sky-50,
+  html.dark .bg-blue-50,
+  html.dark .bg-brand-50 { background-color: color-mix(in srgb, #0284c7 14%, #0f172a); }
+  html.dark .bg-emerald-50 { background-color: color-mix(in srgb, #059669 14%, #0f172a); }
+  html.dark .bg-amber-50 { background-color: color-mix(in srgb, #d97706 14%, #0f172a); }
+  html.dark .bg-red-50 { background-color: color-mix(in srgb, #dc2626 14%, #0f172a); }
+  html.dark .bg-teal-50 { background-color: color-mix(in srgb, #0d9488 14%, #0f172a); }
 }

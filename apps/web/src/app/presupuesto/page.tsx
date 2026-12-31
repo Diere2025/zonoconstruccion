@@ -366,7 +366,7 @@ export default function PresupuestadorPublico() {
     text += `*Envío:* A coordinar con vendedora\n`;
     text += `*Medio de pago:* Efectivo / Transferencia\n`;
     text += `--------------------------------\n`;
-    text += `_Generado con el Cotizador Online ZonoHome_`;
+    text += `_Generado con el Cotizador Online Zono Construcción y Hogar_`;
 
     return text;
   };
@@ -424,7 +424,7 @@ export default function PresupuestadorPublico() {
             <div>
               <div className="flex items-center gap-1.5">
                 <h1 className="font-extrabold text-base tracking-tight text-slate-900 leading-none">
-                  ZonoHome
+                  Zono
                 </h1>
                 <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                   Cotizador
