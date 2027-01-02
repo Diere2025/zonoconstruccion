@@ -192,3 +192,58 @@ test('evita duplicados por prefijo wt-, mensajes previos a carga ERP y ventas vi
   {action:'allow',reason:null}
  );
 });
+test('interpret usa Gemini como proveedor principal con fallback entre modelos y a OpenAI',async()=>{
+ const {interpret}=await import('../workers/route-sales/interpret.mjs');
+ const messages=[{id:'m1',body:'Confirmo escalera en Moreno para el 04/01'}];
+ const validSale={sale_key:'m1',summary:'Escalera 16',locality:'Moreno',date_label:'04/01',available_from:'2027-01-04',availability_uncertain:false,status:'pending',evidence_ids:['m1']};
+ const urls=[];
+ const sales=await interpret({GEMINI_API_KEY:'gkey',OPENAI_API_KEY:'okey'},{messages,existing:[],model:'gpt-4.1'},async(url)=>{
+  urls.push(String(url));
+  if(urls.length===1)return new Response('',{status:503});
+  return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({sales:[validSale]})}]}}]});
+ });
+ assert.equal(sales.length,1);
+ assert.equal(sales[0].locality,'Moreno');
+ assert.match(urls[0],/gemini-3-flash-preview:generateContent/);
+ assert.match(urls[1],/gemini-3\.5-flash-lite:generateContent/);
+ // Si todos los modelos Gemini fallan, cae a OpenAI.
+ const fallbackUrls=[];
+ const fallbackSales=await interpret({GEMINI_API_KEY:'gkey',OPENAI_API_KEY:'okey'},{messages,existing:[],model:'gpt-4.1'},async(url)=>{
+  fallbackUrls.push(String(url));
+  if(String(url).includes('generativelanguage.googleapis.com'))return new Response('',{status:503});
+  return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({sales:[validSale]})}]}]});
+ });
+ assert.equal(fallbackSales.length,1);
+ assert.equal(fallbackUrls.length,4);
+ assert.ok(fallbackUrls[3].includes('api.openai.com/v1/responses'));
+ // Gemini tampoco puede reutilizar un source_key de una venta loaded/cancelled.
+ await assert.rejects(()=>interpret({GEMINI_API_KEY:'gkey'},{
+  messages:[{id:'m-new',body:'Moreno'}],
+  existing:[{source_key:'erp:JS28620',status:'loaded'}],
+  model:'gpt-4.1'
+ },async()=>Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({sales:[{...validSale,sale_key:'erp:JS28620',evidence_ids:['m-new']}]})}]}}]})),/Identidad/);
+});
+test('transcribe usa Gemini inlineData cuando GEMINI_API_KEY está configurada y cae a OpenAI si falla',async()=>{
+ const {transcribe}=await import('../workers/route-sales/interpret.mjs');
+ const calls=[];
+ const text=await transcribe({GEMINI_API_KEY:'gkey',OPENAI_API_KEY:'okey'},{mediaUrl:'https://zticket.zono.com.ar/public/r2/audio.ogg'},async(url,opts)=>{
+  calls.push({url:String(url),opts});
+  if(calls.length===1)return new Response(new Blob(['ogg-bytes'],{type:'audio/ogg'}));
+  const body=JSON.parse(opts.body);
+  assert.equal(body.contents[0].parts[1].inlineData.mimeType,'audio/ogg');
+  assert.ok(body.contents[0].parts[1].inlineData.data.length>0);
+  return Response.json({candidates:[{content:{parts:[{text:'Hola desde Gemini'}]}}]})
+ });
+ assert.equal(text,'Hola desde Gemini');
+ assert.match(calls[1].url,/gemini-3-flash-preview:generateContent/);
+ // Fallback a OpenAI si Gemini falla
+ const fbCalls=[];
+ const fbText=await transcribe({GEMINI_API_KEY:'gkey',OPENAI_API_KEY:'okey'},{mediaUrl:'https://storage.googleapis.com/whaticket-media/a.ogg'},async(url)=>{
+  fbCalls.push(String(url));
+  if(fbCalls.length===1)return new Response(new Blob(['ogg'],{type:'audio/ogg'}));
+  if(String(url).includes('generativelanguage.googleapis.com'))return new Response('',{status:503});
+  return Response.json({text:'Hola desde OpenAI'});
+ });
+ assert.equal(fbText,'Hola desde OpenAI');
+ assert.ok(fbCalls.at(-1).endsWith('/audio/transcriptions'));
+});
