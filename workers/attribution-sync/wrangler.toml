@@ -1,0 +1,17 @@
+name = "zono-attribution-sync"
+account_id = "b6174428e949acf36731604b99f1a5a1"
+main = "index.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+keep_vars = true
+
+[observability]
+enabled = true
+
+[vars]
+ERP_BASE_URL = "https://erp.zono.com.ar"
+
+[triggers]
+# Sincronización horaria automática (minuto :15 de cada hora, 24/7)
+crons = ["15 * * * *"]

@@ -297,4 +297,36 @@ test('buildConversionReport separates Meta new, Meta repeat, repeat direct, orga
   assert.equal(report.campaigns[0].ads[0].totalOrders, 2);
   assert.equal(report.campaigns[0].ads[0].newOrders, 1);
   assert.equal(report.campaigns[0].ads[0].repeatAdOrders, 1);
+  assert.equal(report.campaigns[0].daily.length, 1);
+  assert.equal(report.campaigns[0].daily[0].conversionRatePct, 10);
+});
+
+test('computeConversionTrend detects rising, falling, flat and insufficient daily conversion trends', () => {
+  const rising = attr.computeConversionTrend([
+    { isoDate: '2026-12-23', messages: 50, orders: 2 }, // 4%
+    { isoDate: '2026-12-24', messages: 50, orders: 2 }, // 4%
+    { isoDate: '2026-12-25', messages: 50, orders: 3 }, // 6%
+    { isoDate: '2026-12-26', messages: 50, orders: 5 }, // 10%
+    { isoDate: '2026-12-27', messages: 50, orders: 5 }, // 10%
+    { isoDate: '2026-12-28', messages: 50, orders: 5 }, // 10%
+  ]);
+  assert.equal(rising.direction, 'up');
+  assert.equal(rising.previousConvPct, 4.7);
+  assert.equal(rising.recentConvPct, 10);
+  assert.equal(rising.deltaPctPoints, 5.3);
+
+  const falling = attr.computeConversionTrend([
+    { isoDate: '2026-12-23', messages: 40, orders: 4 },
+    { isoDate: '2026-12-24', messages: 40, orders: 4 },
+    { isoDate: '2026-12-25', messages: 40, orders: 1 },
+    { isoDate: '2026-12-26', messages: 40, orders: 1 },
+  ]);
+  assert.equal(falling.direction, 'down');
+  assert.equal(falling.deltaPctPoints, -7.5);
+
+  const tiny = attr.computeConversionTrend([
+    { isoDate: '2026-12-23', messages: 3, orders: 1 },
+    { isoDate: '2026-12-24', messages: 2, orders: 0 },
+  ]);
+  assert.equal(tiny.direction, 'insufficient');
 });

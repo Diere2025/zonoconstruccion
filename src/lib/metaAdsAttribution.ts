@@ -152,6 +152,30 @@ export interface AdConversionRow {
   avgDaysToPurchase: number | null;
 }
 
+export interface CampaignDailyPoint {
+  isoDate: string;
+  dateAr: string;
+  messages: number;
+  totalOrders: number;
+  newOrders: number;
+  repeatAdOrders: number;
+  totalInvestmentArs: number;
+  revenueArs: number;
+  conversionRatePct: number | null;
+  newConversionRatePct: number | null;
+  cpaArs: number | null;
+  roas: number | null;
+}
+
+export interface ConversionTrendSummary {
+  recentConvPct: number | null;
+  previousConvPct: number | null;
+  deltaPctPoints: number | null;
+  direction: 'up' | 'down' | 'flat' | 'insufficient';
+  recentLabel: string;
+  previousLabel: string;
+}
+
 export interface CampaignConversionRow {
   key: string;
   campaignId: string | null;
@@ -177,6 +201,8 @@ export interface CampaignConversionRow {
   roas: number | null;
   avgDaysToPurchase: number | null;
   isUnmapped: boolean;
+  trend: ConversionTrendSummary;
+  daily: CampaignDailyPoint[];
   ads: AdConversionRow[];
 }
 
@@ -194,6 +220,7 @@ export interface DailyConversionPoint {
   isoDate: string;
   dateAr: string;
   totalOrders: number;
+  metaOrders: number;
   metaAdNew: number;
   metaAdRepeat: number;
   repeatDirect: number;
@@ -202,7 +229,11 @@ export interface DailyConversionPoint {
   metaMessages: number;
   metaInvestmentArs: number;
   attributedRevenueArs: number;
+  totalRevenueArs: number;
   conversionRatePct: number | null;
+  newConversionRatePct: number | null;
+  cpaArs: number | null;
+  roas: number | null;
 }
 
 export interface ConversionReport {
@@ -232,6 +263,7 @@ export interface ConversionReport {
     avgDaysToPurchase: number | null;
     manualMetaActuallyRepeatDirect: number;
     manualMetaActuallyOrganic: number;
+    globalTrend: ConversionTrendSummary;
   };
   originBreakdown: OriginBucketSummary[];
   organicSubchannels: Array<{ label: string; ordersCount: number; revenueArs: number }>;
@@ -509,6 +541,84 @@ function isoToAr(iso: string): string {
   return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : iso;
 }
 
+function enumerateIsoDates(dateFrom: string, dateTo: string, maxDays = 180): string[] {
+  const out: string[] = [];
+  const start = Date.parse(`${dateFrom}T12:00:00Z`);
+  const end = Date.parse(`${dateTo}T12:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return out;
+  const totalDays = Math.min(maxDays, Math.round((end - start) / DAY_MS) + 1);
+  for (let i = 0; i < totalDays; i++) {
+    out.push(new Date(start + i * DAY_MS).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+export function computeConversionTrend(
+  points: Array<{ isoDate: string; messages: number; orders: number }>
+): ConversionTrendSummary {
+  const active = points
+    .filter(p => p.messages > 0 || p.orders > 0)
+    .sort((a, b) => a.isoDate.localeCompare(b.isoDate));
+
+  if (active.length < 2) {
+    return {
+      recentConvPct: null,
+      previousConvPct: null,
+      deltaPctPoints: null,
+      direction: 'insufficient',
+      recentLabel: '',
+      previousLabel: '',
+    };
+  }
+
+  const recentCount = active.length >= 6 ? 3 : Math.max(1, Math.floor(active.length / 2));
+  const previousSlice = active.slice(0, active.length - recentCount);
+  const recentSlice = active.slice(active.length - recentCount);
+
+  const prevMsgs = previousSlice.reduce((s, d) => s + d.messages, 0);
+  const prevOrders = previousSlice.reduce((s, d) => s + d.orders, 0);
+  const recMsgs = recentSlice.reduce((s, d) => s + d.messages, 0);
+  const recOrders = recentSlice.reduce((s, d) => s + d.orders, 0);
+
+  const shortAr = (iso: string) => {
+    const p = iso.split('-');
+    return p.length === 3 ? `${p[2]}/${p[1]}` : iso;
+  };
+  const rangeLabel = (slice: typeof active) =>
+    slice.length === 1
+      ? shortAr(slice[0].isoDate)
+      : `${shortAr(slice[0].isoDate)}–${shortAr(slice[slice.length - 1].isoDate)}`;
+
+  const recentLabel = rangeLabel(recentSlice);
+  const previousLabel = rangeLabel(previousSlice);
+
+  if (prevMsgs < 10 || recMsgs < 10) {
+    return {
+      recentConvPct: recMsgs > 0 ? Number(((recOrders / recMsgs) * 100).toFixed(1)) : null,
+      previousConvPct: prevMsgs > 0 ? Number(((prevOrders / prevMsgs) * 100).toFixed(1)) : null,
+      deltaPctPoints: null,
+      direction: 'insufficient',
+      recentLabel,
+      previousLabel,
+    };
+  }
+
+  const previousConvPct = Number(((prevOrders / prevMsgs) * 100).toFixed(1));
+  const recentConvPct = Number(((recOrders / recMsgs) * 100).toFixed(1));
+  const deltaPctPoints = Number((recentConvPct - previousConvPct).toFixed(1));
+  const direction: ConversionTrendSummary['direction'] =
+    deltaPctPoints >= 0.8 ? 'up' : deltaPctPoints <= -0.8 ? 'down' : 'flat';
+
+  return {
+    recentConvPct,
+    previousConvPct,
+    deltaPctPoints,
+    direction,
+    recentLabel,
+    previousLabel,
+  };
+}
+
 const BUCKET_META: Array<{ bucket: AttributionBucket; label: string; shortLabel: string }> = [
   { bucket: 'meta_ad_new', label: 'Meta Ads · Cliente Nuevo', shortLabel: 'Meta Nuevo' },
   { bucket: 'meta_ad_repeat', label: 'Meta Ads · Recompra vía Anuncio', shortLabel: 'Meta Recompra' },
@@ -554,6 +664,18 @@ export function buildConversionReport({
     daysSum: number;
     daysCount: number;
     isUnmapped: boolean;
+    daily: Map<
+      string,
+      {
+        isoDate: string;
+        messages: number;
+        totalOrders: number;
+        newOrders: number;
+        repeatAdOrders: number;
+        totalInvestmentArs: number;
+        revenueArs: number;
+      }
+    >;
     ads: Map<
       string,
       {
@@ -586,6 +708,7 @@ export function buildConversionReport({
       metaMessages: number;
       metaInvestmentArs: number;
       attributedRevenueArs: number;
+      totalRevenueArs: number;
     }
   >();
 
@@ -603,10 +726,34 @@ export function buildConversionReport({
         metaMessages: 0,
         metaInvestmentArs: 0,
         attributedRevenueArs: 0,
+        totalRevenueArs: 0,
       };
       dailyMap.set(isoDate, d);
     }
     return d;
+  };
+
+  // Pre-seed every calendar day in [dateFrom, dateTo] so daily charts never skip quiet days
+  const allRangeDates = enumerateIsoDates(dateFrom, dateTo);
+  for (const d of allRangeDates) {
+    ensureDay(d);
+  }
+
+  const ensureCampaignDay = (camp: MutableCampaign, isoDate: string) => {
+    let cd = camp.daily.get(isoDate);
+    if (!cd) {
+      cd = {
+        isoDate,
+        messages: 0,
+        totalOrders: 0,
+        newOrders: 0,
+        repeatAdOrders: 0,
+        totalInvestmentArs: 0,
+        revenueArs: 0,
+      };
+      camp.daily.set(isoDate, cd);
+    }
+    return cd;
   };
 
   for (const r of metaRows) {
@@ -634,6 +781,7 @@ export function buildConversionReport({
         daysSum: 0,
         daysCount: 0,
         isUnmapped: false,
+        daily: new Map(),
         ads: new Map(),
       };
       campaignsByKey.set(key, camp);
@@ -654,6 +802,9 @@ export function buildConversionReport({
       const day = ensureDay(r.date_ar);
       day.metaMessages += msgs;
       day.metaInvestmentArs += spend + fee;
+      const cDay = ensureCampaignDay(camp, r.date_ar);
+      cDay.messages += msgs;
+      cDay.totalInvestmentArs += spend + fee;
     }
   }
 
@@ -708,6 +859,7 @@ export function buildConversionReport({
 
     const day = ensureDay(o.orderDate);
     day.totalOrders += 1;
+    day.totalRevenueArs += o.totalAmount;
     if (o.bucket === 'meta_ad_new') {
       day.metaAdNew += 1;
       day.attributedRevenueArs += o.totalAmount;
@@ -753,6 +905,7 @@ export function buildConversionReport({
           daysSum: 0,
           daysCount: 0,
           isUnmapped,
+          daily: new Map(),
           ads: new Map(),
         };
         campaignsByKey.set(campKey, camp);
@@ -761,12 +914,17 @@ export function buildConversionReport({
 
       camp.totalOrders += 1;
       camp.revenueArs += o.totalAmount;
+      const cDay = ensureCampaignDay(camp, o.orderDate);
+      cDay.totalOrders += 1;
+      cDay.revenueArs += o.totalAmount;
       if (o.bucket === 'meta_ad_new') {
         camp.newOrders += 1;
         camp.newRevenueArs += o.totalAmount;
+        cDay.newOrders += 1;
       } else {
         camp.repeatAdOrders += 1;
         camp.repeatAdRevenueArs += o.totalAmount;
+        cDay.repeatAdOrders += 1;
       }
       if (o.daysToPurchase !== null) {
         camp.daysSum += o.daysToPurchase;
@@ -852,6 +1010,39 @@ export function buildConversionReport({
         };
       }
 
+      const dailyDates = allRangeDates.length
+        ? allRangeDates
+        : Array.from(c.daily.keys()).sort();
+      const daily: CampaignDailyPoint[] = dailyDates.map(isoDate => {
+        const d = c.daily.get(isoDate) || {
+          isoDate,
+          messages: 0,
+          totalOrders: 0,
+          newOrders: 0,
+          repeatAdOrders: 0,
+          totalInvestmentArs: 0,
+          revenueArs: 0,
+        };
+        return {
+          isoDate,
+          dateAr: isoToAr(isoDate),
+          messages: d.messages,
+          totalOrders: d.totalOrders,
+          newOrders: d.newOrders,
+          repeatAdOrders: d.repeatAdOrders,
+          totalInvestmentArs: Math.round(d.totalInvestmentArs),
+          revenueArs: Math.round(d.revenueArs),
+          conversionRatePct: d.messages > 0 ? Number(((d.totalOrders / d.messages) * 100).toFixed(1)) : null,
+          newConversionRatePct: d.messages > 0 ? Number(((d.newOrders / d.messages) * 100).toFixed(1)) : null,
+          cpaArs: d.totalOrders > 0 ? Math.round(d.totalInvestmentArs / d.totalOrders) : null,
+          roas: d.totalInvestmentArs > 0 ? Number((d.revenueArs / d.totalInvestmentArs).toFixed(2)) : null,
+        };
+      });
+
+      const trend = computeConversionTrend(
+        daily.map(d => ({ isoDate: d.isoDate, messages: d.messages, orders: d.totalOrders }))
+      );
+
       return {
         key: c.key,
         campaignId: c.campaignId,
@@ -877,6 +1068,8 @@ export function buildConversionReport({
         roas,
         avgDaysToPurchase,
         isUnmapped: c.isUnmapped,
+        trend,
+        daily,
         ads,
       };
     })
@@ -910,21 +1103,32 @@ export function buildConversionReport({
     .sort((a, b) => a.isoDate.localeCompare(b.isoDate))
     .map(d => {
       const metaOrders = d.metaAdNew + d.metaAdRepeat;
+      const invest = Math.round(d.metaInvestmentArs);
+      const attrRev = Math.round(d.attributedRevenueArs);
       return {
         isoDate: d.isoDate,
         dateAr: isoToAr(d.isoDate),
         totalOrders: d.totalOrders,
+        metaOrders,
         metaAdNew: d.metaAdNew,
         metaAdRepeat: d.metaAdRepeat,
         repeatDirect: d.repeatDirect,
         organicDirect: d.organicDirect,
         untraceable: d.untraceable,
         metaMessages: d.metaMessages,
-        metaInvestmentArs: Math.round(d.metaInvestmentArs),
-        attributedRevenueArs: Math.round(d.attributedRevenueArs),
-        conversionRatePct: d.metaMessages > 0 ? Number(((metaOrders / d.metaMessages) * 100).toFixed(2)) : null,
+        metaInvestmentArs: invest,
+        attributedRevenueArs: attrRev,
+        totalRevenueArs: Math.round(d.totalRevenueArs),
+        conversionRatePct: d.metaMessages > 0 ? Number(((metaOrders / d.metaMessages) * 100).toFixed(1)) : null,
+        newConversionRatePct: d.metaMessages > 0 ? Number(((d.metaAdNew / d.metaMessages) * 100).toFixed(1)) : null,
+        cpaArs: metaOrders > 0 ? Math.round(invest / metaOrders) : null,
+        roas: invest > 0 ? Number((attrRev / invest).toFixed(2)) : null,
       };
     });
+
+  const globalTrend = computeConversionTrend(
+    dailyTrend.map(d => ({ isoDate: d.isoDate, messages: d.metaMessages, orders: d.metaOrders }))
+  );
 
   return {
     dateFrom,
@@ -956,6 +1160,7 @@ export function buildConversionReport({
       avgDaysToPurchase: daysGlobalCount > 0 ? Number((daysGlobalSum / daysGlobalCount).toFixed(1)) : null,
       manualMetaActuallyRepeatDirect,
       manualMetaActuallyOrganic,
+      globalTrend,
     },
     originBreakdown,
     organicSubchannels: Array.from(organicSubMap.entries())

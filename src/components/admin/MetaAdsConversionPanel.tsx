@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   Target,
   TrendingUp,
+  TrendingDown,
+  Minus,
+  BarChart3,
   Users,
   UserCheck,
   Sparkles,
@@ -34,6 +37,7 @@ import type {
   CampaignConversionRow,
   ClassifiedOrder,
   ConversionReport,
+  ConversionTrendSummary,
 } from '@/lib/metaAdsAttribution';
 
 interface SyncStatus {
@@ -100,6 +104,98 @@ function formatPct(value: number | null | undefined, digits = 1): string {
   return `${value.toLocaleString('es-AR', { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`;
 }
 
+function formatShortDayAr(isoDate: string): string {
+  const parts = isoDate.split('-');
+  return parts.length === 3 ? `${parts[2]}/${parts[1]}` : isoDate;
+}
+
+function formatCompactMoney(value: number): string {
+  if (!Number.isFinite(value) || value === 0) return '$0';
+  if (Math.abs(value) >= 1_000_000) return `$${(value / 1_000_000).toFixed(1)}M`;
+  if (Math.abs(value) >= 1_000) return `$${Math.round(value / 1_000)}k`;
+  return `$${Math.round(value)}`;
+}
+
+function TrendBadge({
+  trend,
+  onClick,
+  compact = false,
+}: {
+  trend: ConversionTrendSummary;
+  onClick?: () => void;
+  compact?: boolean;
+}) {
+  const title =
+    trend.direction === 'insufficient'
+      ? 'Muestra insuficiente para comparar tendencia (se requieren al menos 10 mensajes por tramo).'
+      : `Tramo reciente (${trend.recentLabel}): ${formatPct(trend.recentConvPct, 1)} vs tramo anterior (${trend.previousLabel}): ${formatPct(trend.previousConvPct, 1)}`;
+
+  const cls =
+    trend.direction === 'up'
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+      : trend.direction === 'down'
+      ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+      : trend.direction === 'flat'
+      ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70'
+      : 'bg-slate-50 text-slate-400 border-slate-200/80 hover:bg-slate-100';
+
+  const Icon =
+    trend.direction === 'up'
+      ? TrendingUp
+      : trend.direction === 'down'
+      ? TrendingDown
+      : Minus;
+
+  const deltaText =
+    trend.deltaPctPoints !== null
+      ? `${trend.deltaPctPoints > 0 ? '+' : ''}${trend.deltaPctPoints.toLocaleString('es-AR', {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        })} pp`
+      : '';
+
+  const label =
+    trend.direction === 'up'
+      ? compact
+        ? deltaText
+        : `Subiendo ${deltaText}`
+      : trend.direction === 'down'
+      ? compact
+        ? deltaText
+        : `Bajando ${deltaText}`
+      : trend.direction === 'flat'
+      ? compact
+        ? 'Estable'
+        : `Estable (${deltaText})`
+      : compact
+      ? '—'
+      : 'Sin tendencia aún';
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={`${title} · Clic para ver evolución diaria`}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-mono font-black border transition-colors cursor-pointer ${cls}`}
+      >
+        <Icon className="w-3 h-3 shrink-0" />
+        <span>{label}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span
+      title={title}
+      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-mono font-black border ${cls}`}
+    >
+      <Icon className="w-3.5 h-3.5 shrink-0" />
+      <span>{label}</span>
+    </span>
+  );
+}
+
 const BUCKET_STYLES: Record<
   AttributionBucket,
   { bar: string; badge: string; dot: string; cardBg: string; label: string }
@@ -159,6 +255,15 @@ export default function MetaAdsConversionPanel({
   const [sortField, setSortField] = useState<SortField>('totalOrders');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [expandedCampaigns, setExpandedCampaigns] = useState<Set<string>>(new Set());
+
+  // Daily Evolution Panel State
+  const dailySectionRef = useRef<HTMLDivElement | null>(null);
+  const autoSyncedRangeRef = useRef<string>('');
+  const [dailyCampaignKey, setDailyCampaignKey] = useState<string>('all');
+  const [dailyMetric, setDailyMetric] = useState<'conversion' | 'orders' | 'cpa' | 'roas'>('conversion');
+  const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
+  const [showDailyTable, setShowDailyTable] = useState<boolean>(true);
+  const [autoSyncing, setAutoSyncing] = useState<boolean>(false);
 
   // Audit Orders Section
   const [showOrdersAudit, setShowOrdersAudit] = useState<boolean>(false);
@@ -225,6 +330,152 @@ export default function MetaAdsConversionPanel({
   useEffect(() => {
     fetchReport();
   }, [fetchReport, refreshTrigger]);
+
+  // Quiet automatic sync on open when there are a few newly created ZTicket orders pending
+  useEffect(() => {
+    const rangeKey = `${dateFrom}|${dateTo}`;
+    if (
+      loading ||
+      syncing ||
+      autoSyncing ||
+      !syncStatus ||
+      !syncStatus.zticketConfigured ||
+      syncStatus.pendingSyncOrders <= 0 ||
+      syncStatus.pendingSyncOrders > 30 ||
+      autoSyncedRangeRef.current === rangeKey
+    ) {
+      return;
+    }
+    autoSyncedRangeRef.current = rangeKey;
+    let cancelled = false;
+    (async () => {
+      setAutoSyncing(true);
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/admin/meta-ads-conversion', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            dateFrom,
+            dateTo,
+            maxOrders: 30,
+            force: false,
+            syncCatalog: true,
+          }),
+        });
+        if (!cancelled && res.ok) {
+          await fetchReport();
+        }
+      } catch {
+        // Silent best-effort auto-sync; manual button remains available
+      } finally {
+        if (!cancelled) setAutoSyncing(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, syncing, autoSyncing, syncStatus, dateFrom, dateTo, getAuthHeaders, fetchReport]);
+
+  // Reset campaign daily filter if the selected campaign disappears on date/account change
+  useEffect(() => {
+    if (dailyCampaignKey !== 'all' && report && !report.campaigns.some(c => c.key === dailyCampaignKey)) {
+      setDailyCampaignKey('all');
+    }
+  }, [dailyCampaignKey, report]);
+
+  const inspectCampaignDaily = (campaignKey: string) => {
+    setDailyCampaignKey(campaignKey);
+    setSelectedDayIso(null);
+    dailySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  // Unified daily series for either Global or a selected Campaign
+  const dailySeries = useMemo(() => {
+    if (!report) return [];
+    if (dailyCampaignKey === 'all') {
+      return report.dailyTrend.map(d => ({
+        isoDate: d.isoDate,
+        dateAr: d.dateAr,
+        messages: d.metaMessages,
+        metaOrders: d.metaOrders,
+        newOrders: d.metaAdNew,
+        repeatAdOrders: d.metaAdRepeat,
+        repeatDirect: d.repeatDirect,
+        organicDirect: d.organicDirect,
+        untraceable: d.untraceable,
+        totalOrders: d.totalOrders,
+        investmentArs: d.metaInvestmentArs,
+        revenueArs: d.attributedRevenueArs,
+        conversionRatePct: d.conversionRatePct,
+        newConversionRatePct: d.newConversionRatePct,
+        cpaArs: d.cpaArs,
+        roas: d.roas,
+      }));
+    }
+    const camp = report.campaigns.find(c => c.key === dailyCampaignKey);
+    if (!camp) return [];
+    return camp.daily.map(d => ({
+      isoDate: d.isoDate,
+      dateAr: d.dateAr,
+      messages: d.messages,
+      metaOrders: d.totalOrders,
+      newOrders: d.newOrders,
+      repeatAdOrders: d.repeatAdOrders,
+      repeatDirect: 0,
+      organicDirect: 0,
+      untraceable: 0,
+      totalOrders: d.totalOrders,
+      investmentArs: d.totalInvestmentArs,
+      revenueArs: d.revenueArs,
+      conversionRatePct: d.conversionRatePct,
+      newConversionRatePct: d.newConversionRatePct,
+      cpaArs: d.cpaArs,
+      roas: d.roas,
+    }));
+  }, [report, dailyCampaignKey]);
+
+  const activeDailyCampaign = useMemo(
+    () => (dailyCampaignKey === 'all' ? null : report?.campaigns.find(c => c.key === dailyCampaignKey) || null),
+    [report, dailyCampaignKey]
+  );
+
+  const activeDailyTrend: ConversionTrendSummary | null = activeDailyCampaign
+    ? activeDailyCampaign.trend
+    : report?.summary.globalTrend || null;
+
+  const activeDailyAvgConv = activeDailyCampaign
+    ? activeDailyCampaign.conversionRatePct
+    : report?.summary.overallConversionRatePct ?? null;
+
+  const activeDailyAvgRoas = activeDailyCampaign
+    ? activeDailyCampaign.roas
+    : report?.summary.attributedRoas ?? null;
+
+  const activeDailyAvgCpa = activeDailyCampaign
+    ? activeDailyCampaign.cpaArs
+    : report?.summary.blendedCpaArs ?? null;
+
+  const activeDayPoint = useMemo(() => {
+    if (!dailySeries.length) return null;
+    if (selectedDayIso) {
+      const found = dailySeries.find(d => d.isoDate === selectedDayIso);
+      if (found) return found;
+    }
+    // Default highlight to the latest day with activity
+    const latestActive = [...dailySeries].reverse().find(d => d.messages > 0 || d.totalOrders > 0);
+    return latestActive || dailySeries[dailySeries.length - 1];
+  }, [dailySeries, selectedDayIso]);
+
+  const prevDayOfActive = useMemo(() => {
+    if (!activeDayPoint) return null;
+    const idx = dailySeries.findIndex(d => d.isoDate === activeDayPoint.isoDate);
+    if (idx <= 0) return null;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (dailySeries[i].messages > 0 || dailySeries[i].metaOrders > 0) return dailySeries[i];
+    }
+    return null;
+  }, [dailySeries, activeDayPoint]);
 
   const handleSyncAttribution = async (force = false) => {
     setSyncing(true);
@@ -450,6 +701,13 @@ export default function MetaAdsConversionPanel({
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">
                   Atribución Last-Touch · ZTicket + Meta API
+                </span>
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200"
+                  title="Un Cloudflare Worker sincroniza automáticamente cada hora los pedidos nuevos de ZTicket, el catálogo de anuncios y el histórico diario de Meta Ads."
+                >
+                  <Clock className="w-3 h-3" />
+                  {autoSyncing ? 'Auto-sincronizando...' : 'Sync automática cada 1 h'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
@@ -893,6 +1151,479 @@ export default function MetaAdsConversionPanel({
             )}
           </div>
 
+          {/* Daily Evolution Chart & Day-by-Day Decision Table */}
+          <div
+            ref={dailySectionRef}
+            className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4 scroll-mt-4"
+          >
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    <BarChart3 className="w-4 h-4 text-indigo-600" />
+                    Evolución Diaria de Conversión
+                  </h3>
+                  {activeDailyTrend && <TrendBadge trend={activeDailyTrend} />}
+                  {activeDailyAvgConv !== null && (
+                    <span className="px-2.5 py-0.5 rounded-xl bg-slate-100 text-slate-700 text-[11px] font-mono font-bold">
+                      Prom. período: {formatPct(activeDailyAvgConv, 1)}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  {activeDailyCampaign
+                    ? `Campaña filtrada: ${activeDailyCampaign.campaignName} (${activeDailyCampaign.accountName}) · Comparación ${activeDailyTrend?.recentLabel || 'reciente'} vs ${activeDailyTrend?.previousLabel || 'anterior'}.`
+                    : 'Seguimiento día por día para detectar subas o bajas en la conversión, CPA y ROAS (global o filtrando por campaña).'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={dailyCampaignKey}
+                  onChange={e => {
+                    setDailyCampaignKey(e.target.value);
+                    setSelectedDayIso(null);
+                  }}
+                  className="h-9 max-w-xs px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="all">🌐 Todas las campañas (Global)</option>
+                  {report.campaigns
+                    .filter(c => c.messages > 0 || c.totalOrders > 0)
+                    .map(c => (
+                      <option key={c.key} value={c.key}>
+                        {c.campaignName.slice(0, 48)}
+                        {c.conversionRatePct !== null ? ` (${c.conversionRatePct.toFixed(1)}%)` : ''}
+                      </option>
+                    ))}
+                </select>
+
+                <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                  {(
+                    [
+                      { id: 'conversion', label: 'Conv. %' },
+                      { id: 'orders', label: 'Pedidos' },
+                      { id: 'cpa', label: 'CPA $' },
+                      { id: 'roas', label: 'ROAS' },
+                    ] as const
+                  ).map(m => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setDailyMetric(m.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        dailyMetric === m.id
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Selected/Hovered Day Inspection Bar */}
+            {activeDayPoint && (
+              <div className="p-3.5 rounded-2xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="px-2.5 py-1 rounded-lg bg-white/10 font-mono font-black text-indigo-200">
+                    {activeDayPoint.dateAr}
+                  </span>
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-lg font-black font-mono text-emerald-400">
+                      {formatPct(activeDayPoint.conversionRatePct, 1)}
+                    </span>
+                    <span className="text-[11px] text-slate-300 font-semibold">
+                      ({activeDayPoint.metaOrders} ped. / {activeDayPoint.messages} msgs)
+                    </span>
+                    {prevDayOfActive &&
+                      activeDayPoint.conversionRatePct !== null &&
+                      prevDayOfActive.conversionRatePct !== null && (() => {
+                        const dpp = Number(
+                          (activeDayPoint.conversionRatePct - prevDayOfActive.conversionRatePct).toFixed(1)
+                        );
+                        return (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-black ${
+                              dpp > 0
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : dpp < 0
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {dpp > 0 ? '↑ +' : dpp < 0 ? '↓ ' : '→ '}
+                            {dpp} pp vs {formatShortDayAr(prevDayOfActive.isoDate)}
+                          </span>
+                        );
+                      })()}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono">
+                  <span>
+                    <span className="text-slate-400">Nuevos/Rec: </span>
+                    <strong className="text-emerald-300">{activeDayPoint.newOrders}N</strong>
+                    {' / '}
+                    <strong className="text-violet-300">{activeDayPoint.repeatAdOrders}R</strong>
+                  </span>
+                  {dailyCampaignKey === 'all' && (
+                    <span>
+                      <span className="text-slate-400">Cli. Directo: </span>
+                      <strong className="text-sky-300">{activeDayPoint.repeatDirect}</strong>
+                      <span className="text-slate-500"> · </span>
+                      <span className="text-slate-400">Org.: </span>
+                      <strong className="text-amber-300">{activeDayPoint.organicDirect}</strong>
+                    </span>
+                  )}
+                  <span>
+                    <span className="text-slate-400">Inv: </span>
+                    <strong>{formatPrice(activeDayPoint.investmentArs)}</strong>
+                  </span>
+                  <span>
+                    <span className="text-slate-400">CPA: </span>
+                    <strong>{activeDayPoint.cpaArs !== null ? formatPrice(activeDayPoint.cpaArs) : '—'}</strong>
+                  </span>
+                  <span>
+                    <span className="text-slate-400">ROAS: </span>
+                    <strong className="text-emerald-300">
+                      {activeDayPoint.roas !== null ? `${activeDayPoint.roas.toFixed(1)}x` : '—'}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Vertical Interactive Bar Chart */}
+            {dailySeries.length > 0 ? (() => {
+              const rawMax = Math.max(
+                ...dailySeries.map(d => {
+                  if (dailyMetric === 'conversion') return d.conversionRatePct || 0;
+                  if (dailyMetric === 'orders') return dailyCampaignKey === 'all' ? d.totalOrders : d.metaOrders;
+                  if (dailyMetric === 'cpa') return d.cpaArs || 0;
+                  return d.roas || 0;
+                }),
+                1
+              );
+              const refLineVal =
+                dailyMetric === 'conversion'
+                  ? activeDailyAvgConv
+                  : dailyMetric === 'roas'
+                  ? activeDailyAvgRoas
+                  : dailyMetric === 'cpa'
+                  ? activeDailyAvgCpa
+                  : null;
+              const chartMax = Math.max(rawMax, refLineVal || 0) * 1.15;
+              const refLineBottomPct =
+                refLineVal !== null && refLineVal > 0 && chartMax > 0
+                  ? Math.min(95, (refLineVal / chartMax) * 100)
+                  : null;
+
+              return (
+                <div className="space-y-2">
+                  <div className="relative h-56 pt-6 pb-1 px-2 bg-slate-50/70 rounded-2xl border border-slate-100 overflow-x-auto">
+                    <div
+                      className="relative h-full flex items-end gap-1.5"
+                      style={{ minWidth: `${Math.max(dailySeries.length * 44, 520)}px` }}
+                    >
+                      {/* Period Average Reference Line */}
+                      {refLineBottomPct !== null && (
+                        <div
+                          className="pointer-events-none absolute left-0 right-0 border-t-2 border-dashed border-indigo-400/70 z-10"
+                          style={{ bottom: `${refLineBottomPct}%` }}
+                        >
+                          <span className="absolute right-1 -top-5 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9.5px] font-mono font-black shadow-xs">
+                            Prom:{' '}
+                            {dailyMetric === 'conversion'
+                              ? formatPct(refLineVal, 1)
+                              : dailyMetric === 'roas'
+                              ? `${refLineVal?.toFixed(1)}x`
+                              : formatCompactMoney(refLineVal || 0)}
+                          </span>
+                        </div>
+                      )}
+
+                      {dailySeries.map(d => {
+                        const isSelected = activeDayPoint?.isoDate === d.isoDate;
+                        const val =
+                          dailyMetric === 'conversion'
+                            ? d.conversionRatePct || 0
+                            : dailyMetric === 'orders'
+                            ? dailyCampaignKey === 'all'
+                              ? d.totalOrders
+                              : d.metaOrders
+                            : dailyMetric === 'cpa'
+                            ? d.cpaArs || 0
+                            : d.roas || 0;
+                        const heightPct = val > 0 ? Math.max(4, (val / chartMax) * 100) : 0;
+
+                        const topLabel =
+                          dailyMetric === 'conversion'
+                            ? d.conversionRatePct !== null
+                              ? `${d.conversionRatePct.toFixed(1)}%`
+                              : ''
+                            : dailyMetric === 'orders'
+                            ? val > 0
+                              ? String(val)
+                              : ''
+                            : dailyMetric === 'cpa'
+                            ? d.cpaArs
+                              ? formatCompactMoney(d.cpaArs)
+                              : ''
+                            : d.roas
+                            ? `${d.roas.toFixed(1)}x`
+                            : '';
+
+                        const barColor =
+                          dailyMetric === 'conversion'
+                            ? activeDailyAvgConv !== null && (d.conversionRatePct || 0) >= activeDailyAvgConv
+                              ? 'bg-emerald-500'
+                              : (d.conversionRatePct || 0) > 0
+                              ? 'bg-amber-400'
+                              : 'bg-slate-200'
+                            : dailyMetric === 'cpa'
+                            ? activeDailyAvgCpa !== null && d.cpaArs !== null && d.cpaArs <= activeDailyAvgCpa
+                              ? 'bg-emerald-500'
+                              : 'bg-rose-400'
+                            : dailyMetric === 'roas'
+                            ? (d.roas || 0) >= 6
+                              ? 'bg-emerald-500'
+                              : (d.roas || 0) >= 3
+                              ? 'bg-indigo-500'
+                              : 'bg-amber-400'
+                            : 'bg-indigo-500';
+
+                        return (
+                          <button
+                            key={d.isoDate}
+                            type="button"
+                            onMouseEnter={() => setSelectedDayIso(d.isoDate)}
+                            onClick={() => setSelectedDayIso(d.isoDate)}
+                            className={`flex-1 h-full flex flex-col justify-end items-center group cursor-pointer rounded-xl px-0.5 transition-colors ${
+                              isSelected ? 'bg-indigo-100/60' : 'hover:bg-slate-100/80'
+                            }`}
+                          >
+                            <span
+                              className={`text-[9.5px] font-mono font-black mb-1 leading-none ${
+                                isSelected ? 'text-indigo-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {topLabel}
+                            </span>
+                            {dailyMetric === 'orders' && val > 0 ? (
+                              <div
+                                className="w-full max-w-[32px] rounded-t-lg overflow-hidden flex flex-col-reverse shadow-xs"
+                                style={{ height: `${heightPct}%` }}
+                              >
+                                {d.newOrders > 0 && (
+                                  <div
+                                    className="w-full bg-emerald-500"
+                                    style={{ height: `${(d.newOrders / val) * 100}%` }}
+                                  />
+                                )}
+                                {d.repeatAdOrders > 0 && (
+                                  <div
+                                    className="w-full bg-violet-500"
+                                    style={{ height: `${(d.repeatAdOrders / val) * 100}%` }}
+                                  />
+                                )}
+                                {dailyCampaignKey === 'all' && d.repeatDirect > 0 && (
+                                  <div
+                                    className="w-full bg-sky-500"
+                                    style={{ height: `${(d.repeatDirect / val) * 100}%` }}
+                                  />
+                                )}
+                                {dailyCampaignKey === 'all' && d.organicDirect > 0 && (
+                                  <div
+                                    className="w-full bg-amber-400"
+                                    style={{ height: `${(d.organicDirect / val) * 100}%` }}
+                                  />
+                                )}
+                                {dailyCampaignKey === 'all' && d.untraceable > 0 && (
+                                  <div
+                                    className="w-full bg-slate-300"
+                                    style={{ height: `${(d.untraceable / val) * 100}%` }}
+                                  />
+                                )}
+                              </div>
+                            ) : (
+                              <div
+                                className={`w-full max-w-[32px] rounded-t-lg transition-all ${barColor} ${
+                                  isSelected ? 'ring-2 ring-indigo-600 ring-offset-1' : ''
+                                }`}
+                                style={{ height: `${heightPct}%` }}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* X-Axis Dates (DD/MM) */}
+                  <div className="overflow-x-auto px-2">
+                    <div
+                      className="flex items-center gap-1.5"
+                      style={{ minWidth: `${Math.max(dailySeries.length * 44, 520)}px` }}
+                    >
+                      {dailySeries.map(d => (
+                        <button
+                          key={`lbl-${d.isoDate}`}
+                          type="button"
+                          onClick={() => setSelectedDayIso(d.isoDate)}
+                          className={`flex-1 text-center text-[10px] font-mono font-bold cursor-pointer ${
+                            activeDayPoint?.isoDate === d.isoDate ? 'text-indigo-700 font-black' : 'text-slate-400'
+                          }`}
+                        >
+                          {formatShortDayAr(d.isoDate)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Legend when viewing stacked orders */}
+                  {dailyMetric === 'orders' && (
+                    <div className="flex flex-wrap items-center gap-3 pt-1 text-[10.5px] font-bold text-slate-600">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" /> Meta Nuevo
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-violet-500" /> Meta Recompra
+                      </span>
+                      {dailyCampaignKey === 'all' && (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" /> Cliente Directo
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" /> Orgánico / Otros
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-slate-300" /> Sin trazabilidad
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })() : (
+              <p className="text-xs text-slate-400 text-center py-6">Sin datos diarios para el rango seleccionado.</p>
+            )}
+
+            {/* Toggleable Day-by-Day Table */}
+            <div className="pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowDailyTable(prev => !prev)}
+                className="text-xs font-black text-indigo-600 hover:text-indigo-800 flex items-center gap-1.5 cursor-pointer"
+              >
+                {showDailyTable ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                {showDailyTable ? 'Ocultar tabla día por día' : `Ver tabla día por día (${dailySeries.length} días)`}
+              </button>
+
+              {showDailyTable && dailySeries.length > 0 && (
+                <div className="mt-3 overflow-x-auto max-h-80 overflow-y-auto rounded-2xl border border-slate-200/80">
+                  <table className="w-full min-w-[820px] text-left border-collapse text-xs">
+                    <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="py-2.5 px-3">Fecha</th>
+                        <th className="py-2.5 px-3 text-right">Msgs Meta</th>
+                        <th className="py-2.5 px-3 text-right">Pedidos Meta (N / R)</th>
+                        <th className="py-2.5 px-3 text-right">Conversión %</th>
+                        {dailyCampaignKey === 'all' && (
+                          <>
+                            <th className="py-2.5 px-3 text-right">Cli. Directo</th>
+                            <th className="py-2.5 px-3 text-right">Orgánico</th>
+                          </>
+                        )}
+                        <th className="py-2.5 px-3 text-right">Inversión</th>
+                        <th className="py-2.5 px-3 text-right">CPA Real</th>
+                        <th className="py-2.5 px-3 text-right">Facturación Atrib.</th>
+                        <th className="py-2.5 px-3 text-right">ROAS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
+                      {[...dailySeries].reverse().map((d, revIdx, arr) => {
+                        const prevChrono = arr[revIdx + 1];
+                        const delta =
+                          d.conversionRatePct !== null && prevChrono?.conversionRatePct !== null && prevChrono?.conversionRatePct !== undefined
+                            ? Number((d.conversionRatePct - prevChrono.conversionRatePct).toFixed(1))
+                            : null;
+                        const isSelected = activeDayPoint?.isoDate === d.isoDate;
+
+                        return (
+                          <tr
+                            key={`row-${d.isoDate}`}
+                            onClick={() => setSelectedDayIso(d.isoDate)}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? 'bg-indigo-50/60' : 'hover:bg-slate-50/70'
+                            }`}
+                          >
+                            <td className="py-2 px-3 font-mono font-black text-slate-900 whitespace-nowrap">
+                              {d.dateAr}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-indigo-600">
+                              {d.messages.toLocaleString('es-AR')}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono">
+                              <span className="text-slate-900 font-black">{d.metaOrders}</span>
+                              {d.metaOrders > 0 && (
+                                <span className="ml-1.5 text-[10px] text-slate-400">
+                                  ({d.newOrders}N / {d.repeatAdOrders}R)
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-black border ${
+                                  d.conversionRatePct === null
+                                    ? 'bg-slate-50 text-slate-400 border-slate-200'
+                                    : activeDailyAvgConv !== null && d.conversionRatePct >= activeDailyAvgConv
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                                }`}
+                              >
+                                {formatPct(d.conversionRatePct, 1)}
+                              </span>
+                              {delta !== null && delta !== 0 && (
+                                <span
+                                  className={`ml-1.5 text-[10px] font-black ${
+                                    delta > 0 ? 'text-emerald-600' : 'text-rose-600'
+                                  }`}
+                                >
+                                  {delta > 0 ? `↑+${delta}` : `↓${delta}`}
+                                </span>
+                              )}
+                            </td>
+                            {dailyCampaignKey === 'all' && (
+                              <>
+                                <td className="py-2 px-3 text-right font-mono text-sky-700">{d.repeatDirect}</td>
+                                <td className="py-2 px-3 text-right font-mono text-amber-700">{d.organicDirect}</td>
+                              </>
+                            )}
+                            <td className="py-2 px-3 text-right font-mono text-slate-800">
+                              {formatPrice(d.investmentArs)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-700">
+                              {d.cpaArs !== null ? formatPrice(d.cpaArs) : '—'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-emerald-700">
+                              {formatPrice(d.revenueArs)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-900">
+                              {d.roas !== null ? `${d.roas.toFixed(1)}x` : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Campaign Conversion Table */}
           <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
             <div className="p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -985,13 +1716,14 @@ export default function MetaAdsConversionPanel({
                         {sortIcon('roas')}
                       </div>
                     </th>
+                    <th className="p-4 text-center">Tendencia</th>
                     <th className="p-4 text-center">Maduración</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
                   {filteredCampaigns.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="p-10 text-center text-slate-400">
+                      <td colSpan={10} className="p-10 text-center text-slate-400">
                         No hay campañas con actividad o pedidos atribuidos para los filtros elegidos.
                       </td>
                     </tr>
@@ -1116,6 +1848,13 @@ export default function MetaAdsConversionPanel({
                                 <span className="text-slate-300">—</span>
                               )}
                             </td>
+                            <td className="p-4 text-center whitespace-nowrap">
+                              <TrendBadge
+                                trend={c.trend}
+                                compact
+                                onClick={() => inspectCampaignDaily(c.key)}
+                              />
+                            </td>
                             <td className="p-4 text-center font-mono text-slate-500">
                               {c.avgDaysToPurchase !== null ? `${c.avgDaysToPurchase}d` : '—'}
                             </td>
@@ -1124,7 +1863,7 @@ export default function MetaAdsConversionPanel({
                           {/* Expanded Per-Ad Attribution Rows */}
                           {expanded && hasAds && (
                             <tr className="bg-slate-50/70">
-                              <td colSpan={9} className="p-3 pl-10">
+                              <td colSpan={10} className="p-3 pl-10">
                                 <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
                                   <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                                     <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-700">

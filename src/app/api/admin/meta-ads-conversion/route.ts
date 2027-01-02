@@ -59,6 +59,35 @@ function isValidIsoDate(value: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function authorizeCronSecret(request: NextRequest): {
+  db: SupabaseClient;
+  actorName: string;
+} | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const expectedSecret = (
+    process.env.ATTRIBUTION_CRON_SECRET ||
+    process.env.META_BALANCE_WEBHOOK_SECRET ||
+    ''
+  ).trim();
+  const provided = (request.headers.get('x-cron-secret') || '').trim();
+  if (!url || !serviceKey || !expectedSecret || !provided) return null;
+  if (!constantTimeEqual(provided, expectedSecret)) return null;
+  return {
+    db: createClient(url, serviceKey, { auth: { persistSession: false } }),
+    actorName: 'cron:attribution-sync',
+  };
+}
+
 async function authorizeAdmin(request: NextRequest): Promise<{
   db: SupabaseClient;
   user: { id: string; email?: string | null };
@@ -362,7 +391,8 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const auth = await authorizeAdmin(request);
+    const cronAuth = authorizeCronSecret(request);
+    const auth = cronAuth || (await authorizeAdmin(request));
     if (!auth) {
       return jsonError('No autorizado para sincronizar atribución de campañas.', 401);
     }
