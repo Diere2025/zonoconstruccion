@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { reportingDates, type Metrics } from '@/lib/meta-ads-review';
 import { zonoAccounts } from '@/lib/metaZonoBalance.mjs';
 import { extractMetaLoadsFromActivities, persistMetaLoads } from '@/lib/metaAdAccountLoads';
+import { upsertMetaAdsCatalogRows, type MetaAdCatalogRow } from '@/lib/metaAdsCatalogServer';
 
 const TTL = 180000;
 const cacheMap = new Map<string, { at: number; data: any }>();
@@ -190,6 +191,31 @@ export async function GET(request: Request) {
             }
         }
         const metadata = await graph(cfg, cfg.id + '/ads', { fields: 'id,name,status,effective_status,campaign_id,campaign{id,name,status,effective_status,daily_budget},adset{id,name,daily_budget,optimization_goal,learning_stage_info},creative{thumbnail_url,image_url,title,body}', limit: '150' }, true);
+        const catalogRows: MetaAdCatalogRow[] = metadata
+            .filter((ad: any) => ad?.id && (ad?.campaign?.id || ad?.campaign_id))
+            .map((ad: any) => ({
+                ad_id: String(ad.id).trim(),
+                account_id: cfg.id,
+                account_name: accountName,
+                currency: account.currency === 'USD' ? 'USD' : 'ARS',
+                campaign_id: String(ad.campaign?.id || ad.campaign_id).trim(),
+                campaign_name: String(ad.campaign?.name || ad.campaign_id || '').trim(),
+                adset_id: ad.adset?.id || null,
+                adset_name: ad.adset?.name || null,
+                ad_name: String(ad.name || ad.id).trim(),
+                ad_status: ad.status || null,
+                effective_status: ad.effective_status || null,
+                title: ad.creative?.title || null,
+                body: ad.creative?.body || null,
+                thumbnail_url: ad.creative?.thumbnail_url || null,
+            }));
+        if (catalogRows.length) {
+            try {
+                await upsertMetaAdsCatalogRows(catalogRows);
+            } catch (catalogErr) {
+                console.warn('[meta-ads-live] No se pudo actualizar meta_ads_catalog:', catalogErr);
+            }
+        }
         const adsById = new Map<string, any>(metadata.map((ad: any) => [ad.id, ad]));
         for (const period of Object.keys(windows))
             for (const r of insights[period + '_ad'])

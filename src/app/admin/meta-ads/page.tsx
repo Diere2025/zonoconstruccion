@@ -47,6 +47,8 @@ import { formatPrice } from "@/lib/utils";
 
 import MetaReview from '@/components/admin/MetaReview';
 import MetaAdsLoadsPanel from '@/components/admin/MetaAdsLoadsPanel';
+import MetaAdsConversionPanel from '@/components/admin/MetaAdsConversionPanel';
+import { supabase } from '@/lib/supabase';
 import ReportDateRangePicker, { displayReportDate } from '@/components/ui/ReportDateRangePicker';
 import { financeDateRange } from '@/lib/financeDateRange';
 import { diagnose, readHistoryResponse, readLiveResponse, type Periods, type Diagnosis } from '@/lib/meta-ads-review';
@@ -282,8 +284,17 @@ function DateInput({
 }
 
 export default function MetaAdsPage() {
-  const [activeTab, setActiveTab] = useState<'live' | 'charts' | 'history' | 'loads'>('live');
+  const [activeTab, setActiveTab] = useState<'live' | 'conversion' | 'charts' | 'history' | 'loads'>('live');
   const [loadsRefreshTrigger, setLoadsRefreshTrigger] = useState(0);
+  const [conversionRefreshTrigger, setConversionRefreshTrigger] = useState(0);
+  const [liveConversionIndex, setLiveConversionIndex] = useState<Record<string, {
+    totalOrders: number;
+    newOrders: number;
+    repeatAdOrders: number;
+    revenueArs: number;
+    avgDaysToPurchase: number | null;
+    ads: Record<string, { totalOrders: number; newOrders: number; repeatAdOrders: number; revenueArs: number }>;
+  }>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>("");
@@ -695,6 +706,31 @@ export default function MetaAdsPage() {
     loadLiveData(false, from, to);
   };
 
+  // Load real attributed orders/conversion index for the active live date range
+  const loadLiveConversionIndex = useCallback(async (from: string, to: string) => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) return;
+      const qs = new URLSearchParams({ dateFrom: from, dateTo: to, includeOrders: 'false' });
+      const res = await fetch(`/api/admin/meta-ads-conversion?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.success && data?.report?.campaignIndex) {
+        setLiveConversionIndex(data.report.campaignIndex);
+      }
+    } catch {
+      // Non-blocking enrichment for live campaign rows
+    }
+  }, []);
+
+  useEffect(() => {
+    loadLiveConversionIndex(liveDateFrom, liveDateTo);
+  }, [loadLiveConversionIndex, liveDateFrom, liveDateTo]);
+
   // Initial load
   const initialLoadedRef = useRef(false);
   useEffect(() => {
@@ -711,7 +747,12 @@ export default function MetaAdsPage() {
   const handleRefresh = async () => {
     setRefreshing(true);
     if (activeTab === 'live') {
-      await loadLiveData(true, liveDateFrom, liveDateTo);
+      await Promise.all([
+        loadLiveData(true, liveDateFrom, liveDateTo),
+        loadLiveConversionIndex(liveDateFrom, liveDateTo),
+      ]);
+    } else if (activeTab === 'conversion') {
+      setConversionRefreshTrigger(prev => prev + 1);
     } else if (activeTab === 'loads') {
       setLoadsRefreshTrigger(prev => prev + 1);
     } else {
@@ -945,7 +986,7 @@ export default function MetaAdsPage() {
             className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl text-xs font-black flex items-center gap-2 shadow-md shadow-slate-900/10 transition-all cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? 'Consultando...' : activeTab === 'live' ? 'Actualizar Meta Ads' : activeTab === 'loads' ? 'Recargar Cargas' : 'Sincronizar Planilla'}
+            {refreshing ? 'Consultando...' : activeTab === 'live' ? 'Actualizar Meta Ads' : activeTab === 'conversion' ? 'Recargar Conversión' : activeTab === 'loads' ? 'Recargar Cargas' : 'Sincronizar Planilla'}
           </button>
         </div>
       </div>
@@ -962,6 +1003,17 @@ export default function MetaAdsPage() {
         >
           <Activity className="w-4 h-4" />
           {isLiveToday ? '⚡ En Vivo Hoy (Meta API Directa)' : `⚡ Meta API Directa (${livePeriodShortLabel})`}
+        </button>
+        <button
+          onClick={() => setActiveTab('conversion')}
+          className={`px-5 py-2.5 rounded-2xl font-black text-xs transition-all flex items-center gap-2 cursor-pointer ${
+            activeTab === 'conversion'
+              ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Target className="w-4 h-4" />
+          🎯 Conversión & Atribución
         </button>
         <button
           onClick={() => setActiveTab('charts')}
@@ -1000,6 +1052,8 @@ export default function MetaAdsPage() {
 
       {activeTab === 'loads' ? (
         <MetaAdsLoadsPanel refreshTrigger={loadsRefreshTrigger} liveAccounts={liveData?.accounts || []} />
+      ) : activeTab === 'conversion' ? (
+        <MetaAdsConversionPanel refreshTrigger={conversionRefreshTrigger} />
       ) : loading ? (
         <div className="flex flex-col items-center justify-center p-16 space-y-3 bg-white rounded-3xl border border-slate-100">
           <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
@@ -2117,6 +2171,12 @@ export default function MetaAdsPage() {
                             Proyectado fin del día
                           </th>
                         )}
+                        <th
+                          className="p-4 text-right text-emerald-700 bg-emerald-50/40"
+                          title="Pedidos reales atribuidos a esta campaña vía ZTicket (Last-Touch) y tasa de conversión sobre mensajes Meta."
+                        >
+                          Conv. / Pedidos
+                        </th>
                         <th className="p-4 text-right">{isLiveToday ? 'Gasto Hoy (USD)' : 'Gasto (USD)'}</th>
                         <th 
                           className={`p-4 text-right cursor-pointer hover:bg-slate-100 transition-colors ${liveSortField === 'spend' ? 'text-indigo-600 font-black bg-indigo-50/40' : ''}`}
@@ -2188,7 +2248,7 @@ export default function MetaAdsPage() {
                     <tbody className="divide-y divide-slate-100 font-bold text-slate-700">
                       {filteredLiveCampaigns.length === 0 ? (
                         <tr>
-                          <td colSpan={isLiveToday ? 11 : 10} className="p-8 text-center text-slate-400">
+                          <td colSpan={isLiveToday ? 12 : 11} className="p-8 text-center text-slate-400">
                             No se encontraron campañas para los filtros seleccionados.
                           </td>
                         </tr>
@@ -2303,6 +2363,47 @@ export default function MetaAdsPage() {
                                     )}
                                   </td>
                                 )}
+                                <td className="p-4 text-right bg-emerald-50/20 whitespace-nowrap">
+                                  {(() => {
+                                    const conv = liveConversionIndex[c.campaignId];
+                                    const ordersCount = conv?.totalOrders || 0;
+                                    const convPct = c.messages > 0 && ordersCount > 0 ? (ordersCount / c.messages) * 100 : null;
+                                    if (!ordersCount) {
+                                      return <span className="text-slate-300 font-mono text-[11px]">0 ped.</span>;
+                                    }
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveTab('conversion')}
+                                        className="text-right hover:opacity-80 cursor-pointer"
+                                        title={`Facturación atribuida: ${formatPrice(conv.revenueArs)} (${conv.newOrders} nuevos · ${conv.repeatAdOrders} recompra). Clic para ver pestaña Conversión.`}
+                                      >
+                                        <div className="flex items-center justify-end gap-1.5">
+                                          <span className="font-black text-slate-900 font-mono text-xs">
+                                            {ordersCount} ped.
+                                          </span>
+                                          {convPct !== null && (
+                                            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black border ${
+                                              convPct >= 10
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : convPct >= 5
+                                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                                            }`}>
+                                              {convPct.toFixed(1)}%
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[9.5px] text-slate-500 font-semibold mt-0.5">
+                                          <span className="text-emerald-700">{conv.newOrders}N</span>
+                                          {conv.repeatAdOrders > 0 && (
+                                            <> · <span className="text-violet-700">{conv.repeatAdOrders}R</span></>
+                                          )}
+                                        </div>
+                                      </button>
+                                    );
+                                  })()}
+                                </td>
                                 <td className="p-4 text-right font-mono text-slate-600">
                                   {c.currency === 'ARS'
                                     ? <span className="text-[11px] text-slate-400">En ARS</span>
@@ -2406,7 +2507,7 @@ export default function MetaAdsPage() {
                               {/* Sub-tabla de Anuncios Expandible */}
                               {isExpanded && visibleAds.length > 0 && (
                                 <tr className="bg-slate-50/70 border-b border-slate-200/80">
-                                  <td colSpan={isLiveToday ? 11 : 10} className="p-3 pl-6 sm:pl-10">
+                                  <td colSpan={isLiveToday ? 12 : 11} className="p-3 pl-6 sm:pl-10">
                                     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden">
                                       <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                                         <div className="flex items-center gap-2">
@@ -2430,6 +2531,7 @@ export default function MetaAdsPage() {
                                               <th className="py-2.5 px-3">Nombre del Anuncio</th>
                                               <th className="py-2.5 px-3 text-center">Estado</th>
                                               <th className="py-2.5 px-3 text-right">Msgs</th>
+                                              <th className="py-2.5 px-3 text-right text-emerald-700">Pedidos / Conv.</th>
                                               <th className="py-2.5 px-3 text-right">Gasto USD</th>
                                               <th className="py-2.5 px-3 text-right">Gasto ARS</th>
                                               <th className="py-2.5 px-3 text-right">{isLiveToday ? 'CPR Hoy' : 'CPR'}</th>
@@ -2505,6 +2607,21 @@ export default function MetaAdsPage() {
                                                   </td>
                                                   <td className="py-2.5 px-3 text-right font-black text-indigo-600">
                                                     {ad.messages}
+                                                  </td>
+                                                  <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                                                    {(() => {
+                                                      const adConv = liveConversionIndex[c.campaignId]?.ads?.[ad.id];
+                                                      if (!adConv?.totalOrders) return <span className="text-slate-300 text-[10.5px]">0</span>;
+                                                      const adPct = ad.messages > 0 ? (adConv.totalOrders / ad.messages) * 100 : null;
+                                                      return (
+                                                        <div title={`Facturación atribuida: ${formatPrice(adConv.revenueArs)} (${adConv.newOrders} nuevos · ${adConv.repeatAdOrders} recompra)`}>
+                                                          <span className="font-black text-emerald-700">{adConv.totalOrders} ped.</span>
+                                                          {adPct !== null && (
+                                                            <span className="ml-1 text-[10px] text-slate-500">({adPct.toFixed(1)}%)</span>
+                                                          )}
+                                                        </div>
+                                                      );
+                                                    })()}
                                                   </td>
                                                   <td className="py-2.5 px-3 text-right font-mono text-slate-600">
                                                     {c.currency === 'ARS'
